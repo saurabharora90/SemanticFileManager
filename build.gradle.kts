@@ -16,6 +16,10 @@ plugins {
 }
 
 subprojects {
+    // Foundry passes this to silence warnings on JDK 24+, but JDK 21 refuses to start with it
+    tasks.withType<Test>().configureEach {
+        doFirst { jvmArgs = jvmArgs.orEmpty() - "--sun-misc-unsafe-memory-access=allow" }
+    }
     plugins.withId("com.android.base") {
         extensions.configure<CommonExtension>("android") {
             lint.warningsAsErrors = true

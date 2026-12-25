@@ -1,3 +1,6 @@
+import dev.zacsweers.metro.gradle.DiagnosticSeverity
+import dev.zacsweers.metro.gradle.MetroPluginExtension
+
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.foundry.base)
@@ -35,6 +38,13 @@ foundry {
   features {
     compose()
     metro()
+  }
+}
+
+plugins.withId("dev.zacsweers.metro") {
+  configure<MetroPluginExtension> {
+    // Remove once something injects Context
+    unusedGraphInputsSeverity = DiagnosticSeverity.NONE
   }
 }
 
