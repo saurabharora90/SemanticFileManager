@@ -13,25 +13,25 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           java-version: '21'
           distribution: 'temurin'
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v5
+        uses: gradle/actions/setup-gradle@v6
 
-      - name: Run checks (spotless, lint, detekt)
-        run: ./gradlew spotlessCheck lintDebug ciDetekt
+      - name: Run checks (spotless, lint, detekt, dependency guard)
+        run: ./gradlew spotlessCheck lintDebug ciDetekt dependencyGuard
 
       - name: Assemble debug build
         run: ./gradlew assembleDebug
 
       - name: Run unit tests
-        run: ./gradlew testDebugUnitTest
+        run: ./gradlew testDebugUnitTest testReleaseUnitTest
 
       - name: Verify screenshot tests
         run: ./gradlew globalCiVerifyRoborazzi
@@ -43,19 +43,22 @@ jobs:
         if: always()
 
       - name: Upload Roborazzi reports
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
+        if: always()
         with:
           name: roborazzi-reports
           path: "**/build/reports/roborazzi/**"
 
       - name: Upload Roborazzi failure screenshots
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
+        if: always()
         with:
           name: roborazzi-failures
           path: "**/build/outputs/roborazzi/**"
 
       - name: Upload lint reports (HTML)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
+        if: always()
         with:
           name: lint-reports
           path: '**/build/reports/lint-results-*.html'

@@ -15,6 +15,11 @@ This project uses [Metro](https://github.com/ZacSweers/metro) for Dependency Inj
 Please ensure you use Metro annotations and setup for any new components or dependencies.
 Do not use Dagger or Hilt.
 
+## Dependency Changes
+
+Dependency Guard fails CI when the libraries we ship change. After changing one on purpose, run
+`./gradlew dependencyGuardBaseline` and commit the updated list in `app/dependencies`.
+
 ## Dispatchers
 
 Always inject dispatchers instead of hardcoding `Dispatchers.IO`, `Dispatchers.Main`, etc.
@@ -42,7 +47,7 @@ This project uses [Roborazzi](https://github.com/takahirom/roborazzi) for screen
 - **Configuration**:
   - Annotate test class with `@RunWith(AndroidJUnit4::class)` and
     `@GraphicsMode(GraphicsMode.Mode.NATIVE)`.
-  - Use `createComposeRule()`.
+  - Use `createComposeRule()` from `androidx.compose.ui.test.junit4.v2`.
   - Use `setContentWithTheme` extension to set content.
   - Use `captureRoboImage()` to capture the screenshot.
 - **Output**: Screenshots are saved in `src/test/screenshots`.
@@ -58,7 +63,8 @@ This project uses [Slack Foundry](https://github.com/slackhq/foundry) to configu
 
 ### Guidelines
 
-1. **Plugins**: Apply `libs.plugins.foundry.base` along with `android.library` and `kotlin.android`.
+1. **Plugins**: Apply `libs.plugins.foundry.base` along with `android.library`.
+   AGP compiles Kotlin itself, so do not apply `kotlin.android`.
 2. **Namespace**: Define the Android namespace.
 3. **Foundry Configuration**: Use the `foundry` block to enable features such as:
 
@@ -73,7 +79,6 @@ This project uses [Slack Foundry](https://github.com/slackhq/foundry) to configu
 plugins {
   alias(libs.plugins.android.library)
   alias(libs.plugins.foundry.base)
-  alias(libs.plugins.kotlin.android)
   alias(libs.plugins.kotlin.serialization)
 }
 

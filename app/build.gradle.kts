@@ -1,7 +1,10 @@
+import dev.zacsweers.metro.gradle.DiagnosticSeverity
+import dev.zacsweers.metro.gradle.MetroPluginExtension
+
 plugins {
   alias(libs.plugins.android.application)
+  alias(libs.plugins.dependency.guard)
   alias(libs.plugins.foundry.base)
-  alias(libs.plugins.kotlin.android)
   alias(libs.plugins.kotlin.serialization)
 }
 
@@ -37,6 +40,17 @@ foundry {
     compose()
     metro()
   }
+}
+
+plugins.withId("dev.zacsweers.metro") {
+  configure<MetroPluginExtension> {
+    // Remove once something injects Context
+    unusedGraphInputsSeverity = DiagnosticSeverity.NONE
+  }
+}
+
+dependencyGuard {
+  configuration("releaseRuntimeClasspath")
 }
 
 dependencies {
