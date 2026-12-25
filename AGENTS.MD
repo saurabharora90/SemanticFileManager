@@ -4,6 +4,11 @@
 
 @AGENT_CODING_GUIDELINES.md
 
+Prefer Google's `android` CLI for these; the `android-cli` skill covers installing it, and its help lists the commands.
+
+- **Android docs:** search them with it before searching the web.
+- **Compose UI changes:** render the `@Preview` and look at the image before calling the change done. No device needed.
+
 ## Dependency Injection
 
 This project uses [Metro](https://github.com/ZacSweers/metro) for Dependency Injection.
