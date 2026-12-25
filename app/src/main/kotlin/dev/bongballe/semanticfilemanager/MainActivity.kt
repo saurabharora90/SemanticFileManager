@@ -54,7 +54,7 @@ import dev.zacsweers.metrox.viewmodel.MetroViewModelFactory
 data object RouteMain
 
 @ContributesIntoMap(AppScope::class, binding<Activity>())
-@ActivityKey(MainActivity::class)
+@ActivityKey
 @Inject
 class MainActivity(private val viewModelFactory: MetroViewModelFactory) : ComponentActivity() {
 
@@ -91,10 +91,11 @@ enum class AppTab {
 }
 
 @Composable
-fun MainScreen() {
+fun MainScreen(modifier: Modifier = Modifier) {
   var selectedTab by remember { mutableStateOf(AppTab.Home) }
 
   Scaffold(
+    modifier = modifier,
     bottomBar = {
       NavigationBar {
         NavigationBarItem(
@@ -118,11 +119,11 @@ fun MainScreen() {
       }
     },
   ) { innerPadding ->
-    val modifier = Modifier.padding(innerPadding).fillMaxSize()
+    val contentModifier = Modifier.padding(innerPadding).fillMaxSize()
     when (selectedTab) {
-      AppTab.Home -> HomeScreen(modifier)
-      AppTab.Browse -> FileManagerScreen(modifier)
-      AppTab.Settings -> SettingsScreen(modifier)
+      AppTab.Home -> HomeScreen(contentModifier)
+      AppTab.Browse -> FileManagerScreen(contentModifier)
+      AppTab.Settings -> SettingsScreen(contentModifier)
     }
   }
 }

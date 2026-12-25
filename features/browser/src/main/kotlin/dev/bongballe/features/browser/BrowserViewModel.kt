@@ -14,7 +14,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 @ContributesIntoMap(AppScope::class)
-@ViewModelKey(BrowserViewModel::class)
+@ViewModelKey
 @Inject
 class BrowserViewModel(private val repository: FileRepository) : ViewModel() {
   private val _currentPath = MutableStateFlow(Environment.getExternalStorageDirectory().absolutePath)

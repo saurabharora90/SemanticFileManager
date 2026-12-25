@@ -49,6 +49,19 @@ fun BrowserScreen(
   viewModel: BrowserViewModel = metroViewModel(),
 ) {
   val context = LocalContext.current
+  val currentPath by viewModel.currentPath.collectAsState()
+  val files by viewModel.files.collectAsState()
+  val content = @Composable {
+    BrowserContent(
+      currentPath = currentPath,
+      files = files,
+      onNavigateTo = viewModel::navigateTo,
+      onNavigateUp = viewModel::navigateUp,
+      onDeleteClick = viewModel::deleteFile,
+      onRenameClick = viewModel::renameFile,
+      modifier = modifier,
+    )
+  }
   var hasManageExternalStoragePermission by remember {
     mutableStateOf(
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -67,7 +80,7 @@ fun BrowserScreen(
 
   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
     if (hasManageExternalStoragePermission) {
-      BrowserContent(viewModel = viewModel, modifier = modifier)
+      content()
     } else {
       Column(
         modifier = modifier.fillMaxSize(),
@@ -102,7 +115,7 @@ fun BrowserScreen(
     }
 
     if (permissionState.allPermissionsGranted) {
-      BrowserContent(viewModel = viewModel, modifier = modifier)
+      content()
     } else {
       PermissionRationale(modifier)
     }
@@ -111,16 +124,19 @@ fun BrowserScreen(
 
 @Composable
 fun BrowserContent(
-  viewModel: BrowserViewModel,
+  currentPath: String,
+  files: List<File>,
+  onNavigateTo: (File) -> Unit,
+  onNavigateUp: () -> Unit,
+  onDeleteClick: (File) -> Unit,
+  onRenameClick: (File, String) -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  val currentPath by viewModel.currentPath.collectAsState()
-  val files by viewModel.files.collectAsState()
   val context = LocalContext.current
   val rootPath = remember { Environment.getExternalStorageDirectory().absolutePath }
 
   BackHandler(enabled = currentPath != rootPath) {
-    viewModel.navigateUp()
+    onNavigateUp()
   }
 
   FileBrowser(
@@ -128,7 +144,7 @@ fun BrowserContent(
     files = files,
     onFileClick = { file ->
       if (file.isDirectory) {
-        viewModel.navigateTo(file)
+        onNavigateTo(file)
       } else {
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
         val intent = Intent(Intent.ACTION_VIEW).apply {
@@ -138,9 +154,9 @@ fun BrowserContent(
         context.startActivity(Intent.createChooser(intent, "Open with"))
       }
     },
-    onUpClick = viewModel::navigateUp,
-    onDeleteClick = viewModel::deleteFile,
-    onRenameClick = viewModel::renameFile,
+    onUpClick = onNavigateUp,
+    onDeleteClick = onDeleteClick,
+    onRenameClick = onRenameClick,
     modifier = modifier,
   )
 }

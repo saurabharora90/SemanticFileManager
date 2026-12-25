@@ -3,6 +3,7 @@ package dev.bongballe.libs.base.di
 import dev.bongballe.libs.base.DispatcherType
 import dev.bongballe.libs.base.qualifier.WithDispatcherType
 import dev.zacsweers.metro.AppScope
+import dev.zacsweers.metro.BindingContainer
 import dev.zacsweers.metro.ContributesTo
 import dev.zacsweers.metro.Provides
 import kotlin.coroutines.CoroutineContext
@@ -10,7 +11,8 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 
 @ContributesTo(AppScope::class)
-interface DispatcherProvider {
+@BindingContainer
+object DispatcherProvider {
 
   @WithDispatcherType(DispatcherType.MAIN)
   @Provides

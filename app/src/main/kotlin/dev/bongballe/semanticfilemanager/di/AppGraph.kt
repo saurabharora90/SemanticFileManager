@@ -1,7 +1,5 @@
 package dev.bongballe.semanticfilemanager.di
 
-import android.app.Application
-import android.content.Context
 import dev.bongballe.libs.base.DispatcherType
 import dev.bongballe.libs.base.qualifier.WithDispatcherType
 import dev.bongballe.libs.base.qualifier.WithScope
@@ -20,16 +18,8 @@ interface AppGraph :
   ViewModelGraph {
 
   @Provides
-  fun provideApplicationContext(application: Application): Context = application
-
-  @Provides
   @WithScope(AppScope::class)
   fun providesApplicationCoroutineScope(
     @WithDispatcherType(DispatcherType.MAIN) dispatcher: CoroutineDispatcher,
   ): CoroutineScope = CoroutineScope(SupervisorJob() + dispatcher)
-
-  @DependencyGraph.Factory
-  fun interface Factory {
-    fun create(@Provides application: Application): AppGraph
-  }
 }
