@@ -24,4 +24,4 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
 
       - name: Warm up cache
-        run: ./gradlew assembleDebug testDebugUnitTest
+        run: ./gradlew assembleDebug testDebugUnitTest testReleaseUnitTest

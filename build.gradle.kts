@@ -3,6 +3,7 @@ import com.android.build.api.dsl.CommonExtension
 plugins {
     alias(libs.plugins.android.application) apply false
     alias(libs.plugins.android.library) apply false
+    alias(libs.plugins.dependency.guard) apply false
     alias(libs.plugins.detekt) apply true
     alias(libs.plugins.foundry.root) apply true
     alias(libs.plugins.foundry.base) apply true

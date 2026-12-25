@@ -3,6 +3,7 @@ import dev.zacsweers.metro.gradle.MetroPluginExtension
 
 plugins {
   alias(libs.plugins.android.application)
+  alias(libs.plugins.dependency.guard)
   alias(libs.plugins.foundry.base)
   alias(libs.plugins.kotlin.serialization)
 }
@@ -46,6 +47,10 @@ plugins.withId("dev.zacsweers.metro") {
     // Remove once something injects Context
     unusedGraphInputsSeverity = DiagnosticSeverity.NONE
   }
+}
+
+dependencyGuard {
+  configuration("releaseRuntimeClasspath")
 }
 
 dependencies {

@@ -15,6 +15,11 @@ This project uses [Metro](https://github.com/ZacSweers/metro) for Dependency Inj
 Please ensure you use Metro annotations and setup for any new components or dependencies.
 Do not use Dagger or Hilt.
 
+## Dependency Changes
+
+Dependency Guard fails CI when the libraries we ship change. After changing one on purpose, run
+`./gradlew dependencyGuardBaseline` and commit the updated list in `app/dependencies`.
+
 ## Dispatchers
 
 Always inject dispatchers instead of hardcoding `Dispatchers.IO`, `Dispatchers.Main`, etc.
