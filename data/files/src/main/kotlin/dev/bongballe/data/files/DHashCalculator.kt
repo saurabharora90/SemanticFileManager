@@ -3,6 +3,7 @@ package dev.bongballe.data.files
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import androidx.core.graphics.scale
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.ContributesBinding
 import dev.zacsweers.metro.Inject
@@ -71,7 +72,7 @@ internal class AndroidBitmapImageFingerprinter : ImageFingerprinter {
     }
     val decoded = BitmapFactory.decodeFile(file.absolutePath, decodeOptions) ?: return null
     return try {
-      val scaled = Bitmap.createScaledBitmap(decoded, DHashCalculator.GRID_WIDTH, DHashCalculator.GRID_HEIGHT, true)
+      val scaled = decoded.scale(DHashCalculator.GRID_WIDTH, DHashCalculator.GRID_HEIGHT)
       try {
         val pixels = IntArray(DHashCalculator.GRID_SIZE)
         scaled.getPixels(

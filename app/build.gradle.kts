@@ -1,13 +1,9 @@
-import dev.zacsweers.metro.gradle.DiagnosticSeverity
-import dev.zacsweers.metro.gradle.MetroPluginExtension
-
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.dependency.guard)
   alias(libs.plugins.foundry.base)
   alias(libs.plugins.kotlin.serialization)
 }
-
 
 android {
   namespace = "dev.bongballe.semanticfilemanager"
@@ -33,6 +29,10 @@ android {
       applicationIdSuffix = ".dev"
     }
   }
+
+  testOptions {
+    unitTests.isIncludeAndroidResources = true
+  }
 }
 
 foundry {
@@ -42,21 +42,20 @@ foundry {
   }
 }
 
-plugins.withId("dev.zacsweers.metro") {
-  configure<MetroPluginExtension> {
-    // Remove once something injects Context
-    unusedGraphInputsSeverity = DiagnosticSeverity.NONE
-  }
-}
-
 dependencyGuard {
   configuration("releaseRuntimeClasspath")
 }
 
 dependencies {
   implementation(platform(libs.compose.bom))
+  implementation(project(":data:embedding"))
+  implementation(project(":data:files"))
+  implementation(project(":data:index"))
   implementation(project(":features:browser"))
   implementation(project(":libs:base"))
+  implementation(project(":libs:extract"))
+  implementation(project(":libs:model"))
+  implementation(project(":libs:redact"))
   implementation(project(":libs:theme"))
   implementation(libs.androidx.activity.compose)
   implementation(libs.androidx.core.ktx)
@@ -64,6 +63,7 @@ dependencies {
   implementation(libs.androidx.lifecycle.viewmodel.navigation3)
   implementation(libs.androidx.navigation3.runtime)
   implementation(libs.androidx.navigation3.ui)
+  implementation(libs.androidx.work.runtime.ktx)
   implementation(libs.bundles.compose)
   implementation(libs.coil.compose)
   implementation(libs.kotlinx.coroutines.android)
@@ -74,5 +74,7 @@ dependencies {
 
   debugImplementation(libs.bundles.compose.debug)
 
-  testImplementation(libs.junit)
+  testImplementation(libs.androidx.work.testing)
+  testImplementation(libs.bundles.common.test)
+  testImplementation(libs.robolectric)
 }

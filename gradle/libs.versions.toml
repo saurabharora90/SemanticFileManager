@@ -3,6 +3,7 @@ agp = "9.5.3"
 androidx-activity = "1.13.1"
 androidx-core = "1.20.0"
 androidx-lifecycle = "2.11.1"
+androidx-work = "2.10.1"
 composeRulesDetekt = "0.4.28" # last release for detekt 1.x, newer ones silently load no rules
 coroutines = "1.11.0"
 detekt = "1.23.8"
@@ -38,6 +39,8 @@ androidx-lifecycle-runtime-ktx = { group = "androidx.lifecycle", name = "lifecyc
 androidx-lifecycle-viewmodel-navigation3 = { module = "androidx.lifecycle:lifecycle-viewmodel-navigation3", version.ref = "androidx-lifecycle" }
 androidx-navigation3-runtime = { module = "androidx.navigation3:navigation3-runtime", version.ref = "nav3Core" }
 androidx-navigation3-ui = { module = "androidx.navigation3:navigation3-ui", version.ref = "nav3Core" }
+androidx-work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx", version.ref = "androidx-work" }
+androidx-work-testing = { group = "androidx.work", name = "work-testing", version.ref = "androidx-work" }
 
 compose-animation = { group = "androidx.compose.animation", name = "animation" }
 compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
