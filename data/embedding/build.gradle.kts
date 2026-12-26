@@ -16,6 +16,7 @@ foundry {
 dependencies {
   implementation(libs.androidx.core.ktx)
   implementation(libs.kotlinx.coroutines.core)
+  implementation(libs.mlkit.genai.embedding)
 
   testImplementation(libs.bundles.common.test)
 }
