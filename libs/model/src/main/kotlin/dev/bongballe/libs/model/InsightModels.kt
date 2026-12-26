@@ -1,5 +1,8 @@
 package dev.bongballe.libs.model
 
+import kotlinx.serialization.Serializable
+
+@Serializable
 @JvmInline
 value class InsightId(val value: String) {
   init {
@@ -7,6 +10,7 @@ value class InsightId(val value: String) {
   }
 }
 
+@Serializable
 enum class InsightStatus {
   NEW,
   SEEN,
@@ -14,12 +18,14 @@ enum class InsightStatus {
   DISMISSED,
 }
 
+@Serializable
 enum class DuplicateKind {
   EXACT,
   NEAR,
   VERSION_CHAIN,
 }
 
+@Serializable
 data class DuplicateGroup(
   val kind: DuplicateKind,
   val suggestedKeepId: DocumentId,
@@ -39,6 +45,7 @@ data class DuplicateGroup(
     get() = members.filter { it.id != suggestedKeepId }.sumOf { it.sizeBytes }
 }
 
+@Serializable
 data class TopicCluster(val id: String, val label: String, val documentIds: List<DocumentId>) {
   init {
     require(id.isNotBlank()) { "TopicCluster id must not be blank." }
@@ -47,6 +54,7 @@ data class TopicCluster(val id: String, val label: String, val documentIds: List
   }
 }
 
+@Serializable
 sealed interface Insight {
   val id: InsightId
   val status: InsightStatus
@@ -54,6 +62,7 @@ sealed interface Insight {
   val createdAtEpochMillis: Long
   val notifiedAtEpochMillis: Long?
 
+  @Serializable
   data class Deadline(
     override val id: InsightId,
     override val status: InsightStatus,
@@ -75,6 +84,7 @@ sealed interface Insight {
     }
   }
 
+  @Serializable
   data class Duplicate(
     override val id: InsightId,
     override val status: InsightStatus,
@@ -86,6 +96,7 @@ sealed interface Insight {
       get() = group.members.map { it.id }
   }
 
+  @Serializable
   data class StorageSavings(
     override val id: InsightId,
     override val status: InsightStatus,
@@ -103,6 +114,7 @@ sealed interface Insight {
     }
   }
 
+  @Serializable
   data class VersionDiff(
     override val id: InsightId,
     override val status: InsightStatus,
@@ -125,6 +137,7 @@ sealed interface Insight {
       get() = listOf(previousDocumentId, latestDocumentId)
   }
 
+  @Serializable
   data class Bill(
     override val id: InsightId,
     override val status: InsightStatus,
