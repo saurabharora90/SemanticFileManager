@@ -51,6 +51,7 @@ dependencies {
   implementation(project(":data:embedding"))
   implementation(project(":data:files"))
   implementation(project(":data:index"))
+  implementation(project(":data:llm"))
   implementation(project(":features:browser"))
   implementation(project(":libs:base"))
   implementation(project(":libs:extract"))

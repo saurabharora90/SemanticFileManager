@@ -9,6 +9,7 @@ import dev.bongballe.data.index.DocumentIndexer
 import dev.bongballe.data.index.DossierRepository
 import dev.bongballe.data.index.InsightRepository
 import dev.bongballe.data.index.SearchRepository
+import dev.bongballe.data.llm.OnDeviceLlmService
 import dev.bongballe.libs.base.DispatcherType
 import dev.bongballe.libs.base.qualifier.WithDispatcherType
 import dev.bongballe.libs.base.qualifier.WithScope
@@ -41,6 +42,7 @@ interface AppGraph :
   val insightRepository: InsightRepository
   val cleanupRepository: CleanupRepository
   val dossierRepository: DossierRepository
+  val onDeviceLlmService: OnDeviceLlmService
 
   @Provides
   fun provideApplicationContext(application: Application): Context = application
