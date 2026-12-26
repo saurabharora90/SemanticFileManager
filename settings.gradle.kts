@@ -23,6 +23,7 @@ rootProject.name = "SemanticFileManager"
 include(":app")
 include(":data:embedding")
 include(":data:files")
+include(":data:index")
 include(":libs:base")
 include(":libs:extract")
 include(":libs:model")
