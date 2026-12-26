@@ -4,6 +4,7 @@ import com.google.common.truth.Truth.assertThat
 import dev.bongballe.libs.model.DocumentPage
 import java.io.File
 import java.io.FileNotFoundException
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertThrows
 import org.junit.Rule
 import org.junit.Test
@@ -14,34 +15,48 @@ class PdfTextExtractorTest {
   @get:Rule
   val tempFolder = TemporaryFolder()
 
+  private val noOpOcr = object : OcrRecognizer {
+    override suspend fun recognize(bitmap: android.graphics.Bitmap): OcrResult = OcrResult.EMPTY
+  }
+
   private class FakePdfBackend(private val pages: List<String>) : PdfDocumentBackend {
     override fun pageCount(file: File): Int = pages.size
 
-    override fun extractPages(file: File, pageRange: IntRange?): List<DocumentPage> {
+    override suspend fun extractPages(
+      file: File,
+      pageRange: IntRange?,
+      ocrRecognizer: OcrRecognizer,
+    ): List<DocumentPage> {
       val range = PdfTextExtractor.clampPageRange(pages.size, pageRange)
       return range.map { pageNumber ->
         DocumentPage(pageNumber = pageNumber, text = pages[pageNumber - 1])
       }
     }
+
+    override suspend fun renderAndOcrPage(
+      file: File,
+      pageNumber: Int,
+      ocrRecognizer: OcrRecognizer,
+    ): DocumentPage? = pages.getOrNull(pageNumber - 1)?.let { DocumentPage(pageNumber, it) }
   }
 
   @Test
   fun missingPdf_throwsFileNotFoundExceptionBeforeCallingBackend() {
-    val extractor = PdfTextExtractor(FakePdfBackend(listOf("unused")))
+    val extractor = PdfTextExtractor(noOpOcr, FakePdfBackend(listOf("unused")))
     val missing = File(tempFolder.root, "missing.pdf")
 
     assertThrows(FileNotFoundException::class.java) {
       extractor.pageCount(missing)
     }
     assertThrows(FileNotFoundException::class.java) {
-      extractor.extractPages(missing)
+      runBlocking { extractor.extractPages(missing) }
     }
   }
 
   @Test
-  fun existingPdf_extractsRequestedPageRangesAndReportsCount() {
+  fun existingPdf_extractsRequestedPageRangesAndReportsCount(): Unit = runBlocking {
     val pdf = tempFolder.newFile("lease.pdf").apply { writeBytes(byteArrayOf(0x25, 0x50, 0x44, 0x46)) }
-    val extractor = PdfTextExtractor(FakePdfBackend(listOf("Page 1 lease", "Page 2 terms", "Page 3 sig")))
+    val extractor = PdfTextExtractor(noOpOcr, FakePdfBackend(listOf("Page 1 lease", "Page 2 terms", "Page 3 sig")))
 
     assertThat(extractor.pageCount(pdf)).isEqualTo(3)
     val all = extractor.extractPages(pdf)

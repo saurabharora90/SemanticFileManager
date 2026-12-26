@@ -17,6 +17,7 @@ internal constructor(
   private val pdfExtractor: PdfTextExtractor,
   private val docxExtractor: DocxTextExtractor,
   private val plainTextExtractor: PlainTextExtractor,
+  private val imageExtractor: ImageTextExtractor,
   private val ioContext: CoroutineContext,
 ) : DocumentExtractor {
 
@@ -24,9 +25,18 @@ internal constructor(
   constructor(
     @WithDispatcherType(DispatcherType.IO) ioContext: CoroutineContext,
   ) : this(
-    pdfExtractor = PdfTextExtractor(),
+    ocrRecognizer = MlKitOcrRecognizer(),
+    ioContext = ioContext,
+  )
+
+  private constructor(
+    ocrRecognizer: OcrRecognizer,
+    ioContext: CoroutineContext,
+  ) : this(
+    pdfExtractor = PdfTextExtractor(ocrRecognizer),
     docxExtractor = DocxTextExtractor(),
     plainTextExtractor = PlainTextExtractor(),
+    imageExtractor = ImageTextExtractor(ocrRecognizer),
     ioContext = ioContext,
   )
 
@@ -55,8 +65,25 @@ internal constructor(
         DocumentType.TEXT,
         DocumentType.MARKDOWN,
         -> plainTextExtractor.extractPages(file, pageRange)
-        DocumentType.IMAGE -> throw UnsupportedOperationException("Image OCR extraction is not yet implemented.")
+        DocumentType.IMAGE -> imageExtractor.extractPages(file, pageRange)
         DocumentType.OTHER -> throw UnsupportedOperationException("Unsupported document type: $type")
+      }
+    }
+
+  override suspend fun extractPageLayoutForRedaction(
+    file: File,
+    type: DocumentType,
+    pageNumber: Int,
+  ): DocumentPage? =
+    withContext(ioContext) {
+      when (type) {
+        DocumentType.PDF -> pdfExtractor.extractPageLayoutForRedaction(file, pageNumber)
+        DocumentType.IMAGE -> imageExtractor.extractPages(
+          file,
+          pageRange = pageNumber..pageNumber,
+          bypassPhotoFilter = true,
+        ).firstOrNull()
+        else -> extractPages(file, type, pageRange = pageNumber..pageNumber).firstOrNull()
       }
     }
 }
