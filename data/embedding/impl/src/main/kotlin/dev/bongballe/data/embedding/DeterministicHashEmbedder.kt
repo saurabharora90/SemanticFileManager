@@ -1,8 +1,5 @@
 package dev.bongballe.data.embedding
 
-import dev.zacsweers.metro.AppScope
-import dev.zacsweers.metro.ContributesBinding
-import dev.zacsweers.metro.Inject
 import java.util.Locale
 
 /**
@@ -10,11 +7,7 @@ import java.util.Locale
  * producing unit L2-normalized vectors. Always returns a valid unit vector (never a zero vector)
  * so cosine HNSW indexes never observe `NaN` distances on blank or punctuation-only inputs.
  */
-@ContributesBinding(AppScope::class)
-class DeterministicHashEmbedder(val dimension: Int) : TextEmbedder {
-
-  @Inject
-  constructor() : this(DEFAULT_DIMENSION)
+class DeterministicHashEmbedder(val dimension: Int = DEFAULT_DIMENSION) : TextEmbedder {
 
   init {
     require(dimension >= 1) { "dimension must be positive (got $dimension)." }
