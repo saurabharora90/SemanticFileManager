@@ -1,8 +1,8 @@
-# Ship Docs: Recipes
+# Implementation Recipes
 
-Implementation recipes for the active v1 stack. Production code must follow `AGENTS.MD` (Metro DI,
+Implementation recipes for the active V1 stack. Production code must follow `AGENTS.MD` (Metro DI,
 injected dispatchers, Foundry modules); snippets below focus on API integration. See
-[PITFALLS](PITFALLS.md) for known traps.
+[TECH](TECH.md) §6 for known gotchas.
 
 ---
 
@@ -125,8 +125,22 @@ ParcelFileDescriptor.open(file, MODE_READ_ONLY).use { fd ->
   }
 }
 ```
-Index large PDFs in batches (for example, 25 pages) so memory stays flat. Scanned PDFs (no text
-layer) return blank pages.
+Index large PDFs in batches (for example, 25 pages) so memory stays flat. When a PDF page has no
+text layer (scanned PDF), render it to a `Bitmap` via `PdfRenderer` and pass it to bundled offline
+OCR.
+
+**Offline OCR (Screenshots & Scanned PDFs):**
+- Use the **bundled** ML Kit Text Recognition artifact (`com.google.mlkit:text-recognition`, Latin
+  model bundled offline — never the unbundled Play Services variant).
+- `TextRecognizer.process(InputImage.fromBitmap(bitmap, 0))` returns both text and word/line
+  `Rect` bounding boxes needed for **Share Clean**.
+
+**Share Clean (Permanent Flattening & Watermarking):**
+- Draw the source `Bitmap` (or rendered PDF page at ~150–200 DPI) onto a mutable `Canvas`, paint
+  solid black `Rect`s directly over redacted regions, and draw optional diagonal watermark text.
+- Export images with `Bitmap.compress()` to a fresh cache file (automatically strips EXIF/GPS).
+- Export PDFs by drawing each flattened page `Bitmap` into a new `android.graphics.pdf.PdfDocument`
+  (rasterized output guarantees zero hidden text layers or PDF metadata).
 
 **DOCX (zero dependencies):** `ZipInputStream` -> `word/document.xml` -> `XmlPullParser`:
 - `w:t` gives text, `w:tab` a tab, `w:br`/`w:cr` a newline, the end of `w:p` a paragraph break
