@@ -2,6 +2,7 @@
 agp = "9.5.3"
 androidx-activity = "1.13.1"
 androidx-core = "1.20.0"
+androidx-exifinterface = "1.4.1"
 androidx-lifecycle = "2.11.1"
 composeRulesDetekt = "0.4.28" # last release for detekt 1.x, newer ones silently load no rules
 coroutines = "1.11.0"
@@ -30,6 +31,7 @@ truth = "1.4.5"
 [libraries]
 androidx-activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "androidx-activity" }
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "androidx-core" }
+androidx-exifinterface = { group = "androidx.exifinterface", name = "exifinterface", version.ref = "androidx-exifinterface" }
 androidx-datastore-preferences = { group = "androidx.datastore", name = "datastore-preferences", version.ref = "datastorePreferences" }
 androidx-junit = { group = "androidx.test.ext", name = "junit", version.ref = "junitVersion" }
 androidx-lifecycle-runtime-ktx = { group = "androidx.lifecycle", name = "lifecycle-runtime-ktx", version.ref = "androidx-lifecycle" }
