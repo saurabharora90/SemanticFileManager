@@ -1,0 +1,114 @@
+[
+  {
+    "text": "SSN: 123-45-6789",
+    "expectedKind": "SSN"
+  },
+  {
+    "text": "Social Security 412 88 9012",
+    "expectedKind": "SSN"
+  },
+  {
+    "text": "Visa ending 4111 1111 1111 1111",
+    "expectedKind": "CREDIT_CARD"
+  },
+  {
+    "text": "Card: 4532-0151-1283-0366",
+    "expectedKind": "CREDIT_CARD"
+  },
+  {
+    "text": "Mastercard 5500 0000 0000 0004",
+    "expectedKind": "CREDIT_CARD"
+  },
+  {
+    "text": "Email: jordan.rivera@example.org",
+    "expectedKind": "EMAIL"
+  },
+  {
+    "text": "billing+alerts@cascade-mutual.co.uk",
+    "expectedKind": "EMAIL"
+  },
+  {
+    "text": "Phone: (415) 555-0199",
+    "expectedKind": "PHONE"
+  },
+  {
+    "text": "Call +1 503-555-0142 for support",
+    "expectedKind": "PHONE"
+  },
+  {
+    "text": "Mobile 206.555.0188",
+    "expectedKind": "PHONE"
+  },
+  {
+    "text": "Routing # 021000021",
+    "expectedKind": "ACCOUNT_OR_ROUTING"
+  },
+  {
+    "text": "Account Number: 9876543210",
+    "expectedKind": "ACCOUNT_OR_ROUTING"
+  },
+  {
+    "text": "ABA: 121000358",
+    "expectedKind": "ACCOUNT_OR_ROUTING"
+  },
+  {
+    "text": "IBAN DE89370400440532013000",
+    "expectedKind": "ACCOUNT_OR_ROUTING"
+  },
+  {
+    "text": "Order # 4111 1111 1111 1112",
+    "expectedKind": null
+  },
+  {
+    "text": "Tracking 1Z999AA10123456784",
+    "expectedKind": null
+  },
+  {
+    "text": "Invoice INV-2026-042",
+    "expectedKind": null
+  },
+  {
+    "text": "Policy Number: RM-8842109",
+    "expectedKind": null
+  },
+  {
+    "text": "Portland, OR 97205-1234",
+    "expectedKind": null
+  },
+  {
+    "text": "Ref 000-12-3456",
+    "expectedKind": null
+  },
+  {
+    "text": "Ref 666-12-3456",
+    "expectedKind": null
+  },
+  {
+    "text": "Ref 901-12-3456",
+    "expectedKind": null
+  },
+  {
+    "text": "Total due: $2,450.00 on 2027-07-31",
+    "expectedKind": null
+  },
+  {
+    "text": "Odometer: 28,410 miles",
+    "expectedKind": null
+  },
+  {
+    "text": "VIN: 2HGFE2F59PH501234",
+    "expectedKind": null
+  },
+  {
+    "text": "Confirmation #: KYO-992814",
+    "expectedKind": null
+  },
+  {
+    "text": "Serial Number: PF-492018",
+    "expectedKind": null
+  },
+  {
+    "text": "DOB: 1991-04-12",
+    "expectedKind": null
+  }
+]
