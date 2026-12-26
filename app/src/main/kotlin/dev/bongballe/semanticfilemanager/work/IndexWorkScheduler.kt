@@ -1,0 +1,89 @@
+package dev.bongballe.semanticfilemanager.work
+
+import android.content.Context
+import android.provider.MediaStore
+import androidx.work.BackoffPolicy
+import androidx.work.Constraints
+import androidx.work.Data
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import dev.zacsweers.metro.AppScope
+import dev.zacsweers.metro.Inject
+import dev.zacsweers.metro.SingleIn
+import java.util.concurrent.TimeUnit
+
+@SingleIn(AppScope::class)
+@Inject
+class IndexWorkScheduler(private val context: Context) {
+
+  fun enqueueImmediateSync(excludedRelativeDirs: Set<String> = emptySet()) {
+    val input =
+      Data.Builder()
+        .putBoolean(IndexWorker.INPUT_RESCHEDULE_OBSERVER, false)
+        .putStringArray(IndexWorker.INPUT_EXCLUDED_DIRS, excludedRelativeDirs.toTypedArray())
+        .build()
+
+    val request =
+      OneTimeWorkRequestBuilder<IndexWorker>()
+        .setInputData(input)
+        .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, BACKOFF_DELAY_MINUTES, TimeUnit.MINUTES)
+        .build()
+
+    WorkManager.getInstance(context)
+      .enqueueUniqueWork(UNIQUE_IMMEDIATE_SYNC, ExistingWorkPolicy.KEEP, request)
+  }
+
+  fun schedulePeriodicSync() {
+    val constraints =
+      Constraints.Builder()
+        .setRequiresCharging(true)
+        .setRequiresBatteryNotLow(true)
+        .build()
+
+    val request =
+      PeriodicWorkRequestBuilder<IndexWorker>(PERIODIC_INTERVAL_HOURS, TimeUnit.HOURS)
+        .setConstraints(constraints)
+        .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, BACKOFF_DELAY_MINUTES, TimeUnit.MINUTES)
+        .build()
+
+    WorkManager.getInstance(context)
+      .enqueueUniquePeriodicWork(UNIQUE_PERIODIC_SYNC, ExistingPeriodicWorkPolicy.KEEP, request)
+  }
+
+  fun scheduleMediaStoreObserver() {
+    val constraints =
+      Constraints.Builder()
+        .addContentUriTrigger(MediaStore.Files.getContentUri("external"), true)
+        .setTriggerContentUpdateDelay(OBSERVER_UPDATE_DELAY_SECONDS, TimeUnit.SECONDS)
+        .setTriggerContentMaxDelay(OBSERVER_MAX_DELAY_SECONDS, TimeUnit.SECONDS)
+        .build()
+
+    val input =
+      Data.Builder()
+        .putBoolean(IndexWorker.INPUT_RESCHEDULE_OBSERVER, true)
+        .build()
+
+    val request =
+      OneTimeWorkRequestBuilder<IndexWorker>()
+        .setConstraints(constraints)
+        .setInputData(input)
+        .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, BACKOFF_DELAY_MINUTES, TimeUnit.MINUTES)
+        .build()
+
+    WorkManager.getInstance(context)
+      .enqueueUniqueWork(UNIQUE_MEDIA_OBSERVER, ExistingWorkPolicy.REPLACE, request)
+  }
+
+  companion object {
+    const val UNIQUE_IMMEDIATE_SYNC = "semantic_index_immediate_sync"
+    const val UNIQUE_PERIODIC_SYNC = "semantic_index_periodic_sync"
+    const val UNIQUE_MEDIA_OBSERVER = "semantic_index_media_observer"
+    private const val PERIODIC_INTERVAL_HOURS = 12L
+    private const val BACKOFF_DELAY_MINUTES = 15L
+    private const val OBSERVER_UPDATE_DELAY_SECONDS = 5L
+    private const val OBSERVER_MAX_DELAY_SECONDS = 30L
+  }
+}
