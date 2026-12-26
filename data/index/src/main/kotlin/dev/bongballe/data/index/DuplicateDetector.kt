@@ -164,6 +164,8 @@ class DuplicateDetector {
     const val DEFAULT_NEAR_COSINE_THRESHOLD = 0.95f
     const val DEFAULT_MAX_DHASH_DISTANCE = 6
     val NUMBER_REGEX = Regex("\\d+(?:,\\d{3})*(?:\\.\\d+)?")
-    val VERSION_SUFFIX_REGEX = Regex("(?:\\s*\\(\\d+\\)|[-_\\s]+(?:final|copy|draft|rev|v\\d+|\\d+))+$")
+    val VERSION_SUFFIX_REGEX = Regex(
+      "(?:\\s*\\(\\d+\\)|[-_\\s]+(?:final|copy|draft|rev|v\\d+)(?:[-_\\s]+\\d{1,2})?)+$",
+    )
   }
 }

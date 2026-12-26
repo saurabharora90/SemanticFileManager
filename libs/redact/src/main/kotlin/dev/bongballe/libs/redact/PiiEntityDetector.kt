@@ -66,7 +66,7 @@ class PiiEntityDetector {
     val EMAIL_REGEX = Regex("\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b")
     val PHONE_REGEX = Regex("(?<!\\d)(?:\\+?1[-.\\s]?)?(?:\\(\\d{3}\\)|\\d{3})[-.\\s]\\d{3}[-.\\s]\\d{4}(?!\\d)")
     val ACCOUNT_REGEX = Regex(
-      "(?i)\\b(?:account|acct|routing|aba|iban)\\s*(?:no\\.?|number|#|:)?\\s*[A-Z0-9-]{8,22}\\b",
+      "(?i)\\b(?:account|acct|routing|aba|iban)\\s*(?:(?:no\\.?|number|#)\\s*)?:?\\s*[A-Z0-9-]{8,22}\\b",
     )
   }
 }

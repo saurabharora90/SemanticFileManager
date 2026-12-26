@@ -37,9 +37,11 @@ class DossierClusterer {
         }
       }.lowercase(Locale.US)
 
-      val category = CATEGORY_RULES.firstOrNull { (_, keywords) ->
-        keywords.any { keyword -> sampleText.contains(keyword) }
-      }?.first
+      val category = CATEGORY_RULES
+        .map { (name, regexes) -> name to regexes.count { it.containsMatchIn(sampleText) } }
+        .filter { (_, hits) -> hits > 0 }
+        .maxByOrNull { (_, hits) -> hits }
+        ?.first
 
       if (category != null) {
         buckets.getOrPut(category) { mutableListOf() }.add(doc.metadata.id)
@@ -107,14 +109,18 @@ class DossierClusterer {
 
   private companion object {
     const val DEFAULT_SIMILARITY_THRESHOLD = 0.72f
-    val CATEGORY_RULES: List<Pair<String, List<String>>> = listOf(
-      "Apartment" to listOf("lease", "rent", "landlord", "tenant", "apartment", "mortgage", "utility", "electric"),
-      "Taxes" to listOf("w-2", "1099", "tax", "irs", "return", "deduction", "withholding"),
-      "Insurance" to listOf("insurance", "policy", "deductible", "premium", "coverage", "claim"),
-      "Health" to listOf("prescription", "medical", "doctor", "clinic", "hospital", "dental", "lab result"),
-      "Car" to listOf("vehicle", "auto", "registration", "dmv", "service", "oil change", "vin"),
-      "Travel" to listOf("boarding pass", "flight", "hotel", "itinerary", "passport", "visa", "reservation"),
-      "Finance" to listOf("bank", "statement", "invoice", "receipt", "payroll", "pay stub", "salary"),
+
+    fun words(vararg terms: String): List<Regex> =
+      terms.map { term -> Regex("\\b${Regex.escape(term)}\\b") }
+
+    val CATEGORY_RULES: List<Pair<String, List<Regex>>> = listOf(
+      "Apartment" to words("lease", "rent", "landlord", "tenant", "apartment", "mortgage", "utility", "electric"),
+      "Taxes" to words("w-2", "1099", "tax", "irs", "withholding", "deduction"),
+      "Insurance" to words("insurance", "policy", "deductible", "premium", "coverage", "claim"),
+      "Health" to words("prescription", "medical", "doctor", "clinic", "hospital", "dental", "lab", "cholesterol"),
+      "Car" to words("vehicle", "auto", "registration", "dmv", "oil change", "odometer", "vin", "honda"),
+      "Travel" to words("boarding pass", "flight", "hotel", "itinerary", "passport", "visa", "reservation"),
+      "Finance" to words("bank", "statement", "invoice", "payroll", "pay stub", "salary", "earnings", "checking"),
     )
   }
 }

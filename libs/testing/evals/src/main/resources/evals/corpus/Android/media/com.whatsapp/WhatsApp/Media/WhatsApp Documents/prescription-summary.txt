@@ -1,0 +1,5 @@
+PHARMACY PRESCRIPTION SUMMARY
+Patient: Jordan Rivera
+Medication: Cetirizine 10mg daily
+Refills remaining: 2
+Prescription expires 2027-06-30.
