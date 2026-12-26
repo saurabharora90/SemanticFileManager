@@ -45,7 +45,8 @@ Module names will evolve as the project grows. Follow these layer responsibiliti
 ### Naming and Testing Rules for New Modules
 
 - **Namespaces:** `dev.bongballe.libs.<name>`, `dev.bongballe.data.<name>`, `dev.bongballe.features.<name>`.
-- **No mocks:** Prefer real stores (e.g., real in-memory/temp-dir DB in JVM tests) and deterministic fakes at ML or platform boundaries.
+- **Fakes only, no mocks:** Never use mocking libraries. Use real implementations (e.g., real in-memory/temp-dir DB in JVM tests) and deterministic fakes at ML or platform boundaries.
+- **Functional tests only:** Every test must verify real functional behavior or invariants that matter to the app. Do not write tautological, wiring-only, or inventory tests (such as asserting that a hardcoded list of models all expose a serializer) that break or require maintenance every time a class is added without catching real bugs.
 
 ## Stacked PRs (`gh stack`)
 
