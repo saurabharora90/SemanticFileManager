@@ -17,9 +17,10 @@ class DocumentExtractorTest {
   val tempFolder = TemporaryFolder()
 
   private val extractor = DefaultDocumentExtractor(
-    pdfExtractor = PdfTextExtractor(),
+    pdfExtractor = PdfTextExtractor(NoOpOcrRecognizer),
     docxExtractor = DocxTextExtractor(),
     plainTextExtractor = PlainTextExtractor(),
+    imageExtractor = ImageTextExtractor(NoOpOcrRecognizer),
     ioContext = Dispatchers.Unconfined,
   )
 
