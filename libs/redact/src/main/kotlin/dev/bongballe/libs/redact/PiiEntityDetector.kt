@@ -17,6 +17,45 @@ interface PiiEntityDetector {
 
 @ContributesBinding(AppScope::class)
 @Inject
+internal class CompositePiiEntityDetector(
+  private val regexDetector: RegexPiiEntityDetector,
+  private val systemEntityClassifier: SystemEntityClassifier,
+) : PiiEntityDetector {
+
+  override fun detect(page: DocumentPage): List<RedactionRegion> {
+    if (page.textBoxes.isEmpty()) return emptyList()
+    val regions = mutableListOf<RedactionRegion>()
+
+    for (box in page.textBoxes) {
+      val regexMatch = regexDetector.detectFirstPii(box.text)
+      if (regexMatch != null) {
+        regions.add(
+          RedactionRegion(
+            pageNumber = page.pageNumber,
+            bounds = box.bounds,
+            kind = regexMatch.first,
+            matchedText = regexMatch.second,
+          ),
+        )
+      } else {
+        val systemMatch = systemEntityClassifier.classify(box.text).maxByOrNull { it.confidence }
+        if (systemMatch != null && systemMatch.confidence >= AndroidTextEntityClassifier.MIN_CONFIDENCE) {
+          regions.add(
+            RedactionRegion(
+              pageNumber = page.pageNumber,
+              bounds = box.bounds,
+              kind = systemMatch.kind,
+              matchedText = systemMatch.matchedText,
+            ),
+          )
+        }
+      }
+    }
+    return regions
+  }
+}
+
+@Inject
 internal class RegexPiiEntityDetector : PiiEntityDetector {
 
   override fun detect(page: DocumentPage): List<RedactionRegion> {

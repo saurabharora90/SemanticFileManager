@@ -8,6 +8,7 @@ enum class PiiKind {
   EMAIL,
   PHONE,
   ACCOUNT_OR_ROUTING,
+  ADDRESS,
 }
 
 data class RedactionRegion(
