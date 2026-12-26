@@ -32,6 +32,7 @@ class AppGraphAndWorkTest {
     assertThat(graph.insightRepository).isNotNull()
     assertThat(graph.cleanupRepository).isNotNull()
     assertThat(graph.dossierRepository).isNotNull()
+    assertThat(graph.onDeviceLlmService).isNotNull()
   }
 
   @Test

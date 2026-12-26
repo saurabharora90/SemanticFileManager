@@ -23,6 +23,7 @@ datastorePreferences = "1.3.0"
 dependencyGuard = "0.5.0"
 metro = "1.6.1"
 mlkitGenAiEmbedding = "1.0.0-alpha2"
+mlkitGenAiPrompt = "1.0.0"
 mlkitTextRecognition = "16.0.1"
 nav3Core = "1.2.2"
 slackFoundry = "0.37.5" # 0.38+ needs Gradle on JDK 25, which detekt 1.x cannot run on
@@ -65,6 +66,7 @@ metrox-android = { group = "dev.zacsweers.metro", name = "metrox-android", versi
 metrox-viewmodel = { group = "dev.zacsweers.metro", name = "metrox-viewmodel", version.ref = "metro" }
 metrox-viewmodel-compose = { group = "dev.zacsweers.metro", name = "metrox-viewmodel-compose", version.ref = "metro" }
 mlkit-genai-embedding = { group = "com.google.mlkit", name = "genai-embedding", version.ref = "mlkitGenAiEmbedding" }
+mlkit-genai-prompt = { group = "com.google.mlkit", name = "genai-prompt", version.ref = "mlkitGenAiPrompt" }
 mlkit-text-recognition = { group = "com.google.mlkit", name = "text-recognition", version.ref = "mlkitTextRecognition" }
 robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
 roborazzi = { group = "io.github.takahirom.roborazzi", name = "roborazzi", version.ref = "roborazzi" }
