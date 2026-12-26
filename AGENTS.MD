@@ -16,8 +16,8 @@ Read [docs/README.md](docs/README.md) for full product and technical context (`P
 ### Non-Negotiable Constraints
 
 - **100% on-device, zero network:** No `INTERNET` permission, no cloud models, no telemetry dependencies.
-- **Premium Android 16+ only:** Target `minSdk 36`, `compileSdk 37`.
-- **Self-only AppFunctions in v1:** Every AppFunction uses `ACCESS_LEVEL_SELF`.
+- **SDK floor:** `minSdk 31` (Android 12+), `compileSdk 37`, `targetSdk 37`. Hardware capability (RAM, GPU/NPU) is enforced via Play Console targeting and runtime checks rather than OS version.
+- **No external agents in v1:** No AppFunctions or `genai-agent` in v1; Ask, comparisons, A2UI generation, and overnight enrichment run in-process on Gemma 4 E2B (LiteRT-LM).
 
 ### Layering and Dependency Direction
 
@@ -27,8 +27,8 @@ Read [docs/README.md](docs/README.md) for full product and technical context (`P
 
 1. **`:libs:*` (stateless primitives, utilities, and UI infrastructure)**
    - `:libs:base`: Coroutine dispatchers and DI qualifiers (`@WithDispatcherType`, `@WithScope`).
-   - `:libs:model`: Pure domain models (`DocumentId`, `DocumentMetadata`, `DocumentChunk`, `SearchHit`, `Insight`, `InsightStatus`, `DuplicateGroup`, `TopicCluster`, `IndexProgress`). Zero Android, database, or ML dependencies. Never place DB `@Entity` classes, `@AppFunctionSerializable` DTOs, or A2UI payloads here.
-   - `:libs:extract`: Stateless text extraction (PDF via `PdfRenderer`, DOCX via `ZipInputStream` + `XmlPullParser`, TXT/MD) and chunking.
+   - `:libs:model`: Pure domain models (`DocumentId`, `DocumentMetadata`, `DocumentChunk`, `SearchHit`, `Insight`, `InsightStatus`, `DuplicateGroup`, `TopicCluster`, `IndexProgress`). Zero Android, database, or ML dependencies. Never place DB `@Entity` classes or A2UI payloads here.
+   - `:libs:extract`: Stateless text extraction (PDF via `PdfRenderer` on API 35+ and `PdfRendererPreV` on API 31-34, DOCX via `ZipInputStream` + `XmlPullParser`, TXT/MD) and chunking.
    - `:libs:theme`: Material 3 theme and design tokens.
    - `:libs:a2ui-catalog`: Custom A2UI Compose components and validation.
    - `:libs:testing:screenshot`: Roborazzi test rules and helpers.
@@ -38,7 +38,7 @@ Read [docs/README.md](docs/README.md) for full product and technical context (`P
    - `:data:files`: File system operations, scan roots (`Documents/`, `Download/`, WhatsApp/Telegram), SHA-256 hashing, undoable trash/restore, and `FileProvider` helpers.
    - `:data:embedding`: `TextEmbedder` contract, `EmbeddingTask`, model signature and dimension metadata, on-device implementation, and deterministic test fake.
    - `:data:index`: Vector and metadata store (ObjectBox HNSW), `DocumentIndexer` (suspending, cancellable, exposes `StateFlow<IndexProgress>`, no WorkManager dependency), `SearchRepository` (hybrid cosine + BM25), `CleanupRepository` (exact/near duplicates, version chains, stale files), `InsightRepository` (`Flow<List<Insight>>`), and `TopicRepository`.
-   - `:data:llm`: Gemma 4 E2B (LiteRT-LM) structured pipelines (comparisons, topic labels, smart rename, overnight enrichment, A2UI generation).
+   - `:data:llm`: Gemma 4 E2B (LiteRT-LM) pipelines (Ask RAG, comparisons, topic labels, smart rename, overnight enrichment, A2UI generation).
    - **Rule:** `:data:*` modules depend only on `:libs:*` and sibling `:data:*` contracts, never on `:features:*` or `:app`. Public APIs expose `:libs:model` types; keep persistence entities and ML SDK types internal.
 
 3. **`:features:*` (UI screens, ViewModels, feature-scoped state)**
@@ -46,7 +46,7 @@ Read [docs/README.md](docs/README.md) for full product and technical context (`P
    - **Rule:** Depend on `:libs:*` and `:data:*` interfaces/repositories. Never depend on another `:features:*` module directly, and never touch persistence or ML SDKs directly.
 
 4. **`:app` (composition root and Android system entry points)**
-   - Metro `AppGraph`, Navigation 3 wiring, `AppFunctionService` (`ACCESS_LEVEL_SELF`), WorkManager scheduling (`IndexWorker`, `MediaStore` content-URI triggers, daily jobs) delegating to `:data:index`, and permission/device-gating flows.
+   - Metro `AppGraph`, Navigation 3 wiring, WorkManager scheduling (`IndexWorker`, `MediaStore` content-URI triggers, daily jobs) delegating to `:data:index`, and permission/device-gating flows.
 
 ### Naming and Testing Rules for New Modules
 
