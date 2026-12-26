@@ -7,6 +7,7 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.pdf.PdfDocument
+import androidx.core.graphics.withRotation
 import dev.bongballe.libs.base.DispatcherType
 import dev.bongballe.libs.base.qualifier.WithDispatcherType
 import dev.bongballe.libs.model.NormalizedRect
@@ -21,10 +22,44 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.hypot
 import kotlinx.coroutines.withContext
 
+internal interface PdfDocumentWriter : AutoCloseable {
+  fun addPage(pageNumber: Int, widthPt: Int, heightPt: Int, bitmap: Bitmap)
+  fun writeTo(outputFile: File)
+}
+
+internal class AndroidPdfDocumentWriter : PdfDocumentWriter {
+  private val document = PdfDocument()
+
+  override fun addPage(pageNumber: Int, widthPt: Int, heightPt: Int, bitmap: Bitmap) {
+    val pageInfo = PdfDocument.PageInfo.Builder(widthPt, heightPt, pageNumber).create()
+    val page = document.startPage(pageInfo)
+    val srcRect = Rect(0, 0, bitmap.width, bitmap.height)
+    val dstRect = Rect(0, 0, widthPt, heightPt)
+    page.canvas.drawBitmap(bitmap, srcRect, dstRect, null)
+    document.finishPage(page)
+  }
+
+  override fun writeTo(outputFile: File) {
+    FileOutputStream(outputFile).use { out ->
+      document.writeTo(out)
+    }
+  }
+
+  override fun close() {
+    document.close()
+  }
+}
+
 @ContributesBinding(AppScope::class)
-@Inject
-class DefaultShareCleanFlattener(@WithDispatcherType(DispatcherType.IO) private val ioContext: CoroutineContext) :
-  ShareCleanFlattener {
+class DefaultShareCleanFlattener
+internal constructor(
+  private val ioContext: CoroutineContext,
+  private val pdfWriterFactory: () -> PdfDocumentWriter,
+) : ShareCleanFlattener {
+
+  @Inject
+  constructor(@WithDispatcherType(DispatcherType.IO) ioContext: CoroutineContext) :
+    this(ioContext = ioContext, pdfWriterFactory = ::AndroidPdfDocumentWriter)
 
   override fun flattenBitmap(
     source: Bitmap,
@@ -99,38 +134,30 @@ class DefaultShareCleanFlattener(@WithDispatcherType(DispatcherType.IO) private 
     require(pageCount >= 1) { "exportCleanPdf requires at least one page (got $pageCount)." }
     withContext(ioContext) {
       outputFile.parentFile?.mkdirs()
-      val document = PdfDocument()
-      try {
-        for (pageNumber in 1..pageCount) {
-          val pageBitmap = renderPage(pageNumber)
-          val flattened = try {
-            flattenBitmap(pageBitmap, regionsByPage[pageNumber].orEmpty(), watermark)
-          } finally {
-            pageBitmap.recycle()
+      pdfWriterFactory().use { writer ->
+        try {
+          for (pageNumber in 1..pageCount) {
+            val pageBitmap = renderPage(pageNumber)
+            val flattened = try {
+              flattenBitmap(pageBitmap, regionsByPage[pageNumber].orEmpty(), watermark)
+            } finally {
+              pageBitmap.recycle()
+            }
+            try {
+              val (pageWidthPt, pageHeightPt) = computePdfPagePoints(flattened.width, flattened.height)
+              writer.addPage(pageNumber, pageWidthPt, pageHeightPt, flattened)
+            } finally {
+              flattened.recycle()
+            }
           }
-          try {
-            val (pageWidthPt, pageHeightPt) = computePdfPagePoints(flattened.width, flattened.height)
-            val pageInfo = PdfDocument.PageInfo.Builder(pageWidthPt, pageHeightPt, pageNumber).create()
-            val page = document.startPage(pageInfo)
-            val srcRect = Rect(0, 0, flattened.width, flattened.height)
-            val dstRect = Rect(0, 0, pageWidthPt, pageHeightPt)
-            page.canvas.drawBitmap(flattened, srcRect, dstRect, null)
-            document.finishPage(page)
-          } finally {
-            flattened.recycle()
-          }
+          writer.writeTo(outputFile)
+        } catch (e: CancellationException) {
+          outputFile.delete()
+          throw e
+        } catch (e: IOException) {
+          outputFile.delete()
+          throw e
         }
-        FileOutputStream(outputFile).use { out ->
-          document.writeTo(out)
-        }
-      } catch (e: CancellationException) {
-        outputFile.delete()
-        throw e
-      } catch (e: IOException) {
-        outputFile.delete()
-        throw e
-      } finally {
-        document.close()
       }
     }
   }
@@ -148,14 +175,13 @@ class DefaultShareCleanFlattener(@WithDispatcherType(DispatcherType.IO) private 
     }
     val diagonal = hypot(width.toDouble(), height.toDouble()).toFloat()
     val stepY = (paint.textSize * WATERMARK_ROW_SPACING).coerceAtLeast(1f)
-    canvas.save()
-    canvas.rotate(WATERMARK_ANGLE_DEGREES, width / 2f, height / 2f)
-    var y = -diagonal / 2f
-    while (y < diagonal * 1.5f) {
-      canvas.drawText(watermark.text, width / 2f, y, paint)
-      y += stepY
+    canvas.withRotation(WATERMARK_ANGLE_DEGREES, width / 2f, height / 2f) {
+      var y = -diagonal / 2f
+      while (y < diagonal * 1.5f) {
+        drawText(watermark.text, width / 2f, y, paint)
+        y += stepY
+      }
     }
-    canvas.restore()
   }
 
   internal companion object {

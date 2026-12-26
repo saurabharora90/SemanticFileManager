@@ -72,4 +72,57 @@ class ShareCleanFlattenerTest {
     // Small bitmap keeps original dimensions.
     assertThat(DefaultShareCleanFlattener.computePdfPagePoints(400, 500)).isEqualTo(400 to 500)
   }
+
+  @Test
+  fun exportCleanPdf_streamsPagesWritesNonEmptyPdfAndRejectsInvalidPageCount(): Unit = runBlocking {
+    val outFile = tempFolder.newFile("clean.pdf")
+    val renderedPages = mutableListOf<Int>()
+    val writtenPages = mutableListOf<Triple<Int, Int, Int>>()
+    var page1RedactedPixel: Int? = null
+    val fakeFlattener = DefaultShareCleanFlattener(Dispatchers.Unconfined) {
+      object : PdfDocumentWriter {
+        override fun addPage(pageNumber: Int, widthPt: Int, heightPt: Int, bitmap: android.graphics.Bitmap) {
+          writtenPages.add(Triple(pageNumber, widthPt, heightPt))
+          if (pageNumber == 1) {
+            page1RedactedPixel = bitmap[24, 30]
+          }
+        }
+
+        override fun writeTo(outputFile: java.io.File) {
+          outputFile.writeText("%PDF-1.4\n%fake-pages=${writtenPages.size}\n%%EOF")
+        }
+
+        override fun close() = Unit
+      }
+    }
+
+    fakeFlattener.exportCleanPdf(
+      pageCount = 2,
+      renderPage = { pageNumber ->
+        renderedPages.add(pageNumber)
+        createBitmap(80, 100).apply { eraseColor(Color.WHITE) }
+      },
+      regionsByPage = mapOf(1 to listOf(NormalizedRect(0.1f, 0.1f, 0.5f, 0.5f))),
+      outputFile = outFile,
+      watermark = WatermarkConfig("CONFIDENTIAL"),
+    )
+
+    assertThat(renderedPages).containsExactly(1, 2).inOrder()
+    assertThat(writtenPages).containsExactly(Triple(1, 80, 100), Triple(2, 80, 100)).inOrder()
+    assertThat(page1RedactedPixel).isEqualTo(Color.BLACK)
+    assertThat(outFile.length()).isGreaterThan(0L)
+
+    var threw = false
+    try {
+      fakeFlattener.exportCleanPdf(
+        pageCount = 0,
+        renderPage = { createBitmap(10, 10) },
+        regionsByPage = emptyMap(),
+        outputFile = tempFolder.newFile("invalid.pdf"),
+      )
+    } catch (_: IllegalArgumentException) {
+      threw = true
+    }
+    assertThat(threw).isTrue()
+  }
 }
