@@ -1,13 +1,8 @@
 package dev.bongballe.libs.redact
 
 import dev.bongballe.libs.model.DocumentPage
-import dev.zacsweers.metro.AppScope
-import dev.zacsweers.metro.ContributesBinding
-import dev.zacsweers.metro.Inject
 
-@ContributesBinding(AppScope::class)
-@Inject
-class RegexPiiEntityDetector : PiiEntityDetector {
+internal class RegexPiiEntityDetector : PiiEntityDetector {
 
   override suspend fun detect(page: DocumentPage): List<RedactionRegion> {
     if (page.textBoxes.isEmpty()) return emptyList()
