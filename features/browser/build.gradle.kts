@@ -24,7 +24,6 @@ dependencies {
   implementation(platform(libs.compose.bom))
   implementation(project(":libs:base"))
   implementation(project(":libs:theme"))
-  implementation(libs.accompanist.permissions)
   implementation(libs.androidx.activity.compose)
   implementation(libs.androidx.core.ktx)
   implementation(libs.bundles.compose)
