@@ -1,0 +1,133 @@
+[
+  {
+    "query": "monthly rent security deposit",
+    "expectedDocIds": [
+      "Documents/apartment-lease-2026.txt",
+      "Download/apartment-lease-2026-copy.txt",
+      "Download/apartment-lease-2026-final.txt"
+    ],
+    "kind": "EXACT"
+  },
+  {
+    "query": "pet addendum indoor cat",
+    "expectedDocIds": [
+      "Documents/apartment-lease-2026.txt",
+      "Download/apartment-lease-2026-copy.txt"
+    ],
+    "kind": "EXACT"
+  },
+  {
+    "query": "parking stall included",
+    "expectedDocIds": [
+      "Download/apartment-lease-2026-final.txt"
+    ],
+    "kind": "EXACT"
+  },
+  {
+    "query": "renters insurance deductible coverage",
+    "expectedDocIds": [
+      "Documents/renters-insurance-policy.txt"
+    ],
+    "kind": "EXACT"
+  },
+  {
+    "query": "auto insurance policy Honda Civic",
+    "expectedDocIds": [
+      "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents/auto-insurance-card.txt"
+    ],
+    "kind": "EXACT"
+  },
+  {
+    "query": "W-2 wages federal income tax withheld",
+    "expectedDocIds": [
+      "Documents/w2-2026-acme.txt"
+    ],
+    "kind": "EXACT"
+  },
+  {
+    "query": "1099-INT interest income credit union",
+    "expectedDocIds": [
+      "Download/1099-int-bank-2026.txt"
+    ],
+    "kind": "EXACT"
+  },
+  {
+    "query": "cholesterol HDL LDL blood panel",
+    "expectedDocIds": [
+      "Documents/lab-results-blood-panel.txt"
+    ],
+    "kind": "EXACT"
+  },
+  {
+    "query": "Cetirizine prescription refills",
+    "expectedDocIds": [
+      "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents/prescription-summary.txt"
+    ],
+    "kind": "EXACT"
+  },
+  {
+    "query": "Oregon DMV vehicle registration VIN",
+    "expectedDocIds": [
+      "Documents/dmv-vehicle-registration.txt"
+    ],
+    "kind": "EXACT"
+  },
+  {
+    "query": "Alaska Airlines boarding pass confirmation code",
+    "expectedDocIds": [
+      "Pictures/Screenshots/boarding-pass-sfo-jfk.txt"
+    ],
+    "kind": "EXACT"
+  },
+  {
+    "query": "ThinkPad X1 Carbon hardware warranty",
+    "expectedDocIds": [
+      "Documents/warranty-laptop.docx"
+    ],
+    "kind": "EXACT"
+  },
+  {
+    "query": "Kyoto hotel check-in cancellation",
+    "expectedDocIds": [
+      "Download/hotel-reservation-kyoto.txt"
+    ],
+    "kind": "EXACT"
+  },
+  {
+    "query": "sourdough bread flour levain starter",
+    "expectedDocIds": [
+      "Download/sourdough-recipe.md"
+    ],
+    "kind": "EXACT"
+  },
+  {
+    "query": "how much do I pay for my apartment every month",
+    "expectedDocIds": [
+      "Documents/apartment-lease-2026.txt",
+      "Download/apartment-lease-2026-copy.txt",
+      "Download/apartment-lease-2026-final.txt"
+    ],
+    "kind": "PARAPHRASE"
+  },
+  {
+    "query": "when does my car tag need to be renewed",
+    "expectedDocIds": [
+      "Documents/dmv-vehicle-registration.txt"
+    ],
+    "kind": "PARAPHRASE"
+  },
+  {
+    "query": "what is my doctor name from recent checkup",
+    "expectedDocIds": [
+      "Documents/lab-results-blood-panel.txt"
+    ],
+    "kind": "PARAPHRASE"
+  },
+  {
+    "query": "flight ticket to New York seat number",
+    "expectedDocIds": [
+      "Pictures/Screenshots/boarding-pass-sfo-jfk.txt"
+    ],
+    "kind": "PARAPHRASE"
+  }
+]
