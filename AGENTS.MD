@@ -11,13 +11,12 @@ Prefer Google's `android` CLI for these; the `android-cli` skill covers installi
 
 ## Architecture and Module Layering
 
-Read [docs/README.md](docs/README.md) for full product and technical context (`PRODUCT.md`, `TECH.md`, `RECIPES.md`, `PITFALLS.md`, `STATUS.md`).
+Read [docs/README.md](docs/README.md) for full product, design, and technical context (`PRODUCT.md`, `DESIGN.md`, `TECH.md`, `RECIPES.md`).
 
 ### Non-Negotiable Constraints
 
 - **100% on-device, zero network:** No `INTERNET` permission, no cloud models, no telemetry dependencies.
-- **SDK floor:** `minSdk 31` (Android 12+), `compileSdk 37`, `targetSdk 37`. Hardware capability (RAM, GPU/NPU) is enforced via Play Console targeting and runtime checks rather than OS version.
-- **No external agents in v1:** No AppFunctions or `genai-agent` in v1; Ask, comparisons, A2UI generation, and overnight enrichment run in-process on Gemma 4 E2B (LiteRT-LM).
+- **SDK floor:** `minSdk 31` (Android 12+), `compileSdk 37`, `targetSdk 37`. Fast deterministic features run broadly across Android 12+ devices; heavier on-device LLMs are gated via Play targeting and runtime capability checks.
 
 ### Layering and Dependency Direction
 
@@ -25,38 +24,32 @@ Read [docs/README.md](docs/README.md) for full product and technical context (`P
 :app  -->  :features:*  -->  :data:*  -->  :libs:*
 ```
 
-1. **`:libs:*` (stateless primitives, utilities, and UI infrastructure)**
-   - `:libs:base`: Coroutine dispatchers and DI qualifiers (`@WithDispatcherType`, `@WithScope`).
-   - `:libs:model`: Pure domain models (`DocumentId`, `DocumentMetadata`, `DocumentChunk`, `SearchHit`, `Insight`, `InsightStatus`, `DuplicateGroup`, `TopicCluster`, `IndexProgress`). Zero Android, database, or ML dependencies. Never place DB `@Entity` classes or A2UI payloads here.
-   - `:libs:extract`: Stateless text extraction (PDF via `PdfRenderer` on API 35+ and `PdfRendererPreV` on API 31-34, DOCX via `ZipInputStream` + `XmlPullParser`, TXT/MD) and chunking.
-   - `:libs:theme`: Material 3 theme and design tokens.
-   - `:libs:a2ui-catalog`: Custom A2UI Compose components and validation.
-   - `:libs:testing:screenshot`: Roborazzi test rules and helpers.
-   - **Rule:** `:libs:*` modules never depend on `:data:*`, `:features:*`, or `:app`.
+Module names will evolve as the project grows. Follow these layer responsibilities and dependency boundaries rather than hardcoding a fixed module list:
 
-2. **`:data:*` (stateful repositories, storage, and on-device AI backends)**
-   - `:data:files`: File system operations, scan roots (`Documents/`, `Download/`, WhatsApp/Telegram), SHA-256 hashing, undoable trash/restore, and `FileProvider` helpers.
-   - `:data:embedding`: `TextEmbedder` contract, `EmbeddingTask`, model signature and dimension metadata, on-device implementation, and deterministic test fake.
-   - `:data:index`: Vector and metadata store (ObjectBox HNSW), `DocumentIndexer` (suspending, cancellable, exposes `StateFlow<IndexProgress>`, no WorkManager dependency), `SearchRepository` (hybrid cosine + BM25), `CleanupRepository` (exact/near duplicates, version chains, stale files), `InsightRepository` (`Flow<List<Insight>>`), and `TopicRepository`.
-   - `:data:llm`: Gemma 4 E2B (LiteRT-LM) pipelines (Ask RAG, comparisons, topic labels, smart rename, overnight enrichment, A2UI generation).
-   - **Rule:** `:data:*` modules depend only on `:libs:*` and sibling `:data:*` contracts, never on `:features:*` or `:app`. Public APIs expose `:libs:model` types; keep persistence entities and ML SDK types internal.
+1. **`:libs:*` — Stateless primitives, domain models, and shared UI infrastructure**
+   - Holds pure domain models (zero Android, database, or ML dependencies — never persistence `@Entity` types or wire payloads), coroutine/DI primitives, stateless utilities (extraction, formatting, redaction, chunking), design tokens/theme, shared UI component catalogs, and test harnesses.
+   - **Boundary:** `:libs:*` modules may depend on other `:libs:*` modules where appropriate, and **never** depend on `:data:*`, `:features:*`, or `:app`.
 
-3. **`:features:*` (UI screens, ViewModels, feature-scoped state)**
-   - `:features:browser`, `:features:ask`, `:features:insights`, `:features:topics`.
-   - **Rule:** Depend on `:libs:*` and `:data:*` interfaces/repositories. Never depend on another `:features:*` module directly, and never touch persistence or ML SDKs directly.
+2. **`:data:*` — Stateful repositories, storage, filesystem access, and on-device AI backends**
+   - Owns all state, persistence (databases/vector stores), filesystem I/O, embedding/LLM runtimes, and indexing/analysis pipelines.
+   - **Boundary:** `:data:*` modules depend only on `:libs:*` and sibling `:data:*` contracts — **never** on `:features:*` or `:app`. Public APIs should expose pure domain types from `:libs:*` and keep database entities, Android storage internals, and ML SDK types internal.
+   - **Background work:** Keep indexing and analysis as pure suspending/`Flow` APIs (no `WorkManager` inside `:data:*`) so they stay fast and testable on the JVM.
 
-4. **`:app` (composition root and Android system entry points)**
-   - Metro `AppGraph`, Navigation 3 wiring, WorkManager scheduling (`IndexWorker`, `MediaStore` content-URI triggers, daily jobs) delegating to `:data:index`, and permission/device-gating flows.
+3. **`:features:*` — UI screens, ViewModels, and feature-scoped state**
+   - Owns user-facing screens, UI state holders/ViewModels, and feature-level interaction logic.
+   - **Boundary:** Depend on `:libs:*` and `:data:*` interfaces/repositories. **Never** depend directly on another `:features:*` module (compose navigation/cross-feature flows in `:app`), and never touch persistence or ML SDKs directly.
+
+4. **`:app` — Composition root and Android system entry points**
+   - Wires the dependency graph (Metro `AppGraph`), top-level navigation, Android system integrations (`WorkManager` workers, `MediaStore` triggers, notifications, deep links, `FileProvider`), and permission/capability flows.
 
 ### Naming and Testing Rules for New Modules
 
 - **Namespaces:** `dev.bongballe.libs.<name>`, `dev.bongballe.data.<name>`, `dev.bongballe.features.<name>`.
-- **No WorkManager in `:data:*`:** Keep indexing and analysis pure suspending/Flow APIs so they run in JVM tests and can be orchestrated by WorkManager in `:app` later.
-- **No mocks:** Use real stores (e.g., real ObjectBox in JVM tests) and deterministic fakes (e.g., `FakeTextEmbedder`) at ML boundaries.
+- **No mocks:** Prefer real stores (e.g., real in-memory/temp-dir DB in JVM tests) and deterministic fakes at ML or platform boundaries.
 
 ## Stacked PRs (`gh stack`)
 
-Use `gh stack` to break multi-step or multi-module changes into small, reviewable stacked PRs wherever possible (for example, `:libs:model` -> `:libs:extract` -> `:data:files` -> `:data:index`).
+Use `gh stack` to break multi-step or multi-module changes into small, reviewable stacked PRs wherever possible (layering bottom-up from `:libs:*` -> `:data:*` -> `:features:*` -> `:app`).
 
 - If `gh stack` is not installed in the current environment, install it first with `gh extension install github/gh-stack`.
 - Typical flow: `gh stack init` (start a stack from `main`), `gh stack add <branch>` (layer the next PR on top), `gh stack submit` (push and create/update PRs), and `gh stack sync` (keep the stack rebased and synced with remote).

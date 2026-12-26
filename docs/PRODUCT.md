@@ -1,258 +1,163 @@
-# Ship Docs: Product
+# Product
 
-> A full file manager for Android, made for 2027: your files are organised, searchable by meaning,
-> and the app tells you what matters in them. **Everything runs on your phone. Nothing is uploaded,
-> ever.**
+> A full Android file manager built for 2027: your local storage becomes a living, searchable,
+> proactive personal archive — **100% on-device, with zero `INTERNET` permission.**
 
-Docs: **PRODUCT** (this: what and why) · [TECH](TECH.md) (how) · [PITFALLS](PITFALLS.md) (traps) ·
-[STATUS](STATUS.md) (where we are) · [ENHANCEMENTS](ENHANCEMENTS.md) (later).
+Docs: **PRODUCT** (what & why) · [DESIGN](DESIGN.md) (UX & surfaces) · [TECH](TECH.md) (architecture & gotchas) · [RECIPES](RECIPES.md) (implementation notes).
 
 ---
 
-## Problem
+## 1. Problem & Opportunity
 
-People keep their lives in files on their phones: leases, insurance policies, bills, receipts,
-IDs, warranties, plus everything that arrives through WhatsApp and Downloads. Today:
-- **Files are dead weight.** Deadlines buried in PDFs get missed (renewals, expiries, bill due
-  dates).
-- **Finding anything means remembering a file name.** Search doesn't understand meaning.
-- **Storage fills up with copies and old versions**, and cleaning up is tedious and risky.
-- **AI help means uploading private documents** to someone's cloud, which people rightly don't
-  want for leases, IDs and medical records.
+Every Android phone already holds its owner's real life: leases, insurance policies, tax forms,
+pay stubs, bills, warranties, boarding passes, prescriptions, and IDs — scattered across `Download/`,
+`WhatsApp/`, `Telegram/`, `Documents/`, and `Screenshots/`.
 
-## Target user
+Today, files on a phone are broken in four ways:
+1. **Folders reflect *how* a file arrived, not *what part of life* it belongs to.** Finding a lease
+   or policy means remembering whether it came from WhatsApp, Chrome, or a screenshot.
+2. **Half of mobile "documents" are screenshots and scanned PDFs**, which normal search ignores.
+3. **Files are passive dead weight.** Renewal deadlines, duplicates, and silent bill/contract changes
+   sit buried until it is too late.
+4. **AI help and safe sharing force cloud uploads**, which people rightly refuse for IDs, leases,
+   tax returns, and medical records.
 
-- Owners of **high-RAM Android phones** (hardware floor in [TECH](TECH.md)) who keep important
-  documents on the device and value privacy enough to pay for it.
-- Typical jobs to be done:
-  - "Tell me before something in my documents expires or is due."
-  - "Find that document / answer this from my documents, now."
-  - "Free up space without losing anything important."
-  - "Help me decide between these two (leases, offers, policies)."
+## 2. Value Proposition
 
-## Value proposition
+**A fast, private Android file manager that reads, organizes, protects, and surfaces what matters
+in your files — without ever uploading a byte.**
 
-**A file manager that reads your documents for you, privately.** It surfaces what matters
-before you ask, answers questions with real UI instead of walls of text, and never uploads a byte.
+- **Pitch:** *"Your files never leave your phone. Check our permissions: we can't even reach the internet."*
 
-## 0. Product decisions (non-negotiable)
+## 3. Non-Negotiable Principles
 
-| Decision | Consequence |
+| Principle | Product Consequence |
 |---|---|
-| **No uploads, no cloud.** | No Firebase, no cloud models, no server. The app ships **without the `INTERNET` permission**, a privacy promise anyone can verify. |
-| **Capable devices only.** | Hardware-gated via Play targeting (RAM, SoC) plus runtime check ("unsupported device" screen). No degraded cloud fallback. |
-| **File manager first.** | Core file management justifies All files access on Play. AI is the 2027 layer on top. |
-| **No external agents in v1.** | No AppFunctions or external assistant integration in v1. Cloud assistants cannot read our data. Later ideas live in [ENHANCEMENTS.md](ENHANCEMENTS.md). |
+| **Verifiably offline (`no INTERNET`).** | No servers, no cloud models, no accounts, no telemetry. The app ships without the `INTERNET` permission — a privacy promise anyone can inspect in Android Settings or in-app. |
+| **File manager first.** | Core file management is fast, complete, and ad-free, justifying `MANAGE_EXTERNAL_STORAGE` on Play and delivering Day-1 utility. |
+| **Deterministic-first, LLM-elevated.** | Instant daily utility (search, OCR, Share Clean, deadlines, duplicates, Dossiers) runs fast (<100 ms) without blocking on a heavy LLM. On-device LLM (Gemma 4 E2B) powers deep reasoning (Ask RAG, comparisons, smart labels/enrichment) on capable devices. |
+| **Zero-move safety.** | Virtual organization (Living Dossiers) never moves user files without explicit action. Cleanup *always* goes to undoable Trash; notifications never delete directly. |
 
-## Hero features
+---
 
-1. **Your phone tells you what matters.** New files are scanned in the background, and you get a
-   notification for what's important: a deadline, a duplicate, a bill, space you can free. Tapping
-   it opens a rich, interactive answer: a timeline, a duplicate review, a comparison. See §3.7.
-2. **Ask your files anything, with real UI back.** Answers come as interactive cards, tables,
-   timelines and charts, not walls of text, all generated on the phone. See §3.1 and §3.6.
-3. **Private by construction.** No uploads, no cloud, no `INTERNET` permission. See §0 and [TECH.md](TECH.md).
+## 4. Product Milestones
 
-## 1. Positioning
+Features are segmented into disciplined milestones so V1 ships fast and tight, while later releases
+slot cleanly into the same architecture and 2-tab UI shell (see [DESIGN](DESIGN.md)).
 
-- **The core product is a real file manager.** Play policy names file managers and document
-  management apps as the intended use of `MANAGE_EXTERNAL_STORAGE`.
-- **The 2027 layer is private AI:** ask across your files, proactive heads ups, intelligent
-  clean-up, comparisons. All on-device.
-- **Pitch:** *"Your files never leave your phone. Check the permissions: we can't even reach the
-  internet."*
+### V1 — The Killer Core *(Initial Release)*
+*Goal: Install for the best offline Android file manager; stay for instant search, Share Clean, Living Dossiers, proactive insights, and private Ask.*
 
-## 2. Core file manager (table stakes)
+1. **Core File Manager (Table Stakes)**
+   - Browse, search, copy, move, rename, share (to user-chosen apps), undoable Trash, restore.
+   - Storage overview (by folder, source app, and type); recent files and favorites.
+   - Full shared-storage coverage including `Documents/`, `Download/`, `Screenshots/`, and messaging media (`WhatsApp`, `Telegram` via `Android/media`).
+   - Other apps' space shortcut (`StorageManager.getManageSpaceActivityIntent()`).
+2. **Hybrid Semantic Search + On-Device OCR**
+   - Search by meaning and exact keywords (<80 ms) across **PDFs, DOCX, TXT/MD, scanned PDFs, and screenshots**.
+   - Lightweight document/screenshot filtering so background OCR skips selfies and landscapes.
+3. **Ask (On-Device RAG + Interactive UI Cards)**
+   - Ask natural-language questions across your files from the floating Command Bar (powered by local retrieval + Gemma 4 E2B on capable devices).
+   - Answers render as structured interactive Material 3 / A2UI cards (facts, timelines, comparisons, document lists) with **clickable page-level citations** — never walls of text.
+   - Multi-turn follow-ups with automatic context compaction; destructive actions always require explicit in-app confirmation.
+4. **Living Dossiers (Zero-Move Virtual Life Binders)**
+   - Automatically groups related files scattered across `Download/`, `WhatsApp/`, `Screenshots/`, and `Documents/` into life binders (e.g., *Apartment*, *Taxes*, *Car*, *Health*, *Travel*) **without moving a single file on disk**.
+   - Powered by `EmbeddingGemma` clustering with deterministic category fallbacks and overnight Gemma label refinement.
+   - User-editable: rename, merge, pin to `Now`, or exclude folders.
+5. **Share Clean (Offline PII Redaction + Watermarking)**
+   - Before sharing any PDF or screenshot (pay stub, ID, bank statement, lease), tap **Share Clean**.
+   - On-device entity detection highlights sensitive fields (SSN, credit card/account numbers, phone, email, address) with tap-to-toggle boxes plus manual drag-to-redact for signatures or faces.
+   - **Permanent flattening:** burns solid black redactions directly into rasterized page pixels, strips hidden PDF text layers and EXIF metadata, and optionally stamps a custom diagonal watermark (e.g., `FOR RENTAL APPLICATION ONLY`).
+6. **Proactive Insights (Notifications + `Now` Feed + Inline Nudges)**
+   - Background `WorkManager` auto-scan via `MediaStore.getGeneration()` (plus daily safety-net check) writes to a single local `Insight` store (`NEW → SEEN → DONE / DISMISSED`).
+   - **Deadlines:** detects renewals, expiries, due dates, appointments → notifies near real-time + 7d/1d reminders with 1-tap **`Add to calendar`** (`CalendarContract.Events` `ACTION_INSERT`, zero calendar permission needed).
+   - **Duplicates & Version Chains:** exact SHA-256 + near-duplicate perceptual/embedding matches + filename chains (`lease.pdf`, `lease-final.pdf`) → notifies on arrival and weekly storage-savings digests (`Free up 340 MB`), opening an in-app keep/trash review card.
+   - **Unified surfaces:** tapping any notification deep-links to the exact interactive card in `Now`; acting or dismissing syncs across both.
+7. **Verifiably Offline ("Glass-Box Privacy")**
+   - Runtime **"Offline Verified"** shield in Settings inspecting `PackageManager` (`INTERNET` not requested), per-folder AI exclusion toggles, and an Index Inspector with 1-tap wipe.
 
-- Browse, search, copy, move, rename, share (to apps the user picks), trash (undoable), restore
-- Storage overview (by folder, type, app)
-- Recent files, favorites
-- Messaging app documents (WhatsApp, Telegram) alongside Documents and Download.
-  `Android/media` is part of shared storage, so All files access covers it.
-- Play review screenshots and the demo video must show this first.
+### V2 — Living Context & Intelligence
+*Goal: Deepen daily retention — the app understands recurring patterns, bursts, and changes automatically.*
 
-## 3. AI features
+- **Temporal Bundles ("Moments"):** Collapses bursts of related files (e.g., 3 boarding passes + 2 hotel screenshots saved within minutes) into clean expandable bundles in `Now`.
+- **Quick-Copy Life Cards:** Biometric-gated structured cards for policy numbers, passport details, confirmation codes, and routing numbers — 1-tap copy straight from search or `Now` without opening a 12-page PDF.
+- **Silent Version Diffs & Document Comparisons:** Automatically diffs a newly arrived version (`Lease_2027.pdf` vs `Lease_2026.pdf`) to surface changed clauses, plus manual 2-doc side-by-side comparison tables.
+- **Bill Drift Radar:** Tracks recurring bills/invoices over time with sparklines and flags unusual jumps (`Electric \$142 · up 28%`).
+- **Smart Rename:** Suggested human-readable filenames (`Scan_0042.pdf` → `Rent receipt - Jan 2026.pdf`), always user-confirmed.
 
-### 3.1 Ask (in-app on-device RAG + Gemma 4 E2B)
-- **App-orchestrated retrieval + Gemma 4 E2B (LiteRT-LM):** retrieve relevant chunks, deadlines,
-  duplicates, or file metadata from the local index, then pass grounded context to Gemma 4 E2B.
-- **Generative UI:** see §3.6.
-- **Sources** on every answer; tapping one opens the file at the cited page.
-- **Follow-ups** keep recent conversation turns in context, with automatic compaction or reset on
-  context overflow.
-- **Destructive actions** (like trashing a document) always require explicit in-app confirmation.
+### V3 — Action & Automation
+*Goal: Move from understanding files to acting on them in one tap.*
 
-### 3.2 For you (storage savings and clean-up)
-On-device and deterministic, built from data already in the index (sizes, hashes, embeddings).
-- **"Free up 340 MB" card:** sums the sizes of the copies you'd remove per duplicate group
-  (exact plus near), with a suggested copy to keep (newest, best quality, best name).
-  -> **Review & clean**.
-- **Version chains:** `lease.pdf`, `lease-final.pdf`, `lease-final-2.pdf`, `lease (1).pdf`
-  -> keep the latest, archive the rest.
-- **Superseded documents:** an old insurance card when a newer policy exists, an expired passport
-  scan.
-- **Large and stale files:** big files untouched for 12+ months.
-- **Other apps' space:** "WhatsApp is using 4.2 GB · [Clean up in WhatsApp]" through
-  `StorageManager.getManageSpaceActivityIntent()`. Needs `QUERY_ALL_PACKAGES`.
-- Everything goes to the undoable trash, never a hard delete.
+- **One-Tap Packet Builder:** Assemble 4–6 related files (e.g., rental, visa, or insurance claim packet), batch-run **Share Clean** (redact + watermark), and merge into a single ordered PDF for the Android Share Sheet.
+- **Ephemeral File Auto-Expiry (TTL):** Recognizes short-lived files (boarding passes, QR tickets, menus, OTP PDFs) and offers to auto-move them to Trash after the event passes.
+- **Document "X-Ray" Viewer:** Built-in native viewer with an optional X-Ray toggle highlighting dates, amounts, and obligations directly on the page + a "Related files in this Dossier" drawer.
+- **Local Smart Rules:** User-defined local automation rules (e.g., auto-rename scans in `Download/`, archive superseded bank statements).
 
-### 3.3 Heads up, auto-scan and notifications
-- **Auto-scan new documents:**
-  - A WorkManager job triggered by MediaStore content-URI changes (`JobInfo.TriggerContentUri`,
-    notify for descendants). Content triggers can't be periodic or persisted, so the worker
-    re-schedules itself after each run.
-  - Detect what changed with `MediaStore.getGeneration()` (more robust than file dates). Do a
-    full rescan when `MediaStore.getVersion()` changes.
-  - Daily periodic job as a safety net.
-  - Only new or changed files are embedded (incremental index).
-- **What we detect:**
-  - Deadlines: expires, renews, due, valid until, appointment, next service
-  - Bills: due date plus amount
-  - **Duplicates on arrival:** "You already have this file (lease-2026.pdf)"
-  - Detection is deterministic in the background, plus Gemma enrichment overnight while charging
-    ([TECH.md](TECH.md) §1.2).
-- **Notifications:**
-  ```
-  New: Renters insurance policy
-  Renews Nov 15, 2026 · in 3 weeks
-  [Add to calendar]  [Open]  [Remind me later]
-  ```
-  - **Add to calendar:** `ACTION_INSERT` on `CalendarContract.Events`, all-day, prefilled. No
-    calendar permission needed; the user confirms in their calendar app. Nothing leaves the app
-    except to an app the user picks.
-  - **Reminders** 7 days and 1 day before each deadline, from the daily job.
-  - **Duplicate on arrival:** [Review] opens the in-app confirm-and-trash flow. A notification
-    never deletes directly.
-  - **Channels:** *New document insights*, *Deadline reminders*.
-  - **Dedupe store:** each (document, date) is notified once. **Batching:** one summary when
-    many files arrive together.
-- **In-app Heads up list** (Topics / Insights tab) with an "Add to calendar" button per item.
+### V4 / Later — High-Stakes & Multimodal Expansion
+*Deliberately deferred until core V1–V3 are rock solid.*
 
-### 3.4 Comparisons (Gemma pipeline)
-- **Compare any two documents:** select two -> side-by-side key-terms table.
-- **"What changed?" diffs** between versions (lease 2025 vs 2026), with changes highlighted.
-- **"Which is better?"** pros and cons cards.
-- Run as an app-orchestrated pipeline: retrieve the relevant pages of both documents -> one Gemma
-  prompt -> structured JSON (key, value A, value B) -> A2UI `ComparisonTable`.
+- **Sensitive File Radar + Encrypted Local Vault:** Proactively flags unprotected sensitive files (passports, W-2s, SSNs) in `Download/` or `WhatsApp/` and moves them into a Keystore/AES-GCM biometric vault — *requires a rock-solid backup/recovery UX so uninstalling the app never causes silent data loss.*
+- **On-Device Audio / Voice Note Indexing:** Local transcription (Whisper/Moonshine) linking voice memos to Living Dossiers.
+- **Opt-In External Assistant (AppFunctions):** Strictly off by default with explicit disclosure if ever added, since cloud assistants conflict with the strict zero-upload promise.
+- **Cloud Sources (Drive, Gmail, Adobe):** Only via user-initiated save-to-phone / system file picker without ever adding `INTERNET` permission to the app.
 
-### 3.5 Organisation
-- **Topics:** documents grouped by meaning (clustering over EmbeddingGemma vectors). Gemma labels
-  the clusters overnight.
-- **Smart rename:** `Scan_0042.pdf` -> "Rent receipt - Jan 2026.pdf" (Gemma, suggested and never
-  automatic).
-- **Suggestion chips** generated from the user's actual indexed files.
+---
 
-### 3.6 Generative UI (A2UI, fully on-device)
-- **A custom component catalog** (A2UI Compose renderer, custom components on Material 3):
-  - **DocumentCard:** first-page thumbnail, name, folder, actions (open, share, compare)
-  - **FactCallout:** a big date or amount with its source chip
-  - **ComparisonTable:** differences highlighted, with an optional "better" marker per row
-  - **Timeline:** heads-up dates in order, each with Add to calendar
-  - **StorageSavingsCard:** reclaimable size, progress bar, Review action
-  - **DuplicateGroup:** keep/trash toggles (two-way data binding)
-  - **ActionRow:** Add to calendar · Share · Compare · Open
-  - **MiniChart:** bill amounts over months
-- **Target: model-generated A2UI.**
-  - The app advertises its catalog to Gemma 4 E2B (LiteRT-LM) with constrained/schema decoding
-    against the A2UI catalog schema.
-  - The model writes A2UI messages directly: surfaces, components from our catalog, data model.
-  - The app validates them with `a2ui-engine` and renders native Compose.
-  - Validation errors go back to the model for self-correction (at most once), and user actions
-    go back as events.
-  - Answers can mix any components (for example, a fact + a timeline + actions).
-- **Two-way:** component actions (calendar, trash, compare, open) go back as A2UI events to the
-  app.
-- **Guardrails stay generic:** invalid components are rejected and reported back (never guessed),
-  and one presentation per turn. No question-specific rules.
-- **Fallback (only if the spike in [TECH](TECH.md) §3 fails its exit criteria):**
-  - *A2UI-lite:* the model emits catalog component names and properties only; the app fills in
-    ids, the flat component list, surface messages and defaults. Same catalog, same renderer, so
-    moving up to full A2UI later means removing a layer, not rewriting UI.
+## 5. V1 Hero Feature Details
 
-### 3.7 Insights pipeline: one insight, two surfaces
-The hero feature. It ties together auto-scan (§3.3), For you (§3.2) and the catalog (§3.6).
+### 5.1 One Insight Engine, Three Surfaces
 
-```
-new file ─► BG scan (WorkManager, MediaStore trigger)
-              └─► Insight store (ObjectBox): {kind, documents, date, bytes, status}
-                     ├─► Notification (short form) ──tap──┐
-                     └─► "For you" feed (full A2UI) ◄─────┘ deep link to that insight
+```text
+New / changed file ─► WorkManager (MediaStore.getGeneration())
+                        └─► Insight Store (ObjectBox): {kind, docs, date, bytes, status}
+                              ├─► Notification (short, throttled) ──tap──┐
+                              ├─► "Now" tab card (interactive UI)  ◄─────┘ deep link
+                              └─► Inline badges in "Files" & "Dossiers"
 ```
 
-| Insight | Notification | Tap opens (catalog component) |
+| Insight Kind | Notification | Tap / `Now` Card |
 |---|---|---|
-| Deadline found | "Renters insurance renews Nov 15" · [Add to calendar] | **Timeline**, scrolled to the item |
-| Duplicate on arrival | "You already have lease-2026.pdf" · [Review] | **DuplicateGroup** (keep/trash toggles) |
-| Storage savings | "Free up 340 MB" (at most weekly) | **StorageSavingsCard** -> Review |
-| New version of a doc | "New lease version: 3 terms changed" | **ComparisonTable**, old vs new |
-| Bill arrived | "Electric \$84 due Oct 3 · up 18%" | **FactCallout** + **MiniChart** |
+| **Deadline found** | *"Renters insurance renews Nov 15 · in 3 weeks"* · `[Add to calendar]` `[Open]` | **Timeline** card scrolled to item, with `Add to calendar` |
+| **Duplicate on arrival** | *"You already have lease-2026.pdf (4.2 MB)"* · `[Review]` | **DuplicateGroup** card (keep/trash toggles, undoable) |
+| **Storage savings** | *"Free up 340 MB across 12 files"* (at most weekly) | **StorageSavingsCard** → Review & clean |
 
-- **One renderer:** the feed, the deep link and the chat render the same catalog components from
-  the same stored insight. A notification never claims something the app can't show.
-- **Deep link:** an explicit, immutable `PendingIntent` carrying only the insight id. It opens the
-  For you tab scrolled to that card.
-- **Status:** `NEW -> SEEN -> DONE / DISMISSED`, synced across the notification and the feed.
-  Nothing is notified twice.
-- **Throttling:**
-  - Deadlines and duplicates arrive in near real time; savings and summaries at most weekly.
-  - Many new files at once produce one summary notification.
-  - Per-type toggles in settings, plus the system channels.
-- **Notification actions never delete.** Destructive actions always land in-app behind
-  confirmation.
-- **Detection:** deterministic in the background, plus Gemma enrichment overnight while charging
-  ([TECH.md](TECH.md) §1.2).
+- **Throttling & Trust:** Deadlines and arrival duplicates fire near real-time; bulk arrivals batch into one summary notification; storage digests fire at most weekly; per-type toggles live in Settings.
 
-## v1 non-goals
+### 5.2 Generative & Structured UI Catalog
+A single native Material 3 Compose component catalog (A2UI-backed) powers **Ask**, the **`Now` feed**, and **notification deep links**:
+- `DocumentCard` (thumbnail, name, source, Open / Share Clean / Share)
+- `FactCallout` (date or amount + clickable page-citation chip)
+- `Timeline` (chronological deadlines with `Add to calendar`)
+- `DuplicateGroup` (keep/trash toggles with "why safe" explanation)
+- `StorageSavingsCard` (reclaimable MB, breakdown, Review CTA)
+- `ComparisonTable` (side-by-side differences — used in Ask & V2 diffs)
+- `MiniChart` (trend sparkline — used in Ask & V2 Bill Drift)
+- `ActionRow` (`Add to calendar` · `Share Clean` · `Open` · `Compare`)
 
-- Cloud models, servers, accounts, sync, or any upload (see §0).
-- External assistants / AppFunctions (deferred, see [ENHANCEMENTS](ENHANCEMENTS.md)).
-- Images, video and audio understanding (documents only: PDF, DOCX, TXT, MD).
-- Scanned PDFs without a text layer (no OCR in v1).
-- Documents that live only in cloud apps (Drive, Gmail, Adobe).
-- Low-RAM devices unable to run Gemma 4 E2B.
+*(Full model-generated A2UI vs A2UI-lite fallback is decided by the spike in [TECH](TECH.md) §4.)*
 
-## Success metrics
+---
 
-| Area | Metric | Why |
+## 6. Success Metrics
+
+All metrics stay **on-device by default** (no telemetry SDKs). Aggregate product tracking uses Play Console metrics and optional explicit opt-in diagnostics only.
+
+| Area | Metric | Signal |
 |---|---|---|
-| Activation | % of installs that grant All files access and finish the first index | Nothing works without it |
-| Hero: insights | Notification -> open rate; % of insights acted on (calendar added, duplicate reviewed) | Proves "tells you what matters" |
-| Hero: ask | Answer acceptance (source tapped, no rephrase), time to first answer | Proves answers are useful and fast |
-| Clean-up | MB freed per user per month; undo rate | Value delivered, and trust (a low undo rate means good suggestions) |
-| Trust | Notification opt-out rate; uninstall within 7 days | Are we noisy or creepy |
-| Retention | D7 / D30 retention | Product-market fit |
+| **Activation** | % granting `MANAGE_EXTERNAL_STORAGE` and completing initial index | Core funnel health |
+| **Proactive Insights** | Notification → open rate; % of insights acted on (calendar added, duplicate cleaned) | Proves proactive value |
+| **Search & Ask** | Source-tap rate without rephrase; median search (<80 ms) & Ask (<5 s) latency | Speed and answer trust |
+| **Share Clean** | Weekly Share Clean exports per active user | Viral & trust wedge |
+| **Cleanup** | MB freed per user per month; Trash undo rate | Value vs. false positives |
+| **Trust & Retention** | Notification opt-out rate; D7 / D30 retention | Non-noisy product-market fit |
 
-Measuring without uploads: all metrics stay **on-device by default**. Any aggregate reporting
-must be an explicit opt-in or come from Play Console data only.
+---
 
-## Pricing (open)
+## 7. Open Decisions & Risks
 
-Options to decide before launch:
-- one-time purchase vs subscription
-- a free core file manager with AI as a paid tier
-
-Constraint: no accounts or servers, so licensing goes through Play Billing only.
-
-## Risks and open questions
-
-| Risk / question | Mitigation / next step |
+| Decision / Risk | Status / Mitigation |
 |---|---|
-| Gemma quality and latency on device | Spikes in [TECH](TECH.md) §3 decide the hardware floor |
-| Play rejects All files access | Lead with core file management; demo video; document management use case is named in the Android docs |
-| Notifications feel noisy | Throttling, per-type toggles, weekly digests (§3.7) |
-| Users expect cloud documents | Clear "files on this phone" positioning; save-to-phone flows |
-| Measuring success with no telemetry | Decide: opt-in aggregate stats vs Play Console only |
-| Pricing model | Decide before Phase 1 launch |
-
-## Phased plan
-
-| Phase | Scope |
-|---|---|
-| **0. Foundation** | `minSdk 31`, strip `INTERNET` and legacy storage permissions, `:libs:model` and architecture docs |
-| **1. Data layer** | `:libs:extract` (PDF with `PdfRenderer`/`PdfRendererPreV`, DOCX, TXT/MD), `:data:files`, `:data:embedding`, `:data:index` (ObjectBox HNSW, hybrid search, duplicates, deterministic deadlines & insights) |
-| **1.5 Spikes** | [TECH.md](TECH.md) §3 spikes: EmbeddingGemma backend, Gemma 4 E2B latency/RAM/A2UI exit criteria, Play AI packs |
-| **2. File manager core + Play** | §2, permission flows, device gating, Play declarations, no `INTERNET` |
-| **3. Catalog + Insights (hero)** | §3.6 custom A2UI catalog, §3.7 WorkManager auto-scan + For you + deep-linking notifications |
-| **4. Ask, Comparisons & Organisation** | §3.1 Ask, §3.4 comparisons, §3.5 topic labels, smart rename, overnight enrichment |
-
-Deferred ideas: [ENHANCEMENTS.md](ENHANCEMENTS.md).
+| **Pricing model** | Open (to finalize before launch). Zero cloud inference cost makes a **one-time Pro unlock** or **low annual pass** on top of a free core file manager viable via Play Billing (no accounts/servers). |
+| **Play `MANAGE_EXTERNAL_STORAGE` review** | Lead with full core file manager in store listing, screenshots, and demo video; document management is an explicitly supported Play use case. |
+| **Gemma 4 E2B RAM & latency** | Validated by spikes in [TECH](TECH.md) §4. Deterministic V1 features (File Manager, OCR, Search, Share Clean, Deadlines, Duplicates, Dossiers) run even on devices below the Gemma RAM floor. |
+| **Notification fatigue** | Strict deduping, bulk-arrival batching, weekly cap on savings digests, per-type toggles. |
