@@ -29,9 +29,10 @@ interface DocumentExtractor {
     @VisibleForTesting
     fun create(ioContext: CoroutineContext): DocumentExtractor =
       DefaultDocumentExtractor(
-        pdfExtractor = PdfTextExtractor(),
+        pdfExtractor = PdfTextExtractor(NoOpOcrRecognizer),
         docxExtractor = DocxTextExtractor(),
         plainTextExtractor = PlainTextExtractor(),
+        imageExtractor = ImageTextExtractor(NoOpOcrRecognizer),
         ioContext = ioContext,
       )
   }
@@ -43,6 +44,7 @@ internal class DefaultDocumentExtractor(
   private val pdfExtractor: PdfTextExtractor,
   private val docxExtractor: DocxTextExtractor,
   private val plainTextExtractor: PlainTextExtractor,
+  private val imageExtractor: ImageTextExtractor,
   @WithDispatcherType(DispatcherType.IO) private val ioContext: CoroutineContext,
 ) : DocumentExtractor {
 
@@ -65,7 +67,7 @@ internal class DefaultDocumentExtractor(
         DocumentType.PDF -> pdfExtractor.extractPages(file, pageRange)
         DocumentType.DOCX -> docxExtractor.extractPages(file, pageRange)
         DocumentType.TEXT, DocumentType.MARKDOWN -> plainTextExtractor.extractPages(file, pageRange)
-        DocumentType.IMAGE -> throw UnsupportedOperationException("Image OCR extraction is not yet implemented.")
+        DocumentType.IMAGE -> imageExtractor.extractPages(file, pageRange)
         DocumentType.OTHER -> throw UnsupportedOperationException("Unsupported document type: $type")
       }
     }
