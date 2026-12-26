@@ -1,16 +1,13 @@
 package dev.bongballe.data.embedding
 
-import dev.zacsweers.metro.AppScope
-import dev.zacsweers.metro.ContributesBinding
 import dev.zacsweers.metro.Inject
 import java.util.Locale
 
 /**
  * Deterministic, zero-dependency feature-hashing embedder (word unigrams + character 3-grams)
- * producing L2-normalized vectors. Used for deterministic JVM tests and as the interim binding
- * until the EmbeddingGemma backend (LiteRT or ML Kit GenAI Embeddings) is wired after the spike.
+ * producing L2-normalized vectors. Used for deterministic JVM tests and as the automatic fallback
+ * when AICore / ML Kit GenAI Embeddings is unavailable on a device.
  */
-@ContributesBinding(AppScope::class)
 @Inject
 internal class DeterministicHashEmbedder(override val dimension: Int = DEFAULT_DIMENSION) : TextEmbedder {
 
