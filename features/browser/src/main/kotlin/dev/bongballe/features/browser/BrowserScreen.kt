@@ -1,8 +1,6 @@
 package dev.bongballe.features.browser
 
-import android.Manifest
 import android.content.Intent
-import android.os.Build
 import android.os.Environment
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
@@ -22,7 +20,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,12 +34,9 @@ import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
-import com.google.accompanist.permissions.ExperimentalPermissionsApi
-import com.google.accompanist.permissions.rememberMultiplePermissionsState
 import dev.zacsweers.metrox.viewmodel.metroViewModel
 import java.io.File
 
-@OptIn(ExperimentalPermissionsApi::class)
 @Composable
 fun BrowserScreen(
   modifier: Modifier = Modifier,
@@ -63,61 +57,31 @@ fun BrowserScreen(
     )
   }
   var hasManageExternalStoragePermission by remember {
-    mutableStateOf(
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-        Environment.isExternalStorageManager()
-      } else {
-        true
-      },
-    )
+    mutableStateOf(Environment.isExternalStorageManager())
   }
 
   LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-      hasManageExternalStoragePermission = Environment.isExternalStorageManager()
-    }
+    hasManageExternalStoragePermission = Environment.isExternalStorageManager()
   }
 
-  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-    if (hasManageExternalStoragePermission) {
-      content()
-    } else {
-      Column(
-        modifier = modifier.fillMaxSize(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-      ) {
-        Text("Permission required to access all files.")
-        Button(
-          onClick = {
-            val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
-            intent.data = "package:${context.packageName}".toUri()
-            context.startActivity(intent)
-          },
-        ) {
-          Text("Grant Permission")
-        }
-      }
-    }
+  if (hasManageExternalStoragePermission) {
+    content()
   } else {
-    val permissions =
-      listOf(
-        Manifest.permission.READ_EXTERNAL_STORAGE,
-        Manifest.permission.WRITE_EXTERNAL_STORAGE,
-      )
-
-    val permissionState = rememberMultiplePermissionsState(permissions = permissions)
-
-    LaunchedEffect(key1 = permissionState.allPermissionsGranted) {
-      if (!permissionState.allPermissionsGranted) {
-        permissionState.launchMultiplePermissionRequest()
+    Column(
+      modifier = modifier.fillMaxSize(),
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.Center,
+    ) {
+      Text("Permission required to access all files.")
+      Button(
+        onClick = {
+          val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
+          intent.data = "package:${context.packageName}".toUri()
+          context.startActivity(intent)
+        },
+      ) {
+        Text("Grant Permission")
       }
-    }
-
-    if (permissionState.allPermissionsGranted) {
-      content()
-    } else {
-      PermissionRationale(modifier)
     }
   }
 }
@@ -259,16 +223,5 @@ fun FileBrowser(
         )
       }
     }
-  }
-}
-
-@Composable
-fun PermissionRationale(modifier: Modifier = Modifier) {
-  Column(
-    modifier = modifier.fillMaxSize(),
-    horizontalAlignment = Alignment.CenterHorizontally,
-    verticalArrangement = Arrangement.Center,
-  ) {
-    Text("Permission required to access files.")
   }
 }
