@@ -60,7 +60,7 @@ class DocumentIndexPipelineTest {
       store = store,
       deadlineExtractor = DeadlineExtractor(),
       duplicateDetector = DuplicateDetector(),
-      dossierClusterer = NoOpDossierClusterer,
+      dossierClusterer = EmbeddingDossierClusterer(),
       ioContext = Dispatchers.Unconfined,
     )
     searchRepo = DefaultSearchRepository(store, embedder, Dispatchers.Unconfined)

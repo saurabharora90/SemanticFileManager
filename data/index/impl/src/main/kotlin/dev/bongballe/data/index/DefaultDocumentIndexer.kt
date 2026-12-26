@@ -63,7 +63,7 @@ internal constructor(
     store = storeHolder.store,
     deadlineExtractor = DeadlineExtractor(),
     duplicateDetector = DuplicateDetector(),
-    dossierClusterer = NoOpDossierClusterer,
+    dossierClusterer = EmbeddingDossierClusterer(),
     ioContext = ioContext,
   )
 
