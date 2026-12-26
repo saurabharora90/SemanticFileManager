@@ -12,7 +12,8 @@ import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.withContext
 
 @ContributesBinding(AppScope::class)
-class DefaultDocumentExtractor internal constructor(
+class DefaultDocumentExtractor
+internal constructor(
   private val pdfExtractor: PdfTextExtractor,
   private val docxExtractor: DocxTextExtractor,
   private val plainTextExtractor: PlainTextExtractor,
@@ -33,7 +34,11 @@ class DefaultDocumentExtractor internal constructor(
     withContext(ioContext) {
       when (type) {
         DocumentType.PDF -> pdfExtractor.pageCount(file)
-        DocumentType.DOCX, DocumentType.TEXT, DocumentType.MARKDOWN -> 1
+        DocumentType.DOCX,
+        DocumentType.TEXT,
+        DocumentType.MARKDOWN,
+        DocumentType.IMAGE,
+        -> 1
         DocumentType.OTHER -> throw UnsupportedOperationException("Unsupported document type: $type")
       }
     }
@@ -47,7 +52,10 @@ class DefaultDocumentExtractor internal constructor(
       when (type) {
         DocumentType.PDF -> pdfExtractor.extractPages(file, pageRange)
         DocumentType.DOCX -> docxExtractor.extractPages(file, pageRange)
-        DocumentType.TEXT, DocumentType.MARKDOWN -> plainTextExtractor.extractPages(file, pageRange)
+        DocumentType.TEXT,
+        DocumentType.MARKDOWN,
+        -> plainTextExtractor.extractPages(file, pageRange)
+        DocumentType.IMAGE -> throw UnsupportedOperationException("Image OCR extraction is not yet implemented.")
         DocumentType.OTHER -> throw UnsupportedOperationException("Unsupported document type: $type")
       }
     }
