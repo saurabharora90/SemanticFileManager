@@ -38,7 +38,7 @@ class DefaultDocumentExtractor(
     withContext(ioContext) {
       when (type) {
         DocumentType.PDF -> pdfExtractor.pageCount(file)
-        DocumentType.DOCX, DocumentType.TEXT, DocumentType.MARKDOWN -> 1
+        DocumentType.DOCX, DocumentType.TEXT, DocumentType.MARKDOWN, DocumentType.IMAGE -> 1
         DocumentType.OTHER -> throw UnsupportedOperationException("Unsupported document type: $type")
       }
     }
@@ -53,6 +53,7 @@ class DefaultDocumentExtractor(
         DocumentType.PDF -> pdfExtractor.extractPages(file, pageRange)
         DocumentType.DOCX -> docxExtractor.extractPages(file, pageRange)
         DocumentType.TEXT, DocumentType.MARKDOWN -> plainTextExtractor.extractPages(file, pageRange)
+        DocumentType.IMAGE -> throw UnsupportedOperationException("Image OCR extraction is not yet implemented.")
         DocumentType.OTHER -> throw UnsupportedOperationException("Unsupported document type: $type")
       }
     }

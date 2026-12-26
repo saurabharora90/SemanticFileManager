@@ -21,6 +21,7 @@ value class DocumentId(val relativePath: String) {
 enum class ScanRoot(val relativeDir: String) {
   DOCUMENTS("Documents"),
   DOWNLOAD("Download"),
+  SCREENSHOTS("Pictures/Screenshots"),
   WHATSAPP_DOCUMENTS("Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents"),
   TELEGRAM_DOCUMENTS("Android/media/org.telegram.messenger/Telegram/Telegram Documents"),
 }
@@ -31,6 +32,7 @@ enum class DocumentType {
   DOCX,
   TEXT,
   MARKDOWN,
+  IMAGE,
   OTHER,
 }
 
@@ -43,6 +45,9 @@ data class DocumentMetadata(
   val sizeBytes: Long,
   val lastModifiedEpochMillis: Long,
   val sha256: String? = null,
+  val dHash: Long? = null,
+  val imageWidthPx: Int? = null,
+  val imageHeightPx: Int? = null,
   val pageCount: Int = 0,
   val mediaStoreGeneration: Long = 0L,
   val trashedAtEpochMillis: Long? = null,
@@ -51,10 +56,23 @@ data class DocumentMetadata(
     require(displayName.isNotBlank()) { "displayName must not be blank." }
     require(sizeBytes >= 0L) { "sizeBytes must be non-negative (got $sizeBytes)." }
     require(pageCount >= 0) { "pageCount must be non-negative (got $pageCount)." }
+    require(imageWidthPx == null || imageWidthPx >= 1) {
+      "imageWidthPx must be positive (got $imageWidthPx)."
+    }
+    require(imageHeightPx == null || imageHeightPx >= 1) {
+      "imageHeightPx must be positive (got $imageHeightPx)."
+    }
   }
 
   val isTrashed: Boolean
     get() = trashedAtEpochMillis != null
+
+  val pixelCount: Long?
+    get() = if (imageWidthPx != null && imageHeightPx != null) {
+      imageWidthPx.toLong() * imageHeightPx.toLong()
+    } else {
+      null
+    }
 }
 
 @Serializable
