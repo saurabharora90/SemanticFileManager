@@ -69,7 +69,7 @@ class DocumentIndexPipelineTest {
     )
     val deadlineExtractor = DeadlineExtractor()
     val duplicateDetector = DuplicateDetector()
-    val dossierClusterer = NoOpDossierClusterer()
+    val dossierClusterer = EmbeddingDossierClusterer()
 
     indexer = DefaultDocumentIndexer(
       fileStorage = fileStorage,
