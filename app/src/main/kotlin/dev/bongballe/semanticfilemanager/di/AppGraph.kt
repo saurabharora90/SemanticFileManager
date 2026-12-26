@@ -9,6 +9,8 @@ import dev.bongballe.data.index.DocumentIndexer
 import dev.bongballe.data.index.DossierRepository
 import dev.bongballe.data.index.InsightRepository
 import dev.bongballe.data.index.SearchRepository
+import dev.bongballe.data.llm.DocumentAskRepository
+import dev.bongballe.data.llm.LlmEngine
 import dev.bongballe.libs.base.DispatcherType
 import dev.bongballe.libs.base.qualifier.WithDispatcherType
 import dev.bongballe.libs.base.qualifier.WithScope
@@ -43,6 +45,8 @@ interface AppGraph :
   val piiEntityDetector: PiiEntityDetector
   val shareCleanFlattener: ShareCleanFlattener
   val textEmbedder: TextEmbedder
+  val llmEngine: LlmEngine
+  val documentAskRepository: DocumentAskRepository
 
   @Provides
   fun provideApplicationContext(application: Application): Context = application
