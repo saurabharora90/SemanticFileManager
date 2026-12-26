@@ -3,7 +3,26 @@ package dev.bongballe.libs.model
 import kotlinx.serialization.Serializable
 
 @Serializable
-data class DocumentPage(val pageNumber: Int, val text: String) {
+data class NormalizedRect(val left: Float, val top: Float, val right: Float, val bottom: Float) {
+  init {
+    require(left in 0f..1f && top in 0f..1f && right in 0f..1f && bottom in 0f..1f) {
+      "NormalizedRect coordinates must be within 0..1 (got [$left, $top, $right, $bottom])."
+    }
+    require(left <= right && top <= bottom) {
+      "NormalizedRect must have left <= right and top <= bottom (got [$left, $top, $right, $bottom])."
+    }
+  }
+}
+
+@Serializable
+data class TextBox(val text: String, val bounds: NormalizedRect) {
+  init {
+    require(text.isNotBlank()) { "TextBox text must not be blank." }
+  }
+}
+
+@Serializable
+data class DocumentPage(val pageNumber: Int, val text: String, val textBoxes: List<TextBox> = emptyList()) {
   init {
     require(pageNumber >= 1) { "pageNumber must be 1-based (got $pageNumber)." }
   }
