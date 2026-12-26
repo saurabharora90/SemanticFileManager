@@ -1,0 +1,4 @@
+FORM 1099-INT INTEREST INCOME 2026
+Payer: Summit Credit Union
+Interest income: $1,284.50
+Federal tax withholding: $0.00
