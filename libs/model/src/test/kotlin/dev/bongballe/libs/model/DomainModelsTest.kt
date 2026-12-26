@@ -156,6 +156,39 @@ class DomainModelsTest {
     assertThat(base.requiresReindexComparedTo(base.copy(mediaStoreVersion = "v101"))).isTrue()
   }
 
+  @Test
+  fun documentMetadata_computesPixelCountForResolutionComparison() {
+    val lowRes = sampleDoc("Pictures/Screenshots/receipt.png", sizeBytes = 180_000L)
+      .copy(type = DocumentType.IMAGE, scanRoot = ScanRoot.SCREENSHOTS, imageWidthPx = 1080, imageHeightPx = 1440)
+    val highRes = lowRes.copy(imageWidthPx = 3024, imageHeightPx = 4032)
+
+    assertThat(lowRes.pixelCount).isEqualTo(1_555_200L)
+    assertThat(highRes.pixelCount).isGreaterThan(lowRes.pixelCount!!)
+    assertThat(sampleDoc("Documents/a.pdf", sizeBytes = 100L).pixelCount).isNull()
+
+    assertThrows(IllegalArgumentException::class.java) { lowRes.copy(imageWidthPx = 0) }
+    assertThrows(IllegalArgumentException::class.java) { lowRes.copy(imageHeightPx = -10) }
+  }
+
+  @Test
+  fun normalizedRect_enforcesUnitBoundsAndCoordinateOrder() {
+    val valid = NormalizedRect(left = 0.1f, top = 0.2f, right = 0.8f, bottom = 0.4f)
+    assertThat(valid.left).isLessThan(valid.right)
+
+    assertThrows(IllegalArgumentException::class.java) {
+      NormalizedRect(left = -0.1f, top = 0f, right = 0.5f, bottom = 0.5f)
+    }
+    assertThrows(IllegalArgumentException::class.java) {
+      NormalizedRect(left = 0f, top = 0f, right = 1.1f, bottom = 0.5f)
+    }
+    assertThrows(IllegalArgumentException::class.java) {
+      NormalizedRect(left = 0.6f, top = 0.2f, right = 0.4f, bottom = 0.5f)
+    }
+    assertThrows(IllegalArgumentException::class.java) {
+      NormalizedRect(left = 0.2f, top = 0.7f, right = 0.4f, bottom = 0.5f)
+    }
+  }
+
   private fun sampleDoc(relativePath: String, sizeBytes: Long) = DocumentMetadata(
     id = DocumentId(relativePath),
     displayName = relativePath.substringAfterLast('/'),
