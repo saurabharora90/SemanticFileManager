@@ -14,7 +14,7 @@ interface StorageRootProvider {
 
 @ContributesBinding(AppScope::class)
 @Inject
-class AndroidStorageRootProvider(private val context: Context) : StorageRootProvider {
+internal class AndroidStorageRootProvider(private val context: Context) : StorageRootProvider {
   override val externalStorageRoot: File
     get() = Environment.getExternalStorageDirectory()
 

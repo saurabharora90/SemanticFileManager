@@ -7,7 +7,7 @@ import java.security.MessageDigest
 import java.util.Locale
 
 @Inject
-class FileHasher {
+internal class FileHasher {
   fun sha256(file: File): String {
     val digest = MessageDigest.getInstance("SHA-256")
     val buffer = ByteArray(BUFFER_SIZE)
@@ -28,7 +28,7 @@ class FileHasher {
   }
 }
 
-object DocumentTypeResolver {
+internal object DocumentTypeResolver {
   private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "heic", "heif")
 
   fun resolve(fileName: String): DocumentType {

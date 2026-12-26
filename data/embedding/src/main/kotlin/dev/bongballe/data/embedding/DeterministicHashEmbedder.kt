@@ -12,7 +12,7 @@ import java.util.Locale
  */
 @ContributesBinding(AppScope::class)
 @Inject
-class DeterministicHashEmbedder(override val dimension: Int = DEFAULT_DIMENSION) : TextEmbedder {
+internal class DeterministicHashEmbedder(override val dimension: Int = DEFAULT_DIMENSION) : TextEmbedder {
 
   override val modelSignature: String = "deterministic_hash_v1_$dimension"
 

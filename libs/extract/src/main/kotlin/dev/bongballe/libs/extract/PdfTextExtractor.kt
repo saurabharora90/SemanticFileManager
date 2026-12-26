@@ -19,7 +19,7 @@ import java.io.FileNotFoundException
  * Scanned PDFs without an embedded text layer yield blank pages.
  */
 @Inject
-class PdfTextExtractor {
+internal class PdfTextExtractor {
 
   fun pageCount(file: File): Int {
     ensureFileExists(file)

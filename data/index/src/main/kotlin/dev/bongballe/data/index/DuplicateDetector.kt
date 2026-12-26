@@ -19,7 +19,7 @@ import java.util.Locale
  * 4. Near-duplicate semantic matches guarded by matching key numbers/amounts.
  */
 @Inject
-class DuplicateDetector {
+internal class DuplicateDetector {
 
   internal fun detect(
     documents: List<IndexedDocument>,

@@ -15,7 +15,7 @@ import java.util.Locale
  * appointment, next service, ends) and extracts the date immediately following the cue.
  */
 @Inject
-class DeadlineExtractor {
+internal class DeadlineExtractor {
 
   fun extract(
     document: DocumentMetadata,

@@ -26,4 +26,9 @@ interface TextEmbedder {
     task: EmbeddingTask,
     title: String? = null,
   ): FloatArray
+
+  companion object {
+    fun deterministicHash(dimension: Int = DeterministicHashEmbedder.DEFAULT_DIMENSION): TextEmbedder =
+      DeterministicHashEmbedder(dimension = dimension)
+  }
 }

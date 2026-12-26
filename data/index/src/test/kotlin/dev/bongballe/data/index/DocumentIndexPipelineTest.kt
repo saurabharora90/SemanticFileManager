@@ -1,16 +1,12 @@
 package dev.bongballe.data.index
 
 import com.google.common.truth.Truth.assertThat
-import dev.bongballe.data.embedding.DeterministicHashEmbedder
-import dev.bongballe.data.files.DefaultFileStorageRepository
-import dev.bongballe.data.files.FileHasher
+import dev.bongballe.data.embedding.TextEmbedder
+import dev.bongballe.data.files.FileStorageRepository
 import dev.bongballe.data.files.ImageFingerprint
 import dev.bongballe.data.files.ImageFingerprinter
 import dev.bongballe.data.files.StorageRootProvider
-import dev.bongballe.libs.extract.DefaultDocumentExtractor
-import dev.bongballe.libs.extract.DocxTextExtractor
-import dev.bongballe.libs.extract.PdfTextExtractor
-import dev.bongballe.libs.extract.PlainTextExtractor
+import dev.bongballe.libs.extract.DocumentExtractor
 import dev.bongballe.libs.extract.TextChunker
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.Insight
@@ -33,9 +29,9 @@ class DocumentIndexPipelineTest {
   private lateinit var trashDir: File
   private lateinit var indexDir: File
 
-  private lateinit var fileStorage: DefaultFileStorageRepository
-  private lateinit var extractor: DefaultDocumentExtractor
-  private lateinit var embedder: DeterministicHashEmbedder
+  private lateinit var fileStorage: FileStorageRepository
+  private lateinit var extractor: DocumentExtractor
+  private lateinit var embedder: TextEmbedder
   private lateinit var store: FileIndexStore
   private lateinit var indexer: DefaultDocumentIndexer
   private lateinit var searchRepo: DefaultSearchRepository
@@ -49,29 +45,23 @@ class DocumentIndexPipelineTest {
     trashDir = tempFolder.newFolder("trash")
     indexDir = tempFolder.newFolder("index")
 
-    fileStorage = DefaultFileStorageRepository(
+    fileStorage = FileStorageRepository.create(
       rootProvider = object : StorageRootProvider {
         override val externalStorageRoot: File = storageRoot
         override val trashDirectory: File = trashDir
       },
-      fileHasher = FileHasher(),
       imageFingerprinter = object : ImageFingerprinter {
         override fun fingerprint(file: File): ImageFingerprint =
           ImageFingerprint(dHash = 12345L, widthPx = 1080, heightPx = 1920)
       },
       ioContext = Dispatchers.Unconfined,
     )
-    extractor = DefaultDocumentExtractor(
-      pdfExtractor = PdfTextExtractor(),
-      docxExtractor = DocxTextExtractor(),
-      plainTextExtractor = PlainTextExtractor(),
-      ioContext = Dispatchers.Unconfined,
-    )
-    embedder = DeterministicHashEmbedder()
+    extractor = DocumentExtractor.create(ioContext = Dispatchers.Unconfined)
+    embedder = TextEmbedder.deterministicHash()
     buildStackWithEmbedder(embedder)
   }
 
-  private fun buildStackWithEmbedder(activeEmbedder: DeterministicHashEmbedder) {
+  private fun buildStackWithEmbedder(activeEmbedder: TextEmbedder) {
     store = FileIndexStore(
       directoryProvider = object : IndexDirectoryProvider {
         override val indexDirectory: File = indexDir
@@ -174,7 +164,7 @@ class DocumentIndexPipelineTest {
     assertThat(initial.indexedCount).isEqualTo(1)
 
     // Switch to a different embedding dimension -> fingerprint drift forces full re-index.
-    buildStackWithEmbedder(DeterministicHashEmbedder(dimension = 128))
+    buildStackWithEmbedder(TextEmbedder.deterministicHash(dimension = 128))
     val afterDrift = indexer.sync(nowEpochMillis = 2_000L)
     assertThat(afterDrift.indexedCount).isEqualTo(1)
     assertThat(afterDrift.skippedCount).isEqualTo(0)

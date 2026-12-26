@@ -1,15 +1,11 @@
 package dev.bongballe.libs.testing.evals
 
 import dev.bongballe.data.embedding.TextEmbedder
-import dev.bongballe.data.files.DefaultFileStorageRepository
-import dev.bongballe.data.files.FileHasher
+import dev.bongballe.data.files.FileStorageRepository
 import dev.bongballe.data.files.ImageFingerprinter
 import dev.bongballe.data.files.StorageRootProvider
 import dev.bongballe.data.index.SemanticIndexRuntime
-import dev.bongballe.libs.extract.DefaultDocumentExtractor
-import dev.bongballe.libs.extract.DocxTextExtractor
-import dev.bongballe.libs.extract.PdfTextExtractor
-import dev.bongballe.libs.extract.PlainTextExtractor
+import dev.bongballe.libs.extract.DocumentExtractor
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentPage
 import dev.bongballe.libs.model.DuplicateKind
@@ -42,21 +38,15 @@ class EvalSuiteRunner(
 
     EvalCorpusLoader.materializeCorpus(storageRoot)
 
-    val fileStorage = DefaultFileStorageRepository(
+    val fileStorage = FileStorageRepository.create(
       rootProvider = object : StorageRootProvider {
         override val externalStorageRoot: File = storageRoot
         override val trashDirectory: File = trashDir
       },
-      fileHasher = FileHasher(),
       imageFingerprinter = imageFingerprinter,
       ioContext = ioContext,
     )
-    val extractor = DefaultDocumentExtractor(
-      pdfExtractor = PdfTextExtractor(),
-      docxExtractor = DocxTextExtractor(),
-      plainTextExtractor = PlainTextExtractor(),
-      ioContext = ioContext,
-    )
+    val extractor = DocumentExtractor.create(ioContext = ioContext)
     val runtime = SemanticIndexRuntime.create(
       indexDirectory = indexDir,
       fileStorage = fileStorage,

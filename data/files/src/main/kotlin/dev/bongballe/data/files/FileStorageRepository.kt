@@ -54,12 +54,24 @@ interface FileStorageRepository {
 
   companion object {
     val DEFAULT_TRASH_RETENTION_MILLIS: Long = TimeUnit.DAYS.toMillis(30)
+
+    fun create(
+      rootProvider: StorageRootProvider,
+      imageFingerprinter: ImageFingerprinter,
+      ioContext: CoroutineContext,
+    ): FileStorageRepository =
+      DefaultFileStorageRepository(
+        rootProvider = rootProvider,
+        fileHasher = FileHasher(),
+        imageFingerprinter = imageFingerprinter,
+        ioContext = ioContext,
+      )
   }
 }
 
 @ContributesBinding(AppScope::class)
 @Inject
-class DefaultFileStorageRepository(
+internal class DefaultFileStorageRepository(
   private val rootProvider: StorageRootProvider,
   private val fileHasher: FileHasher,
   private val imageFingerprinter: ImageFingerprinter,

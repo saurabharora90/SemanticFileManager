@@ -12,7 +12,7 @@ import java.util.Locale
  * user-pinned and user-renamed dossiers across re-indexing.
  */
 @Inject
-class DossierClusterer {
+internal class DossierClusterer {
 
   internal fun buildDossiers(
     documents: List<IndexedDocument>,

@@ -2,7 +2,7 @@ package dev.bongballe.libs.testing.evals
 
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.Truth.assertWithMessage
-import dev.bongballe.data.embedding.DeterministicHashEmbedder
+import dev.bongballe.data.embedding.TextEmbedder
 import dev.bongballe.libs.redact.PiiKind
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -18,7 +18,7 @@ class EvalSuiteTest {
   @Test
   fun fullBaselineEvalSuite_meetsQualityThresholds(): Unit = runBlocking {
     val runner = EvalSuiteRunner(
-      embedder = DeterministicHashEmbedder(),
+      embedder = TextEmbedder.deterministicHash(),
       imageFingerprinter = JvmImageFingerprinter(),
       ioContext = Dispatchers.Unconfined,
     )

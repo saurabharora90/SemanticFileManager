@@ -30,7 +30,7 @@ interface IndexDirectoryProvider {
 
 @ContributesBinding(AppScope::class)
 @Inject
-class AndroidIndexDirectoryProvider(private val context: Context) : IndexDirectoryProvider {
+internal class AndroidIndexDirectoryProvider(private val context: Context) : IndexDirectoryProvider {
   override val indexDirectory: File
     get() = File(context.noBackupFilesDir, "semantic_index")
 }

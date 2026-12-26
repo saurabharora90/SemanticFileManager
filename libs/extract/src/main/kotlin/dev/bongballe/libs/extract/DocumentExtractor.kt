@@ -23,11 +23,21 @@ interface DocumentExtractor {
     type: DocumentType,
     pageRange: IntRange? = null,
   ): List<DocumentPage>
+
+  companion object {
+    fun create(ioContext: CoroutineContext): DocumentExtractor =
+      DefaultDocumentExtractor(
+        pdfExtractor = PdfTextExtractor(),
+        docxExtractor = DocxTextExtractor(),
+        plainTextExtractor = PlainTextExtractor(),
+        ioContext = ioContext,
+      )
+  }
 }
 
 @ContributesBinding(AppScope::class)
 @Inject
-class DefaultDocumentExtractor(
+internal class DefaultDocumentExtractor(
   private val pdfExtractor: PdfTextExtractor,
   private val docxExtractor: DocxTextExtractor,
   private val plainTextExtractor: PlainTextExtractor,

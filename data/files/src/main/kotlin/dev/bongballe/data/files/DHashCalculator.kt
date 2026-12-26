@@ -52,7 +52,7 @@ interface ImageFingerprinter {
 
 @ContributesBinding(AppScope::class)
 @Inject
-class AndroidBitmapImageFingerprinter : ImageFingerprinter {
+internal class AndroidBitmapImageFingerprinter : ImageFingerprinter {
   override fun fingerprint(file: File): ImageFingerprint? {
     if (!file.isFile) return null
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }

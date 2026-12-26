@@ -6,7 +6,7 @@ import java.io.File
 import java.io.FileNotFoundException
 
 @Inject
-class PlainTextExtractor {
+internal class PlainTextExtractor {
   fun extractPages(file: File, pageRange: IntRange? = null): List<DocumentPage> {
     if (!file.isFile) {
       throw FileNotFoundException("File not found: ${file.path}")

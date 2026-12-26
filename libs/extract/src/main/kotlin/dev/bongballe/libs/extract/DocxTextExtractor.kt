@@ -17,7 +17,7 @@ import org.xml.sax.helpers.DefaultHandler
  * an empty document.
  */
 @Inject
-class DocxTextExtractor {
+internal class DocxTextExtractor {
 
   fun extractPages(file: File, pageRange: IntRange? = null): List<DocumentPage> {
     if (!file.isFile) {
