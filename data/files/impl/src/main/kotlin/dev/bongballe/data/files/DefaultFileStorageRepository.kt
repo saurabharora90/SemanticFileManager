@@ -133,12 +133,20 @@ internal constructor(
   override suspend fun copyFile(file: File, targetDirectory: File): File? =
     withContext(ioContext) {
       if (!file.exists() || !targetDirectory.isDirectory) return@withContext null
-      val target = uniqueDestination(targetDirectory, file.name)
+      val canonicalSource = file.canonicalFile
+      val canonicalDestDir = targetDirectory.canonicalFile
+      if (canonicalSource.isDirectory) {
+        val selfPrefix = canonicalSource.path + File.separator
+        require(canonicalDestDir != canonicalSource && !canonicalDestDir.path.startsWith(selfPrefix)) {
+          "Cannot copy directory '${file.name}' into itself or its subdirectory."
+        }
+      }
+      val target = uniqueDestination(canonicalDestDir, file.name)
       try {
-        if (file.isDirectory) {
-          file.copyRecursively(target, overwrite = false)
+        if (canonicalSource.isDirectory) {
+          canonicalSource.copyRecursively(target, overwrite = false)
         } else {
-          file.copyTo(target, overwrite = false)
+          canonicalSource.copyTo(target, overwrite = false)
         }
         target
       } catch (_: IOException) {
@@ -318,17 +326,21 @@ internal constructor(
       } else {
         val baseId = metaFile.name.removeSuffix(META_SUFFIX)
         val payloadFile = File(trashDir, "$baseId$PAYLOAD_SUFFIX")
-        TrashEntry(
-          metaFile = metaFile,
-          payloadFile = payloadFile,
-          document = TrashedDocument(
-            id = DocumentId(relativePath),
-            displayName = relativePath.substringAfterLast('/'),
-            originalPath = relativePath,
-            trashedAtEpochMillis = trashedAt,
-            sizeBytes = sizeBytes,
-          ),
-        )
+        if (!payloadFile.isFile) {
+          null
+        } else {
+          TrashEntry(
+            metaFile = metaFile,
+            payloadFile = payloadFile,
+            document = TrashedDocument(
+              id = DocumentId(relativePath),
+              displayName = relativePath.substringAfterLast('/'),
+              originalPath = relativePath,
+              trashedAtEpochMillis = trashedAt,
+              sizeBytes = sizeBytes,
+            ),
+          )
+        }
       }
     } catch (_: IOException) {
       null

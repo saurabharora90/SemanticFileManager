@@ -35,8 +35,9 @@ class AndroidBitmapImageFingerprinter : ImageFingerprinter {
       inPreferredConfig = Bitmap.Config.ARGB_8888
     }
     val decoded = BitmapFactory.decodeFile(file.absolutePath, decodeOptions) ?: return null
-    val oriented = applyExifOrientation(decoded, orientation)
+    var oriented: Bitmap? = null
     return try {
+      oriented = applyExifOrientation(decoded, orientation)
       val scaled = oriented.scale(DHashCalculator.GRID_WIDTH, DHashCalculator.GRID_HEIGHT)
       try {
         val pixels = IntArray(DHashCalculator.GRID_SIZE)
@@ -62,7 +63,7 @@ class AndroidBitmapImageFingerprinter : ImageFingerprinter {
         if (scaled !== oriented) scaled.recycle()
       }
     } finally {
-      if (oriented !== decoded) oriented.recycle()
+      if (oriented != null && oriented !== decoded) oriented.recycle()
       decoded.recycle()
     }
   }

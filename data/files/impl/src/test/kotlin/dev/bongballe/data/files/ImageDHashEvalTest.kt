@@ -42,6 +42,45 @@ class ImageDHashEvalTest {
     assertThat(distinctDistance).isGreaterThan(8)
   }
 
+  @Test
+  fun dHash_normalizesExifRotatedJpegToMatchUprightOriginal() {
+    val uprightFile = copyResource("evals/images/receipt-store-highres.png")
+    val upright = requireNotNull(fingerprinter.fingerprint(uprightFile))
+
+    val rawBitmap = requireNotNull(android.graphics.BitmapFactory.decodeFile(uprightFile.absolutePath))
+    val matrix = android.graphics.Matrix().apply { postRotate(270f) }
+    val rotatedBitmap = android.graphics.Bitmap.createBitmap(
+      rawBitmap,
+      0,
+      0,
+      rawBitmap.width,
+      rawBitmap.height,
+      matrix,
+      true,
+    )
+    val exifJpeg = tempFolder.newFile("receipt-exif-rot90.jpg")
+    try {
+      exifJpeg.outputStream().use { out ->
+        rotatedBitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, out)
+      }
+    } finally {
+      rotatedBitmap.recycle()
+      rawBitmap.recycle()
+    }
+    androidx.exifinterface.media.ExifInterface(exifJpeg).apply {
+      setAttribute(
+        androidx.exifinterface.media.ExifInterface.TAG_ORIENTATION,
+        androidx.exifinterface.media.ExifInterface.ORIENTATION_ROTATE_90.toString(),
+      )
+      saveAttributes()
+    }
+
+    val exifFingerprinted = requireNotNull(fingerprinter.fingerprint(exifJpeg))
+    assertThat(exifFingerprinted.widthPx).isEqualTo(upright.widthPx)
+    assertThat(exifFingerprinted.heightPx).isEqualTo(upright.heightPx)
+    assertThat(DHashCalculator.hammingDistance(upright.dHash, exifFingerprinted.dHash)).isAtMost(8)
+  }
+
   private fun copyResource(resourcePath: String): File {
     val stream = requireNotNull(javaClass.classLoader?.getResourceAsStream(resourcePath)) {
       "Missing test resource: $resourcePath"
