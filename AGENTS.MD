@@ -9,6 +9,58 @@ Prefer Google's `android` CLI for these; the `android-cli` skill covers installi
 - **Android docs:** search them with it before searching the web.
 - **Compose UI changes:** render the `@Preview` and look at the image before calling the change done. No device needed.
 
+## Architecture and Module Layering
+
+Read [docs/README.md](docs/README.md) for full product and technical context (`PRODUCT.md`, `TECH.md`, `RECIPES.md`, `PITFALLS.md`, `STATUS.md`).
+
+### Non-Negotiable Constraints
+
+- **100% on-device, zero network:** No `INTERNET` permission, no cloud models, no telemetry dependencies.
+- **Premium Android 16+ only:** Target `minSdk 36`, `compileSdk 37`.
+- **Self-only AppFunctions in v1:** Every AppFunction uses `ACCESS_LEVEL_SELF`.
+
+### Layering and Dependency Direction
+
+```text
+:app  -->  :features:*  -->  :data:*  -->  :libs:*
+```
+
+1. **`:libs:*` (stateless primitives, utilities, and UI infrastructure)**
+   - `:libs:base`: Coroutine dispatchers and DI qualifiers (`@WithDispatcherType`, `@WithScope`).
+   - `:libs:model`: Pure domain models (`DocumentId`, `DocumentMetadata`, `DocumentChunk`, `SearchHit`, `Insight`, `InsightStatus`, `DuplicateGroup`, `TopicCluster`, `IndexProgress`). Zero Android, database, or ML dependencies. Never place DB `@Entity` classes, `@AppFunctionSerializable` DTOs, or A2UI payloads here.
+   - `:libs:extract`: Stateless text extraction (PDF via `PdfRenderer`, DOCX via `ZipInputStream` + `XmlPullParser`, TXT/MD) and chunking.
+   - `:libs:theme`: Material 3 theme and design tokens.
+   - `:libs:a2ui-catalog`: Custom A2UI Compose components and validation.
+   - `:libs:testing:screenshot`: Roborazzi test rules and helpers.
+   - **Rule:** `:libs:*` modules never depend on `:data:*`, `:features:*`, or `:app`.
+
+2. **`:data:*` (stateful repositories, storage, and on-device AI backends)**
+   - `:data:files`: File system operations, scan roots (`Documents/`, `Download/`, WhatsApp/Telegram), SHA-256 hashing, undoable trash/restore, and `FileProvider` helpers.
+   - `:data:embedding`: `TextEmbedder` contract, `EmbeddingTask`, model signature and dimension metadata, on-device implementation, and deterministic test fake.
+   - `:data:index`: Vector and metadata store (ObjectBox HNSW), `DocumentIndexer` (suspending, cancellable, exposes `StateFlow<IndexProgress>`, no WorkManager dependency), `SearchRepository` (hybrid cosine + BM25), `CleanupRepository` (exact/near duplicates, version chains, stale files), `InsightRepository` (`Flow<List<Insight>>`), and `TopicRepository`.
+   - `:data:llm`: Gemma 4 E2B (LiteRT-LM) structured pipelines (comparisons, topic labels, smart rename, overnight enrichment, A2UI generation).
+   - **Rule:** `:data:*` modules depend only on `:libs:*` and sibling `:data:*` contracts, never on `:features:*` or `:app`. Public APIs expose `:libs:model` types; keep persistence entities and ML SDK types internal.
+
+3. **`:features:*` (UI screens, ViewModels, feature-scoped state)**
+   - `:features:browser`, `:features:ask`, `:features:insights`, `:features:topics`.
+   - **Rule:** Depend on `:libs:*` and `:data:*` interfaces/repositories. Never depend on another `:features:*` module directly, and never touch persistence or ML SDKs directly.
+
+4. **`:app` (composition root and Android system entry points)**
+   - Metro `AppGraph`, Navigation 3 wiring, `AppFunctionService` (`ACCESS_LEVEL_SELF`), WorkManager scheduling (`IndexWorker`, `MediaStore` content-URI triggers, daily jobs) delegating to `:data:index`, and permission/device-gating flows.
+
+### Naming and Testing Rules for New Modules
+
+- **Namespaces:** `dev.bongballe.libs.<name>`, `dev.bongballe.data.<name>`, `dev.bongballe.features.<name>`.
+- **No WorkManager in `:data:*`:** Keep indexing and analysis pure suspending/Flow APIs so they run in JVM tests and can be orchestrated by WorkManager in `:app` later.
+- **No mocks:** Use real stores (e.g., real ObjectBox in JVM tests) and deterministic fakes (e.g., `FakeTextEmbedder`) at ML boundaries.
+
+## Stacked PRs (`gh stack`)
+
+Use `gh stack` to break multi-step or multi-module changes into small, reviewable stacked PRs wherever possible (for example, `:libs:model` -> `:libs:extract` -> `:data:files` -> `:data:index`).
+
+- If `gh stack` is not installed in the current environment, install it first with `gh extension install github/gh-stack`.
+- Typical flow: `gh stack init` (start a stack from `main`), `gh stack add <branch>` (layer the next PR on top), `gh stack submit` (push and create/update PRs), and `gh stack sync` (keep the stack rebased and synced with remote).
+
 ## Dependency Injection
 
 This project uses [Metro](https://github.com/ZacSweers/metro) for Dependency Injection.

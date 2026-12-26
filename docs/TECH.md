@@ -113,14 +113,16 @@ Port behaviour and lessons, not files. Map the prototype onto the production con
 | Single module | Feature and lib modules (proposal below) |
 | `connectedAndroidTest`-style device tests | Keep JVM tests with a real ObjectBox; add Roborazzi for every catalog component |
 
-Proposed modules (to decide):
-- `:libs:extract`: PDF/DOCX/TXT extractors
-- `:libs:index`: ObjectBox, embeddings, search, duplicates, dates
+Module structure (see `AGENTS.MD` for dependency rules):
+- `:libs:model`: pure domain models (zero Android/DB/ML dependencies)
+- `:libs:extract`: PDF/DOCX/TXT extractors and chunker
 - `:libs:a2ui-catalog`: custom components and validation
-- `:features:ask`: agent, presenter
-- `:features:insights`: For you, heads up, notifications
-- `:features:topics`
-- `:app`: AppFunctions service, WorkManager wiring
+- `:data:files`: scan roots, file ops, hashing, undoable trash
+- `:data:embedding`: `TextEmbedder` contract, on-device implementation, test fake
+- `:data:index`: ObjectBox HNSW, `DocumentIndexer`, hybrid search, duplicates, dates, insights, topics
+- `:data:llm`: Gemma 4 E2B (LiteRT-LM) pipelines
+- `:features:browser`, `:features:ask`, `:features:insights`, `:features:topics`
+- `:app`: Metro `AppGraph`, AppFunctions service, WorkManager wiring
 
 ## 5. Prototype design (Oct 2026, not in this repo)
 
