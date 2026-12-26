@@ -1,11 +1,15 @@
 package dev.bongballe.libs.model
 
+import kotlinx.serialization.Serializable
+
+@Serializable
 data class DocumentPage(val pageNumber: Int, val text: String) {
   init {
     require(pageNumber >= 1) { "pageNumber must be 1-based (got $pageNumber)." }
   }
 }
 
+@Serializable
 data class DocumentChunk(val documentId: DocumentId, val pageNumber: Int, val chunkIndex: Int, val text: String) {
   init {
     require(pageNumber >= 1) { "pageNumber must be 1-based (got $pageNumber)." }
@@ -14,6 +18,7 @@ data class DocumentChunk(val documentId: DocumentId, val pageNumber: Int, val ch
   }
 }
 
+@Serializable
 data class SearchHit(
   val documentId: DocumentId,
   val displayName: String,

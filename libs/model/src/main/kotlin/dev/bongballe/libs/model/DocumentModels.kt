@@ -1,9 +1,12 @@
 package dev.bongballe.libs.model
 
+import kotlinx.serialization.Serializable
+
 /**
  * Stable identifier for an indexed document, represented as its path relative to shared external
  * storage (for example, `Documents/lease-2026.pdf`).
  */
+@Serializable
 @JvmInline
 value class DocumentId(val relativePath: String) {
   init {
@@ -14,6 +17,7 @@ value class DocumentId(val relativePath: String) {
   }
 }
 
+@Serializable
 enum class ScanRoot(val relativeDir: String) {
   DOCUMENTS("Documents"),
   DOWNLOAD("Download"),
@@ -21,6 +25,7 @@ enum class ScanRoot(val relativeDir: String) {
   TELEGRAM_DOCUMENTS("Android/media/org.telegram.messenger/Telegram/Telegram Documents"),
 }
 
+@Serializable
 enum class DocumentType {
   PDF,
   DOCX,
@@ -29,6 +34,7 @@ enum class DocumentType {
   OTHER,
 }
 
+@Serializable
 data class DocumentMetadata(
   val id: DocumentId,
   val displayName: String,
@@ -51,6 +57,7 @@ data class DocumentMetadata(
     get() = trashedAtEpochMillis != null
 }
 
+@Serializable
 data class TrashedDocument(
   val id: DocumentId,
   val displayName: String,

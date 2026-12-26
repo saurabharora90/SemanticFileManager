@@ -1,14 +1,19 @@
 package dev.bongballe.libs.model
 
-sealed interface IndexProgress {
-  data object Idle : IndexProgress
+import kotlinx.serialization.Serializable
 
+@Serializable
+sealed interface IndexProgress {
+  @Serializable data object Idle : IndexProgress
+
+  @Serializable
   data class Scanning(val discoveredCount: Int = 0) : IndexProgress {
     init {
       require(discoveredCount >= 0) { "discoveredCount must be non-negative." }
     }
   }
 
+  @Serializable
   data class Indexing(val processedCount: Int, val totalCount: Int, val currentDocumentName: String? = null) :
     IndexProgress {
     init {
@@ -23,6 +28,7 @@ sealed interface IndexProgress {
       get() = if (totalCount == 0) 1f else processedCount.toFloat() / totalCount.toFloat()
   }
 
+  @Serializable
   data class Completed(val indexedCount: Int, val skippedCount: Int, val removedCount: Int) : IndexProgress {
     init {
       require(indexedCount >= 0) { "indexedCount must be non-negative." }
@@ -31,6 +37,7 @@ sealed interface IndexProgress {
     }
   }
 
+  @Serializable
   data class Failed(val message: String) : IndexProgress {
     init {
       require(message.isNotBlank()) { "Failure message must not be blank." }
@@ -42,6 +49,7 @@ sealed interface IndexProgress {
  * Snapshot of the index configuration and MediaStore watermark used to detect when a full re-index
  * is required (for example, after an embedding model or vector dimension change).
  */
+@Serializable
 data class IndexFingerprint(
   val indexVersion: Int,
   val embedderSignature: String,
