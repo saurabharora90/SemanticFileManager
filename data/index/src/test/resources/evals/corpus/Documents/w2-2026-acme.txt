@@ -1,0 +1,6 @@
+FORM W-2 WAGE AND TAX STATEMENT 2026
+Employer: Acme Robotics Inc.
+Employee: Jordan Rivera
+Wages, tips, other compensation: $142,500.00
+Federal income tax withheld: $26,840.00
+State income tax withheld: $11,200.00
