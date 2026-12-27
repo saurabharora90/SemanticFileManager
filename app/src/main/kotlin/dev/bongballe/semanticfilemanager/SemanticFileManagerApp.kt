@@ -1,6 +1,7 @@
 package dev.bongballe.semanticfilemanager
 
 import android.app.Application
+import androidx.work.Configuration
 import dev.bongballe.semanticfilemanager.di.AppGraph
 import dev.zacsweers.metro.createGraphFactory
 import dev.zacsweers.metrox.android.MetroAppComponentProviders
@@ -8,10 +9,16 @@ import dev.zacsweers.metrox.android.MetroApplication
 
 class SemanticFileManagerApp :
   Application(),
-  MetroApplication {
+  MetroApplication,
+  Configuration.Provider {
 
-  private val appGraph by lazy { createGraphFactory<AppGraph.Factory>().create(this) }
+  internal val appGraph by lazy { createGraphFactory<AppGraph.Factory>().create(this) }
 
   override val appComponentProviders: MetroAppComponentProviders
     get() = appGraph
+
+  override val workManagerConfiguration: Configuration
+    get() = Configuration.Builder()
+      .setWorkerFactory(appGraph.workerFactory)
+      .build()
 }
