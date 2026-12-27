@@ -138,6 +138,38 @@ class OcrExtractionTest {
     MlKitOcrRecognizer().close()
   }
 
+  @Test
+  fun exifRotatedJpeg_isRotatedUprightBeforeOcr(): Unit = runBlocking {
+    val file = tempFolder.newFile("rotated_scan.jpg")
+    val bitmap = createBitmap(320, 180).apply { eraseColor(Color.WHITE) }
+    try {
+      FileOutputStream(file).use { out -> bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out) }
+    } finally {
+      bitmap.recycle()
+    }
+    androidx.exifinterface.media.ExifInterface(file).apply {
+      setAttribute(
+        androidx.exifinterface.media.ExifInterface.TAG_ORIENTATION,
+        androidx.exifinterface.media.ExifInterface.ORIENTATION_ROTATE_90.toString(),
+      )
+      saveAttributes()
+    }
+
+    var observedWidth = 0
+    var observedHeight = 0
+    val fakeOcr = FakeOcrRecognizer { input ->
+      observedWidth = input.width
+      observedHeight = input.height
+      OcrResult("Rotated scan", emptyList())
+    }
+    val imageExtractor = ImageTextExtractor(fakeOcr)
+    val pages = imageExtractor.extractPages(file)
+
+    assertThat(pages).hasSize(1)
+    assertThat(observedWidth).isEqualTo(180)
+    assertThat(observedHeight).isEqualTo(320)
+  }
+
   private fun writeSolidPng(file: File, width: Int, height: Int, color: Int): File {
     val bitmap = createBitmap(width, height).apply { eraseColor(color) }
     try {

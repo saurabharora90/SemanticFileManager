@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Matrix
+import androidx.core.graphics.get
 import androidx.exifinterface.media.ExifInterface
 import dev.bongballe.libs.model.DocumentPage
 import java.io.File
@@ -82,7 +83,7 @@ internal class ImageTextExtractor(
       while (y < bitmap.height) {
         var x = 0
         while (x < bitmap.width) {
-          val pixel = bitmap.getPixel(x, y)
+          val pixel = bitmap[x, y]
           Color.colorToHSV(pixel, hsv)
           if (hsv[1] <= MAX_PHOTO_SATURATION) lowSatCount++
           if (hsv[2] >= 0.75f || hsv[2] <= 0.22f) extremeLumaCount++

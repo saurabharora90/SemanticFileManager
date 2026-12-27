@@ -26,5 +26,5 @@ interface DocumentExtractor {
     file: File,
     type: DocumentType,
     pageNumber: Int,
-  ): DocumentPage?
+  ): DocumentPage? = null
 }
