@@ -4,10 +4,18 @@
 
 @AGENT_CODING_GUIDELINES.md
 
+### Android CLI
+
 Prefer Google's `android` CLI for these; the `android-cli` skill covers installing it, and its help lists the commands.
 
 - **Android docs:** search them with it before searching the web.
 - **Compose UI changes:** render the `@Preview` and look at the image before calling the change done. No device needed.
+- **Running apps without an emulator (`apksim`):** Google's lightweight APK simulator runs compiled APKs directly on desktop ART (macOS Apple Silicon or Linux `x86_64`) without booting an emulator. It is hidden behind the `ANDROID_CLI_APKSIM=1` environment flag (`android --help` hides `apksim` unless set); enable it with `export ANDROID_CLI_APKSIM=1` (or prefix commands) and check `ANDROID_CLI_APKSIM=1 android apksim -- --help` for usage. Use an emulator or physical device for what `apksim` does not simulate (Google Play Services, runtime permission dialogs, cross-app intents, camera/hardware sensors, and final release checks).
+- **Navigating and inspecting a running app (`layout` and `input`):** Do not take screenshots just to eyeball pixel coordinates for taps or swipes. Use the structured UI hierarchy and selector-based input instead:
+  - Inspect the active screen as JSON with `android layout` (returns text, `resource-id`, `content-desc`, interactions, state, and bounds; pass `--pretty` or `--full` as needed).
+  - Drive UI interactions by selector with `android input` (for example, `android input tap 'text=Submit'`, `android input text '<value>' 'id=search_input' --submit`, `android input scroll 'scrollable=true' --dir=down --until='text=Settings'`, `android input swipe '<selector>' --dir=left`, `android input key back`). Pass `--device=<serial>` before the subcommand when multiple targets are connected.
+  - If `android layout` or `android input` is not supported against an `apksim` instance (for example, `apksim` runs one app per process and does not support `uiautomator dump` or `adb shell input`), fall back to `apksim`'s control commands (`ANDROID_CLI_APKSIM=1 android apksim -- ctl <instance> dump-views` for the JSON view/Compose semantics hierarchy and exact element bounds, and `ctl <instance> input tap|swipe|text|key ...`) rather than guessing coordinates from screenshots.
+  - Reserve `android screen capture` (or `ctl <instance> screenshot`) for visual verification, rendered images, or `WebView` content that is missing from the layout tree.
 
 ## Architecture and Module Layering
 
