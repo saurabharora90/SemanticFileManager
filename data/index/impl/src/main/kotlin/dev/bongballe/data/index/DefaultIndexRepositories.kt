@@ -74,15 +74,22 @@ internal constructor(
       val trimmed = query.trim()
       if (trimmed.isEmpty() || limit <= 0) return@withContext emptyList()
 
-      val docsById = store.getAllDocuments()
-        .filter { !it.metadata.isTrashed }
-        .associateBy { it.metadata.id }
-      if (docsById.isEmpty()) return@withContext emptyList()
-
       val queryVector = embedder.embed(trimmed, EmbeddingTask.RETRIEVAL_QUERY)
       val oversampleK = maxOf(limit * HNSW_OVERSAMPLE_FACTOR, MIN_HNSW_CANDIDATES)
-      val candidates = store.nearestChunks(queryVector, oversampleK)
-        .filter { (indexedChunk, _) -> indexedChunk.chunk.documentId in docsById }
+      val rawCandidates = store.nearestChunks(queryVector, oversampleK)
+      if (rawCandidates.isEmpty()) return@withContext emptyList()
+
+      val docsById = HashMap<DocumentId, IndexedDocument>()
+      for ((indexedChunk, _) in rawCandidates) {
+        val docId = indexedChunk.chunk.documentId
+        if (docId !in docsById) {
+          val doc = store.getDocument(docId)
+          if (doc != null && !doc.metadata.isTrashed) {
+            docsById[docId] = doc
+          }
+        }
+      }
+      val candidates = rawCandidates.filter { (indexedChunk, _) -> indexedChunk.chunk.documentId in docsById }
       if (candidates.isEmpty()) return@withContext emptyList()
 
       val bm25Scores = Bm25Scorer.scoreNormalized(trimmed, candidates.map { it.first.chunk.text })

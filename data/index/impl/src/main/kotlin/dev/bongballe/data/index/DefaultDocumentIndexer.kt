@@ -261,7 +261,7 @@ internal constructor(
       ),
       chunks = indexedChunks,
     )
-    return deadlines
+    return deadlines.distinctBy { it.id }
   }
 
   private fun refreshInsightsAndDossiers(
@@ -280,7 +280,7 @@ internal constructor(
         val docId = deadline.documentIds.firstOrNull()
         docId != null && docId in activeDocIds && docId !in removedIds && docId !in reindexedDeadlines
       }
-    val freshDeadlines = reindexedDeadlines.values.flatten().map { fresh ->
+    val freshDeadlines = reindexedDeadlines.values.flatten().distinctBy { it.id }.map { fresh ->
       val prev = existingById[fresh.id]
       if (prev != null) {
         fresh.copy(status = prev.status, notifiedAtEpochMillis = prev.notifiedAtEpochMillis)
@@ -327,12 +327,14 @@ internal constructor(
       addAll(freshDeadlines)
       addAll(duplicateInsights)
       if (savingsInsight != null) add(savingsInsight)
-    }
+    }.distinctBy { it.id }
     store.replaceInsights(combinedInsights)
 
-    val chunksByDoc = allDocs.associate { it.metadata.id to store.getChunksForDocument(it.metadata.id) }
-    store.updateDossiers { existingDossiers ->
-      dossierClusterer.buildDossiers(allDocs, chunksByDoc, existingDossiers)
+    if (dossierClusterer !== NoOpDossierClusterer) {
+      val chunksByDoc = allDocs.associate { it.metadata.id to store.getChunksForDocument(it.metadata.id) }
+      store.updateDossiers { existingDossiers ->
+        dossierClusterer.buildDossiers(allDocs, chunksByDoc, existingDossiers)
+      }
     }
   }
 

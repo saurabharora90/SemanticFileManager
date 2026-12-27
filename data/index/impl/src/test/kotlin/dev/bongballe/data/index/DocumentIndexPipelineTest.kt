@@ -28,6 +28,8 @@ class DocumentIndexPipelineTest {
   val tempFolder = TemporaryFolder()
 
   private lateinit var storageRoot: File
+  private lateinit var obxDir: File
+  private lateinit var fileStorage: DefaultFileStorageRepository
   private lateinit var store: ObjectBoxIndexStore
   private lateinit var indexer: DefaultDocumentIndexer
   private lateinit var searchRepo: DefaultSearchRepository
@@ -37,9 +39,9 @@ class DocumentIndexPipelineTest {
   @Before
   fun setUp() {
     storageRoot = tempFolder.newFolder("storage")
-    val obxDir = tempFolder.newFolder("objectbox_db")
-    store = ObjectBoxIndexStore(obxDir)
-    val fileStorage = DefaultFileStorageRepository(
+    obxDir = tempFolder.newFolder("objectbox_db")
+    store = ObjectBoxIndexStore(obxDir, Dispatchers.Unconfined)
+    fileStorage = DefaultFileStorageRepository(
       rootProvider = object : StorageRootProvider {
         override val externalStorageRoot: File = storageRoot
         override val trashDirectory: File = File(storageRoot, ".semantic_file_manager_trash")
@@ -144,5 +146,70 @@ class DocumentIndexPipelineTest {
     val instant = searchRepo.instantSearch("Taxes")
     assertThat(instant.map { it.id.relativePath })
       .containsExactly("Documents/w2.txt", "Documents/1099.txt")
+  }
+
+  @Test
+  fun coldStart_observeInsightsAndDossiersHydrateFromPersistedStoreWithoutSync(): Unit = runBlocking {
+    val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
+    File(docsDir, "policy.txt").writeText("Insurance policy renewal due 2027-08-20.")
+    indexer.sync(roots = setOf(ScanRoot.DOCUMENTS), nowEpochMillis = 1_000L)
+    store.replaceDossiers(
+      listOf(Dossier(id = "d-home", name = "Home", documentIds = listOf(DocumentId("Documents/policy.txt")))),
+    )
+
+    // Simulate process death by closing and reopening a fresh ObjectBoxIndexStore on the same dir.
+    store.close()
+    store = ObjectBoxIndexStore(obxDir, Dispatchers.Unconfined)
+    val coldInsightRepo = DefaultInsightRepository(store, Dispatchers.Unconfined)
+    val coldDossierRepo = DefaultDossierRepository(store, Dispatchers.Unconfined)
+
+    val persistedInsights = coldInsightRepo.observeInsights().first()
+    val persistedDossiers = coldDossierRepo.observeDossiers().first()
+
+    assertThat(persistedInsights.filterIsInstance<Insight.Deadline>()).hasSize(1)
+    assertThat(persistedDossiers.map { it.name }).containsExactly("Home")
+  }
+
+  @Test
+  fun multiBatchPdf_deduplicatesRepeatedDeadlinesAcross25PageBatches(): Unit = runBlocking {
+    val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
+    File(docsDir, "long_contract.pdf").writeText("placeholder pdf bytes")
+
+    val multiPageExtractor = object : dev.bongballe.libs.extract.DocumentExtractor {
+      override suspend fun pageCount(file: File, type: dev.bongballe.libs.model.DocumentType): Int = 30
+
+      override suspend fun extractPages(
+        file: File,
+        type: dev.bongballe.libs.model.DocumentType,
+        pageRange: IntRange?,
+      ): List<dev.bongballe.libs.model.DocumentPage> {
+        val range = pageRange ?: 1..30
+        return range.map { pageNum ->
+          val text = if (pageNum == 1 || pageNum == 28) {
+            "Lease payment due 2027-09-01 for $2,500."
+          } else {
+            "Standard contract clause on page $pageNum."
+          }
+          dev.bongballe.libs.model.DocumentPage(pageNumber = pageNum, text = text)
+        }
+      }
+    }
+
+    val batchIndexer = DefaultDocumentIndexer(
+      fileStorage = fileStorage,
+      extractor = multiPageExtractor,
+      chunker = TextChunker(),
+      embedder = DeterministicHashEmbedder(),
+      store = store,
+      deadlineExtractor = DeadlineExtractor(),
+      duplicateDetector = DuplicateDetector(),
+      dossierClusterer = NoOpDossierClusterer,
+      ioContext = Dispatchers.Unconfined,
+    )
+
+    batchIndexer.sync(roots = setOf(ScanRoot.DOCUMENTS), nowEpochMillis = 1_000L)
+    val deadlines = insightRepo.observeInsights().first().filterIsInstance<Insight.Deadline>()
+    assertThat(deadlines).hasSize(1)
+    assertThat(deadlines.first().dueDateIso).isEqualTo("2027-09-01")
   }
 }
