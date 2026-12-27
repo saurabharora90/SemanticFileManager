@@ -1,0 +1,63 @@
+package dev.bongballe.libs.design
+
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.dp
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.github.takahirom.roborazzi.captureRoboImage
+import com.google.common.truth.Truth.assertThat
+import dev.bongballe.libs.screenshot.BongBalleRoborazziRule
+import dev.bongballe.libs.screenshot.setContentWithTheme
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(AndroidJUnit4::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(qualifiers = "w412dp-h240dp-xhdpi")
+class SfmCommandBarTest {
+
+  @get:Rule
+  val composeTestRule = createComposeRule()
+
+  @get:Rule
+  val roborazziRule = BongBalleRoborazziRule()
+
+  @Test
+  fun commandBar_dispatchesClick() {
+    var clicks = 0
+
+    composeTestRule.setContentWithTheme {
+      SfmCommandBar(
+        onClick = { clicks++ },
+        leadingContent = { SfmCommandBarDefaults.SearchIcon() },
+      ) {
+        SfmCommandBarDefaults.Placeholder("Find files")
+      }
+    }
+
+    composeTestRule.onNodeWithText("Find files").performClick()
+    assertThat(clicks).isEqualTo(1)
+  }
+
+  @Test
+  fun command_bar_with_icons() {
+    composeTestRule.setContentWithTheme {
+      SfmCommandBar(
+        onClick = {},
+        modifier = Modifier.padding(16.dp),
+        leadingContent = { SfmCommandBarDefaults.SearchIcon() },
+        trailingContent = { SfmCommandBarDefaults.SparkleIcon() },
+      ) {
+        SfmCommandBarDefaults.Placeholder("Search or ask your files...")
+      }
+    }
+    composeTestRule.onRoot().captureRoboImage()
+  }
+}

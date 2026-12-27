@@ -1,0 +1,56 @@
+package dev.bongballe.libs.design
+
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetState
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.rememberBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+
+@OptIn(ExperimentalMaterial3Api::class)
+private val DefaultEnabledSheetValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
+
+/**
+ * Remembers a [SheetState] configured to open directly at [SheetValue.Expanded] by default so
+ * primary actions stay immediately visible without requiring a second drag gesture.
+ */
+@ExperimentalMaterial3Api
+@Composable
+fun rememberSfmBottomSheetState(
+  initialValue: SheetValue = SheetValue.Expanded,
+  enabledValues: Set<SheetValue> = DefaultEnabledSheetValues,
+  confirmValueChange: (SheetValue) -> Boolean = { true },
+): SheetState = rememberBottomSheetState(
+  initialValue = initialValue,
+  enabledValues = enabledValues,
+  confirmValueChange = confirmValueChange,
+)
+
+/**
+ * Shared modal bottom sheet that opens directly at [SheetValue.Expanded] by default so primary
+ * actions stay immediately visible without requiring a second drag gesture.
+ */
+@ExperimentalMaterial3Api
+@Composable
+fun SfmModalBottomSheet(
+  onDismissRequest: () -> Unit,
+  modifier: Modifier = Modifier,
+  sheetState: SheetState = rememberSfmBottomSheetState(),
+  content: @Composable ColumnScope.() -> Unit,
+) {
+  val colors = MaterialTheme.colorScheme
+  ModalBottomSheet(
+    onDismissRequest = onDismissRequest,
+    modifier = modifier,
+    sheetState = sheetState,
+    containerColor = colors.surfaceContainerLow,
+    contentColor = colors.onSurface,
+    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+    content = content,
+  )
+}
