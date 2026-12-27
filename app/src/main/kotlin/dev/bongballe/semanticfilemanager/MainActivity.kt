@@ -23,6 +23,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -34,10 +35,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.bongballe.data.index.DocumentIndexer
-import dev.bongballe.features.browser.BrowserScreen
+import dev.bongballe.features.files.FilesScreen
 import dev.bongballe.libs.design.SfmModalBottomSheet
+import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.theme.SemanticFileManagerTheme
 import dev.bongballe.semanticfilemanager.bugreport.BugReportHost
+import dev.bongballe.semanticfilemanager.navigation.TopLevelTab
 import dev.bongballe.semanticfilemanager.navigation.rememberAppNavigationState
 import dev.bongballe.semanticfilemanager.ui.onboarding.OnboardingScreen
 import dev.bongballe.semanticfilemanager.ui.shell.AppShell
@@ -81,6 +84,7 @@ class MainActivity(
       val context = LocalContext.current
       var hasAllFilesAccess by remember { mutableStateOf(Environment.isExternalStorageManager()) }
       var showCommandSheet by remember { mutableStateOf(false) }
+      var shareCleanTarget by remember { mutableStateOf<DocumentId?>(null) }
       val isOfflineVerified = remember(context) { isInternetPermissionAbsent(context) }
       val indexProgress by documentIndexer.progress.collectAsStateWithLifecycle()
 
@@ -111,13 +115,31 @@ class MainActivity(
             )
           } else {
             val navigationState = rememberAppNavigationState()
+            var filesReselectTick by remember { mutableIntStateOf(0) }
+
+            LaunchedEffect(navigationState) {
+              navigationState.reselectEvents.collect { tab ->
+                if (tab == TopLevelTab.Files) {
+                  filesReselectTick++
+                }
+              }
+            }
+
             AppShell(
               navigationState = navigationState,
               indexProgress = indexProgress,
               isOfflineVerified = isOfflineVerified,
               onOpenCommandSearch = { showCommandSheet = true },
               onInspectPermissions = { openAppDetailsSettings(context) },
-              filesContent = { filesModifier -> BrowserScreen(modifier = filesModifier) },
+              filesContent = { filesPadding, onOpenSettings, filesModifier ->
+                FilesScreen(
+                  contentPadding = filesPadding,
+                  onOpenSettings = onOpenSettings,
+                  onShareClean = { docId -> shareCleanTarget = docId },
+                  reselectTick = filesReselectTick,
+                  modifier = filesModifier,
+                )
+              },
             )
 
             if (showCommandSheet) {
@@ -136,6 +158,29 @@ class MainActivity(
                   Text(
                     text = "Instant filename lookup, hybrid semantic search, and on-device Ask " +
                       "will open from this bar in upcoming updates.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+              }
+            }
+
+            shareCleanTarget?.let { target ->
+              SfmModalBottomSheet(onDismissRequest = { shareCleanTarget = null }) {
+                Column(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp)
+                    .padding(bottom = 32.dp),
+                  verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  Text(
+                    text = "Share Clean",
+                    style = MaterialTheme.typography.headlineSmallEmphasized,
+                  )
+                  Text(
+                    text = "On-device redaction for ${target.relativePath.substringAfterLast('/')} " +
+                      "arrives in an upcoming PR.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                   )

@@ -1,0 +1,42 @@
+plugins {
+  alias(libs.plugins.android.library)
+  alias(libs.plugins.foundry.base)
+}
+
+android {
+  namespace = "dev.bongballe.features.files"
+}
+
+foundry {
+  features {
+    compose()
+    metro()
+  }
+  android {
+    features {
+      snapshotTests()
+    }
+  }
+}
+
+dependencies {
+  implementation(platform(libs.compose.bom))
+  implementation(project(":data:files:api"))
+  implementation(project(":data:index:api"))
+  implementation(project(":libs:base"))
+  implementation(project(":libs:model"))
+  implementation(project(":libs:theme"))
+  implementation(libs.androidx.activity.compose)
+  implementation(libs.androidx.core.ktx)
+  implementation(libs.androidx.lifecycle.runtime.ktx)
+  implementation(libs.bundles.compose)
+  implementation(libs.coil.compose)
+  implementation(libs.compose.ui.tooling.preview)
+  implementation(libs.kotlinx.coroutines.core)
+  implementation(libs.metrox.viewmodel)
+  implementation(libs.metrox.viewmodel.compose)
+
+  testImplementation(project(":libs:testing:screenshot"))
+  testImplementation(libs.bundles.common.test)
+  testImplementation(libs.robolectric)
+}

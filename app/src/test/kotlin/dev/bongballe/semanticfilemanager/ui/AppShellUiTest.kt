@@ -1,5 +1,7 @@
 package dev.bongballe.semanticfilemanager.ui
 
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
@@ -17,6 +19,7 @@ import dev.bongballe.libs.screenshot.setContentWithTheme
 import dev.bongballe.semanticfilemanager.navigation.rememberAppNavigationState
 import dev.bongballe.semanticfilemanager.ui.onboarding.OnboardingScreen
 import dev.bongballe.semanticfilemanager.ui.shell.AppShell
+import dev.bongballe.semanticfilemanager.ui.shell.TopLevelHeader
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -61,7 +64,12 @@ class AppShellUiTest {
         isOfflineVerified = true,
         onOpenCommandSearch = { commandClicks++ },
         onInspectPermissions = {},
-        filesContent = { Text("Files Content Stub") },
+        filesContent = { innerPadding, onOpenSettings, filesModifier ->
+          Column(modifier = filesModifier.padding(innerPadding)) {
+            TopLevelHeader(title = "Files", onOpenSettings = onOpenSettings)
+            Text("Files Content Stub")
+          }
+        },
       )
     }
 

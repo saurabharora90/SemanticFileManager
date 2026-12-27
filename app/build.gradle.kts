@@ -67,7 +67,7 @@ dependencies {
   implementation(project(":data:index:impl"))
   implementation(project(":data:llm:api"))
   implementation(project(":data:llm:impl"))
-  implementation(project(":features:browser"))
+  implementation(project(":features:files"))
   implementation(project(":libs:base"))
   implementation(project(":libs:design"))
   implementation(project(":libs:extract:api"))
