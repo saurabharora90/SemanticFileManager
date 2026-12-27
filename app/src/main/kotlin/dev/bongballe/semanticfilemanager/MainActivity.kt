@@ -17,10 +17,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -37,6 +34,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.bongballe.data.index.DocumentIndexer
 import dev.bongballe.features.browser.BrowserScreen
+import dev.bongballe.libs.design.SfmModalBottomSheet
 import dev.bongballe.libs.theme.SemanticFileManagerTheme
 import dev.bongballe.semanticfilemanager.navigation.rememberAppNavigationState
 import dev.bongballe.semanticfilemanager.ui.onboarding.OnboardingScreen
@@ -59,7 +57,6 @@ class MainActivity(
   private val workScheduler: IndexWorkScheduler,
 ) : ComponentActivity() {
 
-  @OptIn(ExperimentalMaterial3Api::class)
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge(
@@ -111,11 +108,7 @@ class MainActivity(
             )
 
             if (showCommandSheet) {
-              ModalBottomSheet(
-                onDismissRequest = { showCommandSheet = false },
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-              ) {
+              SfmModalBottomSheet(onDismissRequest = { showCommandSheet = false }) {
                 Column(
                   modifier = Modifier
                     .fillMaxWidth()

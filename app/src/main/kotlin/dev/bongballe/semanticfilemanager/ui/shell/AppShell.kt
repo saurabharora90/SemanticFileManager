@@ -1,6 +1,5 @@
 package dev.bongballe.semanticfilemanager.ui.shell
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,14 +14,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ShortNavigationBar
 import androidx.compose.material3.ShortNavigationBarItem
@@ -37,6 +32,10 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.ui.NavDisplay
+import dev.bongballe.libs.design.SfmCommandBar
+import dev.bongballe.libs.design.SfmOutlinedButton
+import dev.bongballe.libs.design.SfmSectionHeader
+import dev.bongballe.libs.design.SfmTopBar
 import dev.bongballe.libs.model.IndexProgress
 import dev.bongballe.libs.theme.SemanticFileManagerTheme
 import dev.bongballe.semanticfilemanager.R
@@ -129,46 +128,13 @@ fun FloatingCommandBar(
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  val colors = MaterialTheme.colorScheme
-  val typography = MaterialTheme.typography
-
-  Surface(
+  SfmCommandBar(
     onClick = onClick,
-    modifier = modifier
-      .fillMaxWidth()
-      .height(56.dp),
-    shape = CircleShape,
-    color = colors.surfaceContainerLowest,
-    contentColor = colors.onSurfaceVariant,
-    border = BorderStroke(1.dp, colors.outlineVariant),
-    shadowElevation = 0.dp,
+    modifier = modifier,
+    leadingContent = { SfmCommandBar.SearchIcon() },
+    trailingContent = { SfmCommandBar.SparkleIcon() },
   ) {
-    Row(
-      modifier = Modifier
-        .fillMaxSize()
-        .padding(horizontal = 20.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-      Icon(
-        painter = painterResource(id = R.drawable.ic_search),
-        contentDescription = null,
-        tint = colors.onSurfaceVariant,
-        modifier = Modifier.size(22.dp),
-      )
-      Text(
-        text = "Search or ask your files...",
-        style = typography.bodyLarge,
-        color = colors.onSurfaceVariant,
-        modifier = Modifier.weight(1f),
-      )
-      Icon(
-        painter = painterResource(id = R.drawable.ic_sparkle),
-        contentDescription = null,
-        tint = colors.primary,
-        modifier = Modifier.size(22.dp),
-      )
-    }
+    SfmCommandBar.Placeholder("Search or ask your files...")
   }
 }
 
@@ -233,36 +199,15 @@ internal fun TopLevelHeader(
   onOpenSettings: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  val colors = MaterialTheme.colorScheme
-  val typography = MaterialTheme.typography
-
-  Row(
-    modifier = modifier.fillMaxWidth(),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(12.dp),
-  ) {
-    Text(
-      text = title,
-      style = typography.headlineLargeEmphasized,
-      modifier = Modifier.weight(1f),
-    )
-    Surface(
-      shape = MaterialTheme.shapes.medium,
-      color = colors.surfaceContainerLow,
-      contentColor = colors.onSurface,
-    ) {
-      IconButton(
-        onClick = onOpenSettings,
-        modifier = Modifier.size(44.dp),
-      ) {
-        Icon(
-          painter = painterResource(id = R.drawable.ic_settings),
-          contentDescription = "Settings",
-          modifier = Modifier.size(22.dp),
-        )
+  SfmTopBar(
+    modifier = modifier,
+    title = { SfmTopBar.Title(title) },
+    actions = {
+      SfmTopBar.ActionPill {
+        SfmTopBar.SettingsButton(onClick = onOpenSettings)
       }
-    }
-  }
+    },
+  )
 }
 
 @Composable
@@ -421,22 +366,10 @@ internal fun SettingsScreen(
       .padding(horizontal = 16.dp, vertical = 12.dp),
     verticalArrangement = Arrangement.spacedBy(20.dp),
   ) {
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-      IconButton(onClick = onBack) {
-        Icon(
-          painter = painterResource(id = R.drawable.ic_arrow_back),
-          contentDescription = "Back",
-        )
-      }
-      Text(
-        text = "Settings",
-        style = typography.headlineSmallEmphasized,
-      )
-    }
+    SfmTopBar(
+      navigationIcon = { SfmTopBar.BackButton(onClick = onBack) },
+      title = { SfmTopBar.CompactTitle("Settings") },
+    )
 
     Surface(
       modifier = Modifier.fillMaxWidth(),
@@ -476,11 +409,9 @@ internal fun SettingsScreen(
           style = typography.bodyMedium,
         )
         Spacer(modifier = Modifier.height(2.dp))
-        OutlinedButton(
+        SfmOutlinedButton(
           onClick = onInspectPermissions,
-          shape = CircleShape,
-          border = BorderStroke(1.dp, heroContent.copy(alpha = 0.65f)),
-          colors = ButtonDefaults.outlinedButtonColors(contentColor = heroContent),
+          contentColor = heroContent,
         ) {
           Text(
             text = "Inspect permissions",
@@ -491,12 +422,7 @@ internal fun SettingsScreen(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-      Text(
-        text = "Privacy & index",
-        style = typography.titleSmallEmphasized,
-        color = colors.onSurfaceVariant,
-        modifier = Modifier.padding(horizontal = 4.dp),
-      )
+      SfmSectionHeader(title = { SfmSectionHeader.Title("Privacy & index") })
       Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.extraLarge,

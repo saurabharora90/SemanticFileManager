@@ -18,11 +18,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -39,10 +36,11 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import dev.bongballe.libs.design.SfmModalBottomSheet
+import dev.bongballe.libs.design.SfmPrimaryButton
 import dev.bongballe.libs.theme.SemanticFileManagerTheme
 import dev.bongballe.semanticfilemanager.R
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OnboardingScreen(
   onGrantAccessClick: () -> Unit,
@@ -98,12 +96,11 @@ fun OnboardingScreen(
         description = "This app cannot connect to the web. Nothing ever leaves your device.",
       )
       Spacer(modifier = Modifier.height(28.dp))
-      Button(
+      SfmPrimaryButton(
         onClick = onGrantAccessClick,
         modifier = Modifier
           .fillMaxWidth()
           .height(56.dp),
-        shape = CircleShape,
       ) {
         Text(
           text = "Grant file access",
@@ -121,11 +118,7 @@ fun OnboardingScreen(
   }
 
   if (showPermissionsSheet) {
-    ModalBottomSheet(
-      onDismissRequest = { showPermissionsSheet = false },
-      containerColor = colors.surfaceContainerLow,
-      shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-    ) {
+    SfmModalBottomSheet(onDismissRequest = { showPermissionsSheet = false }) {
       PermissionsExplainerSheetContent(
         onDismiss = { showPermissionsSheet = false },
       )
@@ -327,12 +320,11 @@ private fun PermissionsExplainerSheetContent(
         "recoverable for 30 days.",
     )
     Spacer(modifier = Modifier.height(4.dp))
-    Button(
+    SfmPrimaryButton(
       onClick = onDismiss,
       modifier = Modifier
         .fillMaxWidth()
         .height(48.dp),
-      shape = CircleShape,
     ) {
       Text(
         text = "Got it",
