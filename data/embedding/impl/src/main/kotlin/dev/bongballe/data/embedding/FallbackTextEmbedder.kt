@@ -46,11 +46,7 @@ class FallbackTextEmbedder internal constructor(
       cachedDescriptor?.let { return it }
 
       val primaryDescriptor = try {
-        if (primary.isAvailable()) {
-          primary.resolveDescriptor()
-        } else {
-          null
-        }
+        primary.resolveDescriptor()
       } catch (ce: CancellationException) {
         throw ce
       } catch (qe: EmbeddingQuotaExceededException) {

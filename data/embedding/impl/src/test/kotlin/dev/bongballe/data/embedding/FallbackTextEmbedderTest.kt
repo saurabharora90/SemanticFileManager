@@ -134,7 +134,10 @@ class FallbackTextEmbedderTest {
 
     override suspend fun isAvailable(): Boolean = available
 
-    override suspend fun resolveDescriptor(): EmbedderDescriptor = descriptor
+    override suspend fun resolveDescriptor(): EmbedderDescriptor {
+      check(available) { "Fake primary embedder is unavailable." }
+      return descriptor
+    }
 
     override suspend fun embed(text: String, task: EmbeddingTask, title: String?): FloatArray {
       embedCount += 1
