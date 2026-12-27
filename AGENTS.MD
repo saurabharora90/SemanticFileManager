@@ -62,8 +62,10 @@ Module names will evolve as the project grows. Follow these layer responsibiliti
 
 Use `gh stack` to break multi-step or multi-module changes into small, reviewable stacked PRs wherever possible (layering bottom-up from `:libs:*` -> `:data:*` -> `:features:*` -> `:app`).
 
-- If `gh stack` is not installed in the current environment, install it first with `gh extension install github/gh-stack`.
-- Typical flow: `gh stack init` (start a stack from `main`), `gh stack add <branch>` (layer the next PR on top), `gh stack submit` (push and create/update PRs), and `gh stack sync` (keep the stack rebased and synced with remote).
+- **Install first if missing:** Run `gh extension install github/gh-stack`.
+- **Always link PRs as a GitHub Stack (never rely on `--base` alone):** Plain `git push` plus `gh pr create --base <parent-branch>` only sets the base branch and **does not** link PRs into a Stack on GitHub. Always create and push stacked PRs with `gh stack submit` (from a stack started via `gh stack init` and grown with `gh stack add <branch>`). If PRs already exist, link them bottom-to-top with `gh stack link <pr-or-branch> <pr-or-branch> ...` so GitHub creates and renders the linked Stack object.
+- **Rebase and sync when lower layers change or merge:** Whenever a lower PR is updated or merged (especially squash-merges into `main`), rebase and push the remaining stack instead of leaving stale bases or conflicts. Use `gh stack sync` (or `gh stack rebase` plus `gh stack push`; if managing branches manually, rebase with `git rebase --onto` and push atomically with `git push --atomic --force-with-lease`). Never merge the base branch into child PRs when a rebase is needed, and re-verify affected tests and Roborazzi goldens after rebasing.
+- **Verify before handing back:** Confirm with `gh pr list --state open --json number,baseRefName,mergeable` that zero stacked PRs are `CONFLICTING` and that `gh stack link` / `gh stack submit` reported the linked GitHub Stack URL.
 
 ## Dependency Injection
 
