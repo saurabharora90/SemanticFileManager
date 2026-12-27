@@ -44,8 +44,11 @@ Module names will evolve as the project grows. Follow these layer responsibiliti
 
 ### Naming and Testing Rules for New Modules
 
-- **Namespaces:** `dev.bongballe.libs.<name>`, `dev.bongballe.data.<name>`, `dev.bongballe.features.<name>`.
-- **No mocks:** Prefer real stores (e.g., real in-memory/temp-dir DB in JVM tests) and deterministic fakes at ML or platform boundaries.
+- **Namespaces:** `dev.bongballe.libs.<name>`, `dev.bongballe.data.<name>`, `dev.bongballe.features.<name>` (with `.api` / `.impl` suffixes on split modules).
+- **`:api` / `:impl` split & internal by default:** Split service modules into `:api` (public interfaces/contracts) and `:impl` (implementations). Consumers (`:features:*`, sibling `:data:*`) depend only on `:api`; only `:app` depends on `:impl`. Inside `:impl`, `@ContributesBinding(AppScope::class)` classes are `public` (Metro cannot bind `internal` classes across non-friend Gradle modules), while all supporting helpers and internal state stay `internal`. Never leave `@ContributesBinding` on `internal` classes in library modules. When cross-module tests need a test helper, mark it `@VisibleForTesting`.
+- **Co-located evals:** Keep module-specific evals and their checked-in fixtures inside the owning module's `src/test/` so tests can access `internal` code directly. Only introduce a `:libs:testing:*` module when multiple modules genuinely share test helpers.
+- **Fakes only, no mocks:** Never use mocking libraries. Use real implementations (e.g., real in-memory/temp-dir DB in JVM tests) and deterministic fakes at ML or platform boundaries.
+- **Functional tests only:** Every test must verify real functional behavior or invariants that matter to the app. Do not write tautological, wiring-only, or inventory tests (such as asserting that a hardcoded list of models all expose a serializer) that break or require maintenance every time a class is added without catching real bugs.
 
 ## Stacked PRs (`gh stack`)
 

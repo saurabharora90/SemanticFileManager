@@ -156,6 +156,29 @@ class DomainModelsTest {
     assertThat(base.requiresReindexComparedTo(base.copy(mediaStoreVersion = "v101"))).isTrue()
   }
 
+  @Test
+  fun allDomainModels_provideKotlinxSerializers() {
+    val serializers = listOf(
+      DocumentId.serializer(),
+      ScanRoot.serializer(),
+      DocumentType.serializer(),
+      DocumentMetadata.serializer(),
+      TrashedDocument.serializer(),
+      DocumentPage.serializer(),
+      DocumentChunk.serializer(),
+      SearchHit.serializer(),
+      InsightId.serializer(),
+      InsightStatus.serializer(),
+      DuplicateKind.serializer(),
+      DuplicateGroup.serializer(),
+      TopicCluster.serializer(),
+      Insight.serializer(),
+      IndexProgress.serializer(),
+      IndexFingerprint.serializer(),
+    )
+    assertThat(serializers.map { it.descriptor.serialName }).containsNoDuplicates()
+  }
+
   private fun sampleDoc(relativePath: String, sizeBytes: Long) = DocumentMetadata(
     id = DocumentId(relativePath),
     displayName = relativePath.substringAfterLast('/'),
