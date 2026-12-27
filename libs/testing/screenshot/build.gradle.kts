@@ -15,6 +15,7 @@ foundry {
 
 dependencies {
   api(platform(libs.compose.bom))
+  api(project(":libs:testing:roborazzi"))
   api(libs.bundles.compose.test)
   api(libs.compose.runtime)
   api(libs.robolectric)
@@ -23,5 +24,4 @@ dependencies {
   implementation(project(":libs:theme"))
   implementation(libs.androidx.core.ktx)
   implementation(libs.compose.foundation)
-  implementation(libs.roborazzi.rule)
 }

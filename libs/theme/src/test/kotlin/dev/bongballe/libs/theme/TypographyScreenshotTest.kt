@@ -14,6 +14,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.github.takahirom.roborazzi.captureRoboImage
+import dev.bongballe.libs.screenshot.BongBalleRoborazziRule
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -29,7 +30,7 @@ class TypographyScreenshotTest {
   val composeTestRule = createComposeRule()
 
   @get:Rule
-  val roborazziRule = themeRoborazziRule()
+  val roborazziRule = BongBalleRoborazziRule()
 
   @Test
   fun light_typography_tokens() {
