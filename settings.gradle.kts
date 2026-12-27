@@ -21,6 +21,8 @@ dependencyResolutionManagement {
 
 rootProject.name = "SemanticFileManager"
 include(":app")
+include(":data:files:api")
+include(":data:files:impl")
 include(":libs:base")
 include(":libs:extract:api")
 include(":libs:extract:impl")
