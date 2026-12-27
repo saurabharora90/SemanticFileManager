@@ -25,21 +25,21 @@ class CompositePiiEntityDetector
 internal constructor(
   private val regexDetector: RegexPiiEntityDetector,
   private val systemEntityClassifier: SystemEntityClassifier,
-  private val defaultContext: CoroutineContext,
+  private val ioContext: CoroutineContext,
 ) : PiiEntityDetector {
 
   @Inject
   constructor(
     context: Context,
-    @WithDispatcherType(DispatcherType.DEFAULT) defaultContext: CoroutineContext,
+    @WithDispatcherType(DispatcherType.IO) ioContext: CoroutineContext,
   ) : this(
     regexDetector = RegexPiiEntityDetector(),
     systemEntityClassifier = AndroidTextEntityClassifier(context),
-    defaultContext = defaultContext,
+    ioContext = ioContext,
   )
 
   override suspend fun detect(page: DocumentPage): List<RedactionRegion> =
-    withContext(defaultContext) {
+    withContext(ioContext) {
       if (page.textBoxes.isEmpty()) return@withContext emptyList()
 
       val (batchedText, boxSpans) = buildBatchedPageText(page.textBoxes)

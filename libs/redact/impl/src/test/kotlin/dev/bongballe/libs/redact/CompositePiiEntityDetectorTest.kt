@@ -44,7 +44,7 @@ class CompositePiiEntityDetectorTest {
     val detector = CompositePiiEntityDetector(
       regexDetector = RegexPiiEntityDetector(),
       systemEntityClassifier = fakeSystem,
-      defaultContext = Dispatchers.Unconfined,
+      ioContext = Dispatchers.Unconfined,
     )
 
     val regions = detector.detect(
@@ -111,7 +111,7 @@ class CompositePiiEntityDetectorTest {
     val detector = CompositePiiEntityDetector(
       regexDetector = RegexPiiEntityDetector(),
       systemEntityClassifier = fakeSystem,
-      defaultContext = Dispatchers.Unconfined,
+      ioContext = Dispatchers.Unconfined,
     )
 
     val allBoxes = listOf(w1, w2, w3, w4, w5, w6, c1, c2, c3, c4, p1, p2, a1, a2, a3)
