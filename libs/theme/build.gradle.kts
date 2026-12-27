@@ -25,11 +25,9 @@ dependencies {
   api(libs.compose.ui)
 
   implementation(libs.androidx.core.ktx)
-  implementation(libs.compose.ui.tooling.preview)
 
+  testImplementation(project(":libs:testing:roborazzi"))
   testImplementation(libs.bundles.common.test)
   testImplementation(libs.bundles.compose.test)
   testImplementation(libs.robolectric)
-  testImplementation(libs.roborazzi)
-  testImplementation(libs.roborazzi.rule)
 }
