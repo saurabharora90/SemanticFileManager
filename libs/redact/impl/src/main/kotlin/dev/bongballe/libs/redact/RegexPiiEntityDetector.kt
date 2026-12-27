@@ -24,15 +24,26 @@ internal class RegexPiiEntityDetector : PiiEntityDetector {
     return regions
   }
 
-  internal fun detectAllPii(text: String): List<Pair<PiiKind, String>> {
-    val results = mutableListOf<Pair<PiiKind, String>>()
+  internal fun detectAllPii(text: String): List<Pair<PiiKind, String>> =
+    detectAllPiiSpans(text).map { it.kind to it.matchedText }
+
+  internal fun detectAllPiiSpans(text: String): List<DetectedEntitySpan> {
+    val results = mutableListOf<DetectedEntitySpan>()
     val matchedSpans = mutableListOf<IntRange>()
 
     fun record(kind: PiiKind, match: MatchResult) {
       val range = match.range
       if (matchedSpans.none { it.first <= range.last && range.first <= it.last }) {
         matchedSpans.add(range)
-        results.add(kind to match.value)
+        results.add(
+          DetectedEntitySpan(
+            kind = kind,
+            matchedText = match.value,
+            startOffset = range.first,
+            endOffset = range.last + 1,
+            confidence = 1.0f,
+          ),
+        )
       }
     }
 
