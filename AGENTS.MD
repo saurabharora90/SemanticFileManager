@@ -11,7 +11,7 @@ Prefer Google's `android` CLI for these; the `android-cli` skill covers installi
 
 ## Architecture and Module Layering
 
-Read [docs/README.md](docs/README.md) for full product, design, and technical context (`PRODUCT.md`, `DESIGN.md`, `TECH.md`, `RECIPES.md`).
+Read [docs/README.md](docs/README.md) for full product, design, and technical context (`PRODUCT.md`, `DESIGN.md`, `TECH.md`, `RECIPES.md`), and [docs/REVIEW_GUIDELINES.md](docs/REVIEW_GUIDELINES.md) when reviewing pull requests.
 
 ### Non-Negotiable Constraints
 
@@ -68,12 +68,31 @@ Do not use Dagger or Hilt.
 Dependency Guard fails CI when the libraries we ship change. After changing one on purpose, run
 `./gradlew dependencyGuardBaseline` and commit the updated list in `app/dependencies`.
 
-## Dispatchers
+## Coroutines, Dispatchers, and Concurrency
 
 Always inject dispatchers instead of hardcoding `Dispatchers.IO`, `Dispatchers.Main`, etc.
 Use `dev.bongballe.libs.base.annotation.WithDispatcherType` annotation with
 `dev.bongballe.libs.base.DispatcherType` enum to inject the appropriate `CoroutineContext` or
 `CoroutineDispatcher`.
+
+- **Main-safety:** Every `suspend` function must be safe to call from `Dispatchers.Main`. The
+  function that performs blocking I/O, Binder IPC, or heavy CPU work owns switching via
+  `withContext(...)`; never push dispatcher selection onto callers (ViewModels, Composables, or
+  other repositories).
+- **Match the dispatcher to the work:** Use `DispatcherType.IO` for disk/database I/O, filesystem
+  operations, and synchronous Binder IPC. Use `DispatcherType.DEFAULT` for pure CPU work. Never run
+  blocking I/O or Binder IPC on `DispatcherType.DEFAULT`.
+- **Avoid locks (`synchronized`) in coroutine code:** Treat `synchronized` blocks, manual
+  ref-counting, and hand-rolled lock + `MutableStateFlow` mirrors as a code smell. Locks pin
+  threads and do not cooperate with cancellation. Prefer structured concurrency, native reactive
+  primitives (such as database query subscriptions wrapped in `callbackFlow`), or single-owner
+  serialization (`Mutex` or a dedicated single-thread dispatcher only when a native/JNI API
+  requires thread affinity).
+- **Cancellation and lifecycle ownership:** Never swallow `CancellationException` in broad
+  `catch (Throwable)` blocks or `runCatching` around suspending calls. Do not store ad-hoc
+  `CoroutineScope`s in repositories when a `suspend` function already gives the caller lifecycle
+  and cancellation ownership, and avoid eagerly spawning background threads or executors for
+  optional features that may never run.
 
 Example:
 
