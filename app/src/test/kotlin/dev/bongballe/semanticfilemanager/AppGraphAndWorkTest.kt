@@ -69,6 +69,8 @@ class AppGraphAndWorkTest {
     assertThat(graph.piiEntityDetector).isNotNull()
     assertThat(graph.shareCleanFlattener).isNotNull()
     assertThat(graph.textEmbedder).isNotNull()
+    assertThat(graph.llmEngine).isNotNull()
+    assertThat(graph.documentAskRepository).isNotNull()
   }
 
   @Test

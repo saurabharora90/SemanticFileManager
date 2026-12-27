@@ -56,6 +56,8 @@ dependencies {
   implementation(project(":data:files:impl"))
   implementation(project(":data:index:api"))
   implementation(project(":data:index:impl"))
+  implementation(project(":data:llm:api"))
+  implementation(project(":data:llm:impl"))
   implementation(project(":features:browser"))
   implementation(project(":libs:base"))
   implementation(project(":libs:extract:api"))
