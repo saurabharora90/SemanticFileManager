@@ -1,31 +1,18 @@
 package dev.bongballe.features.files
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -35,9 +22,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.bongballe.libs.design.SfmChipRow
+import dev.bongballe.libs.design.SfmFilterChip
+import dev.bongballe.libs.design.SfmModalBottomSheet
+import dev.bongballe.libs.design.SfmTopBar
 import dev.bongballe.libs.model.DocumentId
 import dev.zacsweers.metrox.viewmodel.metroViewModel
 import java.io.File
@@ -148,7 +139,6 @@ fun FilesScreen(
   )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun FilesContent(
   state: FilesUiState,
@@ -186,8 +176,6 @@ internal fun FilesContent(
   onEmptyTrashDismiss: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  val colors = MaterialTheme.colorScheme
-
   Box(modifier = modifier.fillMaxSize()) {
     Column(
       modifier = Modifier
@@ -275,11 +263,7 @@ internal fun FilesContent(
   }
 
   state.actionSheetItem?.let { item ->
-    ModalBottomSheet(
-      onDismissRequest = onDismissActionSheet,
-      containerColor = colors.surfaceContainerLow,
-      shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-    ) {
+    SfmModalBottomSheet(onDismissRequest = onDismissActionSheet) {
       FileActionSheetContent(
         item = item,
         nowEpochMillis = state.nowEpochMillis,
@@ -297,11 +281,7 @@ internal fun FilesContent(
   }
 
   state.folderPicker?.let { picker ->
-    ModalBottomSheet(
-      onDismissRequest = onPickerDismiss,
-      containerColor = colors.surfaceContainerLow,
-      shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-    ) {
+    SfmModalBottomSheet(onDismissRequest = onPickerDismiss) {
       FolderPickerSheetContent(
         picker = picker,
         onNavigateUp = onPickerNavigateUp,
@@ -346,25 +326,11 @@ private fun FilesHeaderRow(
   onOpenSettings: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  val colors = MaterialTheme.colorScheme
-  val typography = MaterialTheme.typography
-
-  Row(
-    modifier = modifier.fillMaxWidth(),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(12.dp),
-  ) {
-    Text(
-      text = "Files",
-      style = typography.headlineLargeEmphasized,
-      modifier = Modifier.weight(1f),
-    )
-    Surface(
-      shape = CircleShape,
-      color = colors.surfaceContainerLow,
-      contentColor = colors.onSurface,
-    ) {
-      Row(verticalAlignment = Alignment.CenterVertically) {
+  SfmTopBar(
+    modifier = modifier,
+    title = { SfmTopBar.Title("Files") },
+    actions = {
+      SfmTopBar.ActionPill {
         if (showViewToggle) {
           val iconRes = if (viewMode == FilesViewMode.LIST) {
             R.drawable.ic_files_grid_view
@@ -372,29 +338,17 @@ private fun FilesHeaderRow(
             R.drawable.ic_files_list_view
           }
           val label = if (viewMode == FilesViewMode.LIST) "Switch to grid view" else "Switch to list view"
-          IconButton(onClick = onToggleViewMode, modifier = Modifier.size(44.dp)) {
-            Icon(
-              painter = painterResource(id = iconRes),
-              contentDescription = label,
-              modifier = Modifier.size(21.dp),
-            )
-          }
-          Box(
-            modifier = Modifier
-              .size(width = 1.dp, height = 20.dp)
-              .background(colors.outlineVariant),
+          SfmTopBar.ActionButton(
+            iconRes = iconRes,
+            contentDescription = label,
+            onClick = onToggleViewMode,
           )
+          SfmTopBar.PillDivider()
         }
-        IconButton(onClick = onOpenSettings, modifier = Modifier.size(44.dp)) {
-          Icon(
-            painter = painterResource(id = R.drawable.ic_files_settings),
-            contentDescription = "Settings",
-            modifier = Modifier.size(22.dp),
-          )
-        }
+        SfmTopBar.SettingsButton(onClick = onOpenSettings)
       }
-    }
-  }
+    },
+  )
 }
 
 @Composable
@@ -402,10 +356,8 @@ private fun LensChipRow(
   activeLens: FilesLens,
   onLensSelect: (FilesLens) -> Unit,
 ) {
-  val colors = MaterialTheme.colorScheme
-  val typography = MaterialTheme.typography
-  val listState = androidx.compose.foundation.lazy.rememberLazyListState()
-  val isPreview = androidx.compose.ui.platform.LocalInspectionMode.current
+  val listState = rememberLazyListState()
+  val isPreview = LocalInspectionMode.current
 
   LaunchedEffect(activeLens) {
     if (isPreview) {
@@ -415,37 +367,11 @@ private fun LensChipRow(
     }
   }
 
-  LazyRow(
-    state = listState,
-    contentPadding = PaddingValues(horizontal = 16.dp),
-    horizontalArrangement = Arrangement.spacedBy(6.dp),
-  ) {
+  SfmChipRow(listState = listState) {
     items(FilesLens.entries, key = { it.name }) { lens ->
       val selected = lens == activeLens
-      Surface(
-        onClick = { onLensSelect(lens) },
-        shape = CircleShape,
-        color = if (selected) colors.onSurface else colors.surfaceContainerHigh,
-        contentColor = if (selected) colors.surface else colors.onSurface,
-      ) {
-        Row(
-          modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-          if (selected) {
-            Icon(
-              painter = painterResource(id = R.drawable.ic_files_check),
-              contentDescription = null,
-              modifier = Modifier.size(16.dp),
-            )
-          }
-          Text(
-            text = lens.label,
-            style = if (selected) typography.labelLargeEmphasized else typography.labelLarge,
-            maxLines = 1,
-          )
-        }
+      SfmFilterChip(selected = selected, onClick = { onLensSelect(lens) }) {
+        SfmFilterChip.Label(text = lens.label, selected = selected)
       }
     }
   }

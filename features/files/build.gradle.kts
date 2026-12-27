@@ -24,6 +24,7 @@ dependencies {
   implementation(project(":data:files:api"))
   implementation(project(":data:index:api"))
   implementation(project(":libs:base"))
+  implementation(project(":libs:design"))
   implementation(project(":libs:model"))
   implementation(project(":libs:theme"))
   implementation(libs.androidx.activity.compose)

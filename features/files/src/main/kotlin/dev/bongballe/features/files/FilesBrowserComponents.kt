@@ -1,7 +1,6 @@
 package dev.bongballe.features.files
 
 import androidx.annotation.DrawableRes
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -23,13 +22,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -46,6 +43,12 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import dev.bongballe.libs.design.SfmBadgeTone
+import dev.bongballe.libs.design.SfmEmptyStateCard
+import dev.bongballe.libs.design.SfmOutlinedButton
+import dev.bongballe.libs.design.SfmSectionHeader
+import dev.bongballe.libs.design.SfmStatusBadge
+import dev.bongballe.libs.design.SfmTonalButton
 import dev.bongballe.libs.model.DocumentType
 import java.io.File
 
@@ -103,16 +106,11 @@ internal fun BreadcrumbStorageBar(
       }
     }
     if (freeSpaceLabel.isNotBlank()) {
-      Surface(
-        shape = CircleShape,
-        color = colors.secondaryContainer,
-        contentColor = colors.onSecondaryContainer,
-      ) {
+      SfmStatusBadge(tone = SfmBadgeTone.Secondary) {
         Text(
           text = freeSpaceLabel,
           style = typography.labelMediumEmphasized,
           maxLines = 1,
-          modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
         )
       }
     }
@@ -217,11 +215,9 @@ internal fun SectionHeaderRow(
   title: String,
   modifier: Modifier = Modifier,
 ) {
-  Text(
-    text = title,
-    style = MaterialTheme.typography.titleSmallEmphasized,
-    color = MaterialTheme.colorScheme.onSurfaceVariant,
-    modifier = modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+  SfmSectionHeader(
+    title = { SfmSectionHeader.Title(title) },
+    modifier = modifier,
   )
 }
 
@@ -516,22 +512,15 @@ internal fun SemanticFileBadgePill(
   badge: FileBadge,
   modifier: Modifier = Modifier,
 ) {
-  val colors = MaterialTheme.colorScheme
-  val (container, content) = when (badge.kind) {
-    FileBadgeKind.DEADLINE -> colors.tertiaryContainer to colors.onTertiaryContainer
-    FileBadgeKind.DUPLICATE -> colors.error to colors.onError
+  val tone = when (badge.kind) {
+    FileBadgeKind.DEADLINE -> SfmBadgeTone.Warning
+    FileBadgeKind.DUPLICATE -> SfmBadgeTone.Error
   }
-  Surface(
-    modifier = modifier,
-    shape = CircleShape,
-    color = container,
-    contentColor = content,
-  ) {
+  SfmStatusBadge(modifier = modifier, tone = tone) {
     Text(
       text = badge.label,
       style = MaterialTheme.typography.labelSmallEmphasized,
       maxLines = 1,
-      modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
     )
   }
 }
@@ -684,15 +673,11 @@ internal fun TrashLensList(
             style = typography.bodyMedium,
             modifier = Modifier.weight(1f),
           )
-          OutlinedButton(
+          SfmOutlinedButton(
             onClick = onEmptyTrashClick,
             enabled = trashedItems.isNotEmpty(),
-            shape = CircleShape,
-            border = BorderStroke(
-              1.dp,
-              if (trashedItems.isNotEmpty()) colors.error else colors.outlineVariant,
-            ),
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.error),
+            contentColor = colors.error,
+            borderColor = if (trashedItems.isNotEmpty()) colors.error else colors.outlineVariant,
           ) {
             Text(text = "Empty Trash", style = typography.labelLargeEmphasized, maxLines = 1)
           }
@@ -754,28 +739,20 @@ private fun TrashItemCard(
           color = colors.onSurfaceVariant,
           maxLines = 1,
         )
-        Surface(
-          shape = CircleShape,
-          color = colors.surfaceContainerHigh,
-          contentColor = colors.onSurfaceVariant,
-        ) {
+        SfmStatusBadge(tone = SfmBadgeTone.Neutral) {
           Text(
             text = "${entry.daysRemaining}d left",
             style = typography.labelSmallEmphasized,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
           )
         }
       }
-      Surface(
+      SfmTonalButton(
         onClick = onRestoreClick,
-        shape = CircleShape,
-        color = colors.primaryContainer,
-        contentColor = colors.onPrimaryContainer,
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
       ) {
         Text(
           text = "Restore",
           style = typography.labelLargeEmphasized,
-          modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
         )
       }
     }
@@ -792,31 +769,19 @@ internal fun EmptyStateCard(
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
 
-  Surface(
-    modifier = modifier
-      .fillMaxWidth()
-      .padding(vertical = 12.dp),
-    shape = MaterialTheme.shapes.extraLarge,
-    color = colors.surfaceContainerLow,
-    contentColor = colors.onSurface,
-  ) {
-    Column(
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(24.dp),
-      horizontalAlignment = Alignment.CenterHorizontally,
-      verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
+  SfmEmptyStateCard(
+    icon = {
       Icon(
         painter = painterResource(id = iconRes),
         contentDescription = null,
         tint = colors.onSurfaceVariant,
         modifier = Modifier.size(32.dp),
       )
-      Text(text = title, style = typography.titleMediumEmphasized)
-      Text(text = subtitle, style = typography.bodyMedium, color = colors.onSurfaceVariant)
-    }
-  }
+    },
+    title = { Text(text = title, style = typography.titleMediumEmphasized) },
+    subtitle = { Text(text = subtitle, style = typography.bodyMedium, color = colors.onSurfaceVariant) },
+    modifier = modifier.padding(vertical = 12.dp),
+  )
 }
 
 internal fun typeBucketIcon(bucket: TypeBucket): Int = when (bucket) {
