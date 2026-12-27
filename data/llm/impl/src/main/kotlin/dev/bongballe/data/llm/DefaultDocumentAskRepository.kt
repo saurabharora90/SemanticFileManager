@@ -49,7 +49,8 @@ class DefaultDocumentAskRepository(
     isLenient = true
   }
 
-  override suspend fun checkAvailability(): LlmAvailability = llmEngine.checkAvailability()
+  override suspend fun checkAvailability(): LlmAvailability =
+    withContext(ioContext) { llmEngine.checkAvailability() }
 
   @Suppress("TooGenericExceptionCaught")
   override suspend fun ask(

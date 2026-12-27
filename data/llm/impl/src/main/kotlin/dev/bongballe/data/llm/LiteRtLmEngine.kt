@@ -46,11 +46,12 @@ internal constructor(
     capabilityChecker = DeviceCapabilityChecker(context),
   )
 
-  private val engineExecutor: ExecutorService =
+  private val engineExecutorLazy: Lazy<ExecutorService> = lazy {
     Executors.newSingleThreadExecutor { runnable ->
       Thread(runnable, "litert-lm-engine").apply { isDaemon = true }
     }
-  private val engineDispatcher = engineExecutor.asCoroutineDispatcher()
+  }
+  private val engineDispatcher by lazy { engineExecutorLazy.value.asCoroutineDispatcher() }
 
   private val closed = AtomicBoolean(false)
   private var initializedEngine: Engine? = null
@@ -121,10 +122,12 @@ internal constructor(
 
   override fun close() {
     if (!closed.compareAndSet(false, true)) return
+    if (!engineExecutorLazy.isInitialized()) return
+    val executor = engineExecutorLazy.value
     // Serialize native Engine.close() onto the single-thread engineExecutor so any in-flight
     // generate() finishes cleanly before teardown, then shut down the executor.
     try {
-      engineExecutor.execute {
+      executor.execute {
         val engineToClose = initializedEngine
         initializedEngine = null
         activeBackendName = null
@@ -139,7 +142,7 @@ internal constructor(
     } catch (_: RejectedExecutionException) {
       // Executor was already shutting down.
     } finally {
-      engineExecutor.shutdown()
+      executor.shutdown()
     }
   }
 
