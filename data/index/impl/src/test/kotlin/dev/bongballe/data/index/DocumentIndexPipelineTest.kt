@@ -193,6 +193,12 @@ class DocumentIndexPipelineTest {
           dev.bongballe.libs.model.DocumentPage(pageNumber = pageNum, text = text)
         }
       }
+
+      override suspend fun extractPageLayoutForRedaction(
+        file: File,
+        type: dev.bongballe.libs.model.DocumentType,
+        pageNumber: Int,
+      ): dev.bongballe.libs.model.DocumentPage? = null
     }
 
     val batchIndexer = DefaultDocumentIndexer(
@@ -203,7 +209,7 @@ class DocumentIndexPipelineTest {
       store = store,
       deadlineExtractor = DeadlineExtractor(),
       duplicateDetector = DuplicateDetector(),
-      dossierClusterer = NoOpDossierClusterer,
+      dossierClusterer = EmbeddingDossierClusterer(),
       ioContext = Dispatchers.Unconfined,
     )
 

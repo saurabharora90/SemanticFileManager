@@ -330,11 +330,9 @@ internal constructor(
     }.distinctBy { it.id }
     store.replaceInsights(combinedInsights)
 
-    if (dossierClusterer !== NoOpDossierClusterer) {
-      val chunksByDoc = allDocs.associate { it.metadata.id to store.getChunksForDocument(it.metadata.id) }
-      store.updateDossiers { existingDossiers ->
-        dossierClusterer.buildDossiers(allDocs, chunksByDoc, existingDossiers)
-      }
+    val chunksByDoc = allDocs.associate { it.metadata.id to store.getChunksForDocument(it.metadata.id) }
+    store.updateDossiers { existingDossiers ->
+      dossierClusterer.buildDossiers(allDocs, chunksByDoc, existingDossiers)
     }
   }
 

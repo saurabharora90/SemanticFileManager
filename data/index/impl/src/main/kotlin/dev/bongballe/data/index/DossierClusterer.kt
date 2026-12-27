@@ -199,7 +199,6 @@ internal class EmbeddingDossierClusterer(
         .sortedWith(compareByDescending<Dossier> { it.isPinned }.thenByDescending { it.isUserRenamed })
 
     val matchedExistingIds = HashSet<String>()
-    val claimedDocIds = HashSet<DocumentId>()
     val result = mutableListOf<Dossier>()
 
     for (cluster in candidateClusters) {
@@ -212,7 +211,6 @@ internal class EmbeddingDossierClusterer(
             .distinct()
             .filter { it in activeDocIds }
             .sortedBy { it.relativePath }
-        claimedDocIds.addAll(mergedDocs)
         val resolvedName =
           if (matched.isUserRenamed) {
             matched.name
@@ -228,7 +226,6 @@ internal class EmbeddingDossierClusterer(
       } else {
         val name = deriveClusterName(cluster, docsById, chunksByDoc)
         val stableId = "dossier:${stableSlug(name)}:${cluster.first().relativePath.hashCode().toUInt().toString(16)}"
-        claimedDocIds.addAll(cluster)
         result.add(
           Dossier(
             id = stableId,
@@ -340,8 +337,8 @@ internal class EmbeddingDossierClusterer(
 
     var bestCategory: String? = null
     var bestHits = 0
-    for ((category, keywords) in CATEGORY_KEYWORDS) {
-      val hits = keywords.count { keyword -> keyword in combined }
+    for ((category, patterns) in CATEGORY_PATTERNS) {
+      val hits = patterns.count { pattern -> pattern.containsMatchIn(combined) }
       if (hits > bestHits) {
         bestHits = hits
         bestCategory = category
@@ -372,12 +369,14 @@ internal class EmbeddingDossierClusterer(
       "pdf", "jpg", "jpeg", "png", "docx", "txt", "doc", "scan", "img", "file",
       "copy", "final", "draft", "new", "the", "and", "for", "with", "from", "document",
     )
-    private val CATEGORY_KEYWORDS: Map<String, List<String>> = linkedMapOf(
+    private val CATEGORY_PATTERNS: Map<String, List<Regex>> = linkedMapOf(
       "Apartment" to listOf("lease", "landlord", "tenant", "rent", "apartment", "deposit", "eviction", "renters"),
       "Taxes" to listOf("1099", "w-2", "w2", "irs", "tax return", "1040", "withholding", "deduction", "taxable"),
       "Car" to listOf("vehicle", "vin", "auto insurance", "dmv", "odometer", "car", "registration", "geico"),
       "Health" to listOf("patient", "prescription", "clinic", "hospital", "diagnosis", "immunization", "eob", "dental"),
       "Travel" to listOf("boarding pass", "flight", "itinerary", "passport", "hotel", "airline", "visa", "reservation"),
-    )
+    ).mapValues { (_, keywords) ->
+      keywords.map { keyword -> Regex("\\b${Regex.escape(keyword)}\\b") }
+    }
   }
 }
