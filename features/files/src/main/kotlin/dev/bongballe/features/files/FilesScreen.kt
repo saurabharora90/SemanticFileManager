@@ -103,7 +103,6 @@ fun FilesScreen(
       }
     },
     onMoreClick = viewModel::openActionSheet,
-    onSourceSelect = viewModel::selectSource,
     onTypeSelect = viewModel::selectType,
     onEmptyTrashRequest = viewModel::requestEmptyTrash,
     onRestoreTrash = viewModel::restoreTrashedDocument,
@@ -163,7 +162,6 @@ internal fun FilesContent(
   onFolderClick: (FileEntryItem) -> Unit,
   onFileClick: (FileEntryItem) -> Unit,
   onMoreClick: (FileEntryItem) -> Unit,
-  onSourceSelect: (SourceBucket?) -> Unit,
   onTypeSelect: (TypeBucket?) -> Unit,
   onEmptyTrashRequest: () -> Unit,
   onRestoreTrash: (TrashedEntryItem) -> Unit,
@@ -243,17 +241,6 @@ internal fun FilesContent(
               subtitle = "Automatic virtual groups across folders arrive in the next update.",
             )
           }
-        }
-        FilesLens.SOURCES -> {
-          SourcesLensSection(
-            state = state,
-            contentPadding = contentPadding,
-            onSourceSelect = onSourceSelect,
-            onFileClick = onFileClick,
-            onMoreClick = onMoreClick,
-            onSortSelect = onSortSelect,
-            modifier = Modifier.weight(1f),
-          )
         }
         FilesLens.TYPES -> {
           TypesLensSection(
@@ -460,51 +447,6 @@ private fun LensChipRow(
           )
         }
       }
-    }
-  }
-}
-
-@Composable
-private fun SourcesLensSection(
-  state: FilesUiState,
-  contentPadding: PaddingValues,
-  onSourceSelect: (SourceBucket?) -> Unit,
-  onFileClick: (FileEntryItem) -> Unit,
-  onMoreClick: (FileEntryItem) -> Unit,
-  onSortSelect: (FilesSortOrder) -> Unit,
-  modifier: Modifier = Modifier,
-) {
-  val selected = state.selectedSource
-  if (selected == null) {
-    BucketSummaryList(
-      title = "Sources",
-      items = state.sourceSummaries,
-      labelOf = { it.label },
-      iconOf = ::sourceBucketIcon,
-      bottomContentPadding = contentPadding,
-      onSelect = onSourceSelect,
-      modifier = modifier,
-    )
-  } else {
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-      BucketDrilldownBar(
-        backLabel = "All sources",
-        title = selected.label,
-        onBack = { onSourceSelect(null) },
-      )
-      FoldersLensList(
-        folders = emptyList(),
-        files = state.sourceFiles,
-        viewMode = state.viewMode,
-        sortOrder = state.sortOrder,
-        nowEpochMillis = state.nowEpochMillis,
-        bottomContentPadding = contentPadding,
-        onFolderClick = {},
-        onFileClick = onFileClick,
-        onMoreClick = onMoreClick,
-        onSortSelect = onSortSelect,
-        modifier = Modifier.weight(1f),
-      )
     }
   }
 }

@@ -63,14 +63,4 @@ class FilesScreenshotTest {
     }
     composeTestRule.onRoot().captureRoboImage()
   }
-
-  @Test
-  fun files_sources() {
-    composeTestRule.setContent {
-      CompositionLocalProvider(LocalInspectionMode provides true) {
-        FilesSourcesPreview()
-      }
-    }
-    composeTestRule.onRoot().captureRoboImage()
-  }
 }

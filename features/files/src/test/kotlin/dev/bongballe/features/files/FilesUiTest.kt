@@ -57,7 +57,6 @@ class FilesUiTest {
         onFolderClick = {},
         onFileClick = {},
         onMoreClick = { item -> state = state.copy(actionSheetItem = item) },
-        onSourceSelect = {},
         onTypeSelect = {},
         onEmptyTrashRequest = { state = state.copy(showEmptyTrashDialog = true) },
         onRestoreTrash = {},

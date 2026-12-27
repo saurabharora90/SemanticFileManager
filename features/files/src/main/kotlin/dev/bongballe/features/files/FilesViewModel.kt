@@ -111,7 +111,7 @@ class FilesViewModel internal constructor(
     _uiState.update { it.copy(activeLens = lens) }
     when (lens) {
       FilesLens.FOLDERS -> loadCurrentDirectory()
-      FilesLens.SOURCES, FilesLens.TYPES -> loadScannedBuckets()
+      FilesLens.TYPES -> loadScannedBuckets()
       FilesLens.TRASH -> loadTrash()
       FilesLens.DOSSIERS -> Unit
     }
@@ -129,7 +129,6 @@ class FilesViewModel internal constructor(
       state.copy(
         sortOrder = order,
         files = sortFiles(state.files, order),
-        sourceFiles = sortFiles(state.sourceFiles, order),
         typeFiles = sortFiles(state.typeFiles, order),
       )
     }
@@ -152,7 +151,6 @@ class FilesViewModel internal constructor(
       it.copy(
         activeLens = FilesLens.FOLDERS,
         currentDirectory = storageRoot,
-        selectedSource = null,
         selectedType = null,
       )
     }
@@ -162,10 +160,6 @@ class FilesViewModel internal constructor(
   fun navigateUp(): Boolean {
     val state = _uiState.value
     return when {
-      state.activeLens == FilesLens.SOURCES && state.selectedSource != null -> {
-        _uiState.update { it.copy(selectedSource = null, sourceFiles = emptyList()) }
-        true
-      }
       state.activeLens == FilesLens.TYPES && state.selectedType != null -> {
         _uiState.update { it.copy(selectedType = null, typeFiles = emptyList()) }
         true
@@ -176,24 +170,6 @@ class FilesViewModel internal constructor(
         true
       }
       else -> false
-    }
-  }
-
-  fun selectSource(bucket: SourceBucket?) {
-    _uiState.update { it.copy(selectedSource = bucket) }
-    if (bucket != null) {
-      val now = clockMillis()
-      val filtered = cachedScannedDocs
-        .filter { it.scanRoot in bucket.scanRoots }
-        .map { it.toFileEntryItem() }
-      _uiState.update { state ->
-        state.copy(
-          sourceFiles = sortFiles(filtered, state.sortOrder),
-          nowEpochMillis = now,
-        )
-      }
-    } else {
-      _uiState.update { it.copy(sourceFiles = emptyList()) }
     }
   }
 
@@ -438,24 +414,15 @@ class FilesViewModel internal constructor(
       val docs = fileStorage.scanDocuments()
       cachedScannedDocs = docs
       val now = clockMillis()
-      val sourceSummaries = SourceBucket.entries.map { bucket ->
-        val matches = docs.filter { it.scanRoot in bucket.scanRoots }
-        BucketSummary(bucket = bucket, fileCount = matches.size, totalBytes = matches.sumOf { it.sizeBytes })
-      }
       val typeSummaries = TypeBucket.entries.map { bucket ->
         val matches = docs.filter { it.type in bucket.documentTypes }
         BucketSummary(bucket = bucket, fileCount = matches.size, totalBytes = matches.sumOf { it.sizeBytes })
       }
       _uiState.update { state ->
-        val activeSourceFiles = state.selectedSource?.let { selected ->
-          sortFiles(docs.filter { it.scanRoot in selected.scanRoots }.map { it.toFileEntryItem() }, state.sortOrder)
-        }.orEmpty()
         val activeTypeFiles = state.selectedType?.let { selected ->
           sortFiles(docs.filter { it.type in selected.documentTypes }.map { it.toFileEntryItem() }, state.sortOrder)
         }.orEmpty()
         state.copy(
-          sourceSummaries = sourceSummaries,
-          sourceFiles = activeSourceFiles,
           typeSummaries = typeSummaries,
           typeFiles = activeTypeFiles,
           nowEpochMillis = now,
@@ -582,7 +549,6 @@ class FilesViewModel internal constructor(
     _uiState.update { state ->
       state.copy(
         files = state.files.map { it.withSemantics() },
-        sourceFiles = state.sourceFiles.map { it.withSemantics() },
         typeFiles = state.typeFiles.map { it.withSemantics() },
       )
     }

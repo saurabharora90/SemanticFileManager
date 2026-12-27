@@ -120,13 +120,6 @@ internal fun sampleFilesUiState(
   freeSpaceLabel = "42.8 GB free",
   folders = sampleFolders(),
   files = sampleFiles(),
-  sourceSummaries = listOf(
-    BucketSummary(SourceBucket.DOWNLOADS, 14, 24_800_000L),
-    BucketSummary(SourceBucket.DOCUMENTS, 22, 68_400_000L),
-    BucketSummary(SourceBucket.SCREENSHOTS, 38, 41_200_000L),
-    BucketSummary(SourceBucket.WHATSAPP, 9, 12_300_000L),
-    BucketSummary(SourceBucket.TELEGRAM, 3, 4_500_000L),
-  ),
   typeSummaries = listOf(
     BucketSummary(TypeBucket.PDFS, 31, 88_100_000L),
     BucketSummary(TypeBucket.IMAGES, 42, 46_200_000L),
@@ -190,7 +183,6 @@ private fun PreviewHost(state: FilesUiState) {
         onFolderClick = {},
         onFileClick = {},
         onMoreClick = {},
-        onSourceSelect = {},
         onTypeSelect = {},
         onEmptyTrashRequest = {},
         onRestoreTrash = {},
@@ -257,10 +249,4 @@ internal fun FilesActionSheetPreview() {
 @Composable
 internal fun FilesTrashPreview() {
   PreviewHost(state = sampleFilesUiState(activeLens = FilesLens.TRASH))
-}
-
-@Preview(showBackground = true, widthDp = 412, heightDp = 915)
-@Composable
-internal fun FilesSourcesPreview() {
-  PreviewHost(state = sampleFilesUiState(activeLens = FilesLens.SOURCES))
 }

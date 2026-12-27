@@ -819,14 +819,6 @@ internal fun EmptyStateCard(
   }
 }
 
-internal fun sourceBucketIcon(bucket: SourceBucket): Int = when (bucket) {
-  SourceBucket.DOWNLOADS -> R.drawable.ic_files_folder
-  SourceBucket.DOCUMENTS -> R.drawable.ic_files_doc
-  SourceBucket.SCREENSHOTS -> R.drawable.ic_files_image
-  SourceBucket.WHATSAPP -> R.drawable.ic_files_share
-  SourceBucket.TELEGRAM -> R.drawable.ic_files_share
-}
-
 internal fun typeBucketIcon(bucket: TypeBucket): Int = when (bucket) {
   TypeBucket.PDFS -> R.drawable.ic_files_pdf
   TypeBucket.IMAGES -> R.drawable.ic_files_image

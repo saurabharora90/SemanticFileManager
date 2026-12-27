@@ -2,14 +2,12 @@ package dev.bongballe.features.files
 
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentType
-import dev.bongballe.libs.model.ScanRoot
 import dev.bongballe.libs.model.TrashedDocument
 import java.io.File
 
 enum class FilesLens(val label: String) {
   FOLDERS("Folders"),
   DOSSIERS("Dossiers"),
-  SOURCES("Sources"),
   TYPES("Types"),
   TRASH("Trash"),
 }
@@ -23,14 +21,6 @@ enum class FilesSortOrder(val label: String) {
   NAME("Name"),
   NEWEST("Newest"),
   LARGEST("Largest"),
-}
-
-enum class SourceBucket(val label: String, val scanRoots: Set<ScanRoot>) {
-  DOWNLOADS("Downloads", setOf(ScanRoot.DOWNLOAD)),
-  DOCUMENTS("Documents", setOf(ScanRoot.DOCUMENTS)),
-  SCREENSHOTS("Screenshots", setOf(ScanRoot.SCREENSHOTS, ScanRoot.DCIM_SCREENSHOTS)),
-  WHATSAPP("WhatsApp", setOf(ScanRoot.WHATSAPP_DOCUMENTS, ScanRoot.WHATSAPP_IMAGES)),
-  TELEGRAM("Telegram", setOf(ScanRoot.TELEGRAM_DOCUMENTS, ScanRoot.TELEGRAM_IMAGES)),
 }
 
 enum class TypeBucket(val label: String, val documentTypes: Set<DocumentType>) {
@@ -100,9 +90,6 @@ data class FilesUiState(
   val freeSpaceLabel: String = "",
   val folders: List<FileEntryItem> = emptyList(),
   val files: List<FileEntryItem> = emptyList(),
-  val sourceSummaries: List<BucketSummary<SourceBucket>> = emptyList(),
-  val selectedSource: SourceBucket? = null,
-  val sourceFiles: List<FileEntryItem> = emptyList(),
   val typeSummaries: List<BucketSummary<TypeBucket>> = emptyList(),
   val selectedType: TypeBucket? = null,
   val typeFiles: List<FileEntryItem> = emptyList(),
@@ -120,7 +107,6 @@ data class FilesUiState(
   val canHandleBack: Boolean
     get() = when {
       activeLens == FilesLens.FOLDERS && !isAtStorageRoot -> true
-      activeLens == FilesLens.SOURCES && selectedSource != null -> true
       activeLens == FilesLens.TYPES && selectedType != null -> true
       else -> false
     }
@@ -128,7 +114,6 @@ data class FilesUiState(
   val supportsViewToggle: Boolean
     get() = when (activeLens) {
       FilesLens.FOLDERS -> true
-      FilesLens.SOURCES -> selectedSource != null
       FilesLens.TYPES -> selectedType != null
       FilesLens.DOSSIERS, FilesLens.TRASH -> false
     }

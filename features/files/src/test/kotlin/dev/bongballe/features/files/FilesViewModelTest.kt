@@ -238,19 +238,9 @@ class FilesViewModelTest {
   }
 
   @Test
-  fun sourcesAndTypesLenses_groupFilesAndSupportDrilldownAndBack() {
+  fun typesLens_groupsFilesAndSupportsDrilldownAndBack() {
     val vm = createViewModel()
     settle()
-
-    vm.selectLens(FilesLens.SOURCES)
-    settle()
-    val downloadsSummary = vm.uiState.value.sourceSummaries.first { it.bucket == SourceBucket.DOWNLOADS }
-    assertThat(downloadsSummary.fileCount).isEqualTo(3)
-    vm.selectSource(SourceBucket.DOWNLOADS)
-    settle()
-    assertThat(vm.uiState.value.sourceFiles).hasSize(3)
-    assertThat(vm.navigateUp()).isTrue()
-    assertThat(vm.uiState.value.selectedSource).isNull()
 
     vm.selectLens(FilesLens.TYPES)
     settle()
@@ -259,6 +249,8 @@ class FilesViewModelTest {
     vm.selectType(TypeBucket.IMAGES)
     settle()
     assertThat(vm.uiState.value.typeFiles.map { it.name }).containsExactly("Ticket.png")
+    assertThat(vm.navigateUp()).isTrue()
+    assertThat(vm.uiState.value.selectedType).isNull()
   }
 
   @Test
