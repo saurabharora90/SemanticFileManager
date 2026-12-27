@@ -16,4 +16,15 @@ interface DocumentExtractor {
     type: DocumentType,
     pageRange: IntRange? = null,
   ): List<DocumentPage>
+
+  /**
+   * Returns a single 1-based [DocumentPage] populated with OCR word/line [dev.bongballe.libs.model.TextBox]
+   * coordinates for Share Clean redaction, rendering digital PDF pages on demand when native text
+   * extraction does not provide word bounds.
+   */
+  suspend fun extractPageLayoutForRedaction(
+    file: File,
+    type: DocumentType,
+    pageNumber: Int,
+  ): DocumentPage? = null
 }

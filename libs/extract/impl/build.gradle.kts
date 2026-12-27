@@ -20,7 +20,9 @@ dependencies {
   api(project(":libs:extract:api"))
   implementation(project(":libs:base"))
   implementation(libs.androidx.core.ktx)
+  implementation(libs.androidx.exifinterface)
   implementation(libs.kotlinx.coroutines.core)
+  implementation(libs.mlkit.text.recognition)
 
   testImplementation(libs.bundles.common.test)
   testImplementation(libs.robolectric)
