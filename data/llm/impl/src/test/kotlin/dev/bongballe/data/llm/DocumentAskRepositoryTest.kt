@@ -209,6 +209,27 @@ class DocumentAskRepositoryTest {
     missingModelEngine.close()
   }
 
+  @Test
+  fun ask_marksUngroundedWhenNoValidCitationsMatch(): Unit = runBlocking {
+    val doc = metadata("Downloads/lease_2025.pdf", "lease_2025.pdf")
+    val hits = listOf(SearchHit(doc.id, doc.displayName, pageNumber = 1, snippet = "Monthly rent $2,400", score = 0.9f))
+    val repo = DefaultDocumentAskRepository(
+      llmEngine = FakeLlmEngine(
+        availability = LlmAvailability.Ready("Gemma 4 E2B", "CPU"),
+        onGenerate = { "Hallucinated answer citing nonexistent source [99]." },
+      ),
+      searchRepository = FakeSearchRepository(hits),
+      dossierRepository = FakeDossierRepository(),
+      fileStorage = FakeFileStorageRepository(),
+      documentExtractor = FakeDocumentExtractor(),
+      ioContext = Dispatchers.Unconfined,
+    )
+
+    val answer = repo.ask("What is my rent?")
+    assertThat(answer.isGrounded).isFalse()
+    assertThat(answer.citations).hasSize(1)
+  }
+
   private fun metadata(path: String, displayName: String): DocumentMetadata =
     DocumentMetadata(
       id = DocumentId(path),

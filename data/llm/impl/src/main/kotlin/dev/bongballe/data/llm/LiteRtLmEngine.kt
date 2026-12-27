@@ -12,7 +12,9 @@ import dev.zacsweers.metro.ContributesBinding
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import java.io.File
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -23,9 +25,9 @@ import kotlinx.coroutines.withContext
  * In-process on-device LLM engine powered by LiteRT-LM (Gemma 4 E2B).
  *
  * Owns a single-thread background executor for [Engine] initialization, conversation execution,
- * and teardown; stores the [Engine] handle only after `initialize()` succeeds; guards `close()` so
- * an uninitialized engine is never initialized or double-closed; and tries GPU before falling back
- * to CPU.
+ * and teardown; stores the [Engine] handle only after `initialize()` succeeds; serializes `close()`
+ * onto the same executor before shutting it down so in-flight inference never races with native
+ * teardown; and tries GPU before falling back to CPU.
  */
 @SingleIn(AppScope::class)
 @ContributesBinding(AppScope::class)
@@ -44,14 +46,16 @@ internal constructor(
     capabilityChecker = DeviceCapabilityChecker(context),
   )
 
-  private val engineDispatcher =
+  private val engineExecutor: ExecutorService =
     Executors.newSingleThreadExecutor { runnable ->
       Thread(runnable, "litert-lm-engine").apply { isDaemon = true }
-    }.asCoroutineDispatcher()
+    }
+  private val engineDispatcher = engineExecutor.asCoroutineDispatcher()
 
   private val closed = AtomicBoolean(false)
   private var initializedEngine: Engine? = null
-  private var activeBackendName: String? = null
+
+  @Volatile private var activeBackendName: String? = null
 
   override suspend fun checkAvailability(): LlmAvailability {
     if (!capabilityChecker.isTier2Supported()) {
@@ -72,6 +76,7 @@ internal constructor(
 
   @Suppress("TooGenericExceptionCaught")
   override suspend fun generate(prompt: String, maxOutputTokens: Int): String {
+    check(!closed.get()) { "LiteRtLmEngine has already been closed." }
     val availability = checkAvailability()
     check(availability is LlmAvailability.Ready) {
       when (availability) {
@@ -83,6 +88,7 @@ internal constructor(
       }
     }
 
+    val boundedMaxTokens = maxOutputTokens.coerceAtLeast(1)
     var attempt = 0
     while (true) {
       try {
@@ -97,7 +103,7 @@ internal constructor(
               ),
             )
           engine.createConversation(config).use { conversation ->
-            conversation.sendMessage(prompt).toString().trim()
+            conversation.sendMessage(prompt, maxOutputToken = boundedMaxTokens).toString().trim()
           }
         }
       } catch (ce: CancellationException) {
@@ -115,17 +121,26 @@ internal constructor(
 
   override fun close() {
     if (!closed.compareAndSet(false, true)) return
-    val engineToClose = initializedEngine
-    initializedEngine = null
-    activeBackendName = null
-    if (engineToClose != null) {
-      try {
-        engineToClose.close()
-      } catch (_: IllegalStateException) {
-        // Already closed.
+    // Serialize native Engine.close() onto the single-thread engineExecutor so any in-flight
+    // generate() finishes cleanly before teardown, then shut down the executor.
+    try {
+      engineExecutor.execute {
+        val engineToClose = initializedEngine
+        initializedEngine = null
+        activeBackendName = null
+        if (engineToClose != null) {
+          try {
+            engineToClose.close()
+          } catch (_: IllegalStateException) {
+            // Already closed.
+          }
+        }
       }
+    } catch (_: RejectedExecutionException) {
+      // Executor was already shutting down.
+    } finally {
+      engineExecutor.shutdown()
     }
-    engineDispatcher.close()
   }
 
   @Suppress("TooGenericExceptionCaught")

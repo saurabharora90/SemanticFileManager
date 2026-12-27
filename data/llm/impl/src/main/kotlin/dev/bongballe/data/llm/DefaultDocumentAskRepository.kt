@@ -103,17 +103,13 @@ class DefaultDocumentAskRepository(
         val rawOutput = llmEngine.generate(prompt)
         val parsed = parseAskUiResponse(rawOutput)
         val referencedIndices = extractReferencedCitationIndices(parsed.answer, parsed.cards)
-        val usedCitations =
-          if (referencedIndices.isNotEmpty()) {
-            allCitations.filter { it.index in referencedIndices }
-          } else {
-            allCitations
-          }
+        val matchedCitations = allCitations.filter { it.index in referencedIndices }
+        val usedCitations = matchedCitations.ifEmpty { allCitations }
         AskAnswer(
           answer = parsed.answer.ifBlank { rawOutput.trim() },
           citations = usedCitations,
           cards = parsed.cards,
-          isGrounded = true,
+          isGrounded = matchedCitations.isNotEmpty(),
         )
       } catch (ce: CancellationException) {
         throw ce

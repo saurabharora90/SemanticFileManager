@@ -1,5 +1,6 @@
 package dev.bongballe.libs.model
 
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 /**
@@ -8,15 +9,19 @@ import kotlinx.serialization.Serializable
 @Serializable
 sealed interface LlmAvailability {
   @Serializable
+  @SerialName("ready")
   data class Ready(val modelName: String, val backend: String) : LlmAvailability
 
   @Serializable
+  @SerialName("model_not_installed")
   data class ModelNotInstalled(val expectedPath: String) : LlmAvailability
 
   @Serializable
+  @SerialName("device_unsupported")
   data class DeviceUnsupported(val reason: String) : LlmAvailability
 
   @Serializable
+  @SerialName("error")
   data class Error(val reason: String) : LlmAvailability
 }
 
@@ -46,13 +51,16 @@ sealed interface A2uiAction {
   val label: String
 
   @Serializable
+  @SerialName("open_document")
   data class OpenDocument(val documentId: DocumentId, val pageNumber: Int? = null, override val label: String) :
     A2uiAction
 
   @Serializable
+  @SerialName("redact_and_share")
   data class RedactAndShare(val documentId: DocumentId, override val label: String) : A2uiAction
 
   @Serializable
+  @SerialName("compare_documents")
   data class CompareDocuments(
     val previousDocumentId: DocumentId,
     val latestDocumentId: DocumentId,
@@ -60,6 +68,7 @@ sealed interface A2uiAction {
   ) : A2uiAction
 
   @Serializable
+  @SerialName("add_deadline_reminder")
   data class AddDeadlineReminder(
     val title: String,
     val dueDateIso: String,
