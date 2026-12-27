@@ -26,22 +26,22 @@ class DefaultSearchRepository
 internal constructor(
   private val store: IndexStore,
   private val embedder: TextEmbedder,
-  private val defaultContext: CoroutineContext,
+  private val ioContext: CoroutineContext,
 ) : SearchRepository {
 
   @Inject
   constructor(
     storeHolder: IndexStoreHolder,
     embedder: TextEmbedder,
-    @WithDispatcherType(DispatcherType.DEFAULT) defaultContext: CoroutineContext,
+    @WithDispatcherType(DispatcherType.IO) ioContext: CoroutineContext,
   ) : this(
     store = storeHolder.store,
     embedder = embedder,
-    defaultContext = defaultContext,
+    ioContext = ioContext,
   )
 
   override suspend fun instantSearch(query: String, limit: Int): List<DocumentMetadata> =
-    withContext(defaultContext) {
+    withContext(ioContext) {
       val trimmed = query.trim().lowercase(Locale.US)
       if (trimmed.isEmpty() || limit <= 0) return@withContext emptyList()
 
@@ -70,7 +70,7 @@ internal constructor(
     }
 
   override suspend fun search(query: String, limit: Int, minScore: Float): List<SearchHit> =
-    withContext(defaultContext) {
+    withContext(ioContext) {
       val trimmed = query.trim()
       if (trimmed.isEmpty() || limit <= 0) return@withContext emptyList()
 
@@ -137,21 +137,21 @@ class DefaultCleanupRepository
 internal constructor(
   private val store: IndexStore,
   private val duplicateDetector: DuplicateDetector,
-  private val defaultContext: CoroutineContext,
+  private val ioContext: CoroutineContext,
 ) : CleanupRepository {
 
   @Inject
   constructor(
     storeHolder: IndexStoreHolder,
-    @WithDispatcherType(DispatcherType.DEFAULT) defaultContext: CoroutineContext,
+    @WithDispatcherType(DispatcherType.IO) ioContext: CoroutineContext,
   ) : this(
     store = storeHolder.store,
     duplicateDetector = DuplicateDetector(),
-    defaultContext = defaultContext,
+    ioContext = ioContext,
   )
 
   override suspend fun findDuplicates(): List<DuplicateGroup> =
-    withContext(defaultContext) {
+    withContext(ioContext) {
       duplicateDetector.detect(store.getAllDocuments())
     }
 
@@ -160,7 +160,7 @@ internal constructor(
     minSizeBytes: Long,
     staleDurationMillis: Long,
   ): List<DocumentMetadata> =
-    withContext(defaultContext) {
+    withContext(ioContext) {
       store.getAllDocuments()
         .asSequence()
         .map { it.metadata }
