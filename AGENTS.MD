@@ -114,6 +114,15 @@ class MyRepository(
 }
 ```
 
+## Shared UI Components (`:libs:design`)
+
+Use `:libs:design` as the single source of truth for reusable Compose UI components across `:app` and `:features:*`:
+
+- **Look in `:libs:design` first:** Before building any new UI component in a feature or app module, inspect `:libs:design` to see whether a shared component already covers the pattern.
+- **Build shared components with slot APIs:** When a component will be reused across screens or modules, implement it in `:libs:design` (depending only on `:libs:theme` and `MaterialTheme` tokens) with Compose slot APIs (`@Composable () -> Unit` parameters) instead of rigid primitive-only parameters or boolean layout flags. Follow Material 3 conventions by exposing default slot composables on a top-level `object <ComponentName>Defaults` (not a private-constructor class) and accepting state objects with sensible defaults (such as `sheetState: SheetState = rememberSfmBottomSheetState()`).
+- **Refactor rigid components instead of duplicating them:** If an existing component in `:libs:design` is close to what you need but too rigid, refactor it to expose slots or configurable defaults rather than creating a second variant or copying it into a feature module.
+- **Keep showcases and test fixtures out of `src/main`:** Put screenshot harnesses and fixtures in `src/test/` with one focused test class per composable rather than adding showcase or preview files to production source sets.
+
 ## Screenshot Tests
 
 This project uses [Roborazzi](https://github.com/takahirom/roborazzi) for screenshot testing.
