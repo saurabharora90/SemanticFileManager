@@ -21,6 +21,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import dev.bongballe.libs.design.SfmTonalButton
+import dev.bongballe.libs.design.SfmTopBar
 
 @Composable
 internal fun SelectionTopBar(
@@ -33,45 +35,30 @@ internal fun SelectionTopBar(
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
 
-  Row(
-    modifier = modifier.fillMaxWidth(),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(12.dp),
-  ) {
-    Surface(
-      onClick = onClearSelection,
-      modifier = Modifier.size(44.dp),
-      shape = CircleShape,
-      color = colors.surfaceContainerLowest,
-      contentColor = colors.onSurface,
-    ) {
-      Box(contentAlignment = Alignment.Center) {
-        Icon(
-          painter = painterResource(id = R.drawable.ic_files_close),
-          contentDescription = "Clear selection",
-          modifier = Modifier.size(22.dp),
+  SfmTopBar(
+    modifier = modifier,
+    navigationIcon = {
+      SfmTopBar.CloseButton(
+        onClick = onClearSelection,
+        contentDescription = "Clear selection",
+      )
+    },
+    title = {
+      SfmTopBar.CompactTitle(text = "$selectedCount selected")
+    },
+    actions = {
+      SfmTonalButton(
+        onClick = onToggleSelectAll,
+        containerColor = colors.surfaceContainerLowest,
+        contentColor = colors.primary,
+      ) {
+        Text(
+          text = if (allVisibleSelected) "Clear all" else "Select all",
+          style = typography.labelLargeEmphasized,
         )
       }
-    }
-    Text(
-      text = "$selectedCount selected",
-      style = typography.headlineSmallEmphasized,
-      color = colors.onSurface,
-      modifier = Modifier.weight(1f),
-    )
-    Surface(
-      onClick = onToggleSelectAll,
-      shape = CircleShape,
-      color = colors.surfaceContainerLowest,
-      contentColor = colors.primary,
-    ) {
-      Text(
-        text = if (allVisibleSelected) "Clear all" else "Select all",
-        style = typography.labelLargeEmphasized,
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-      )
-    }
-  }
+    },
+  )
 }
 
 @Composable

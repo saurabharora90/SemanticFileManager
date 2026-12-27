@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,16 +16,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -44,6 +40,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.bongballe.libs.design.SfmBadgeTone
+import dev.bongballe.libs.design.SfmChipRow
+import dev.bongballe.libs.design.SfmCommandBar
+import dev.bongballe.libs.design.SfmFilterChip
+import dev.bongballe.libs.design.SfmPrimaryButton
+import dev.bongballe.libs.design.SfmStatusBadge
+import dev.bongballe.libs.design.SfmTopBar
 
 @Composable
 internal fun DossiersLensContent(
@@ -207,15 +210,10 @@ private fun FeaturedDossierCard(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          Surface(
-            shape = CircleShape,
-            color = colors.tertiaryContainer,
-            contentColor = colors.onTertiaryContainer,
-          ) {
+          SfmStatusBadge(tone = SfmBadgeTone.Warning) {
             Text(
               text = deadline.badgeLabel,
               style = typography.labelMediumEmphasized,
-              modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
             )
           }
           Text(
@@ -330,7 +328,6 @@ internal fun DossierDetailContent(
   onAskAboutDossier: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  val colors = MaterialTheme.colorScheme
   val filteredFiles = remember(dossier.files, activeFilter) {
     filterDossierFiles(dossier.files, activeFilter)
   }
@@ -379,21 +376,16 @@ internal fun DossierDetailContent(
         )
       }
       item(key = "dossier_filters") {
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        SfmChipRow(contentPadding = PaddingValues(0.dp)) {
           items(availableFilters, key = { it.name }) { filter ->
             val selected = filter == activeFilter
             val count = if (filter == DossierFilter.ALL) " (${dossier.fileCount})" else ""
-            Surface(
+            SfmFilterChip(
+              selected = selected,
               onClick = { onFilterSelect(filter) },
-              shape = CircleShape,
-              color = if (selected) colors.onSurface else colors.surfaceContainerHigh,
-              contentColor = if (selected) colors.surface else colors.onSurface,
+              showSelectedIcon = false,
             ) {
-              Text(
-                text = "${filter.label}$count",
-                style = MaterialTheme.typography.labelLargeEmphasized,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-              )
+              SfmFilterChip.Label(text = "${filter.label}$count", selected = selected)
             }
           }
         }
@@ -413,36 +405,14 @@ internal fun DossierDetailContent(
     }
 
     if (!isSelectionMode) {
-      Surface(
+      SfmCommandBar(
         onClick = onAskAboutDossier,
         modifier = Modifier
-          .fillMaxWidth()
           .padding(horizontal = 16.dp)
-          .padding(bottom = contentPadding.calculateBottomPadding() + 12.dp)
-          .height(54.dp),
-        shape = CircleShape,
-        color = colors.surfaceContainerLowest,
-        contentColor = colors.onSurfaceVariant,
-        border = BorderStroke(1.dp, colors.outlineVariant),
+          .padding(bottom = contentPadding.calculateBottomPadding() + 12.dp),
+        leadingContent = { SfmCommandBar.SparkleIcon() },
       ) {
-        Row(
-          modifier = Modifier.padding(horizontal = 18.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-          Icon(
-            painter = painterResource(id = R.drawable.ic_files_sparkle),
-            contentDescription = null,
-            tint = colors.primary,
-            modifier = Modifier.size(20.dp),
-          )
-          Text(
-            text = "Ask about ${dossier.name}...",
-            style = MaterialTheme.typography.bodyLarge,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-        }
+        SfmCommandBar.Placeholder(text = "Ask about ${dossier.name}...")
       }
     }
   }
@@ -458,54 +428,39 @@ private fun DossierDetailTopBar(
   val colors = MaterialTheme.colorScheme
   var menuExpanded by remember { mutableStateOf(false) }
 
-  Row(
-    modifier = Modifier
-      .fillMaxWidth()
-      .padding(horizontal = 16.dp, vertical = 8.dp),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(8.dp),
-  ) {
-    Surface(
-      onClick = onBack,
-      modifier = Modifier.size(42.dp),
-      shape = CircleShape,
-      color = colors.surfaceContainerLow,
-      contentColor = colors.onSurface,
-    ) {
-      Box(contentAlignment = Alignment.Center) {
-        Icon(
-          painter = painterResource(id = R.drawable.ic_files_arrow_back),
-          contentDescription = "Back to dossiers",
-          modifier = Modifier.size(20.dp),
-        )
-      }
-    }
-    Spacer(modifier = Modifier.weight(1f))
-    IconButton(onClick = onTogglePin) {
-      Icon(
-        painter = painterResource(id = if (isPinned) R.drawable.ic_files_pin_filled else R.drawable.ic_files_pin),
-        contentDescription = if (isPinned) "Unpin dossier" else "Pin dossier",
-        tint = if (isPinned) colors.primary else colors.onSurfaceVariant,
+  SfmTopBar(
+    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+    navigationIcon = {
+      SfmTopBar.BackButton(
+        onClick = onBack,
+        contentDescription = "Back to dossiers",
       )
-    }
-    Box {
-      IconButton(onClick = { menuExpanded = true }) {
-        Icon(
-          painter = painterResource(id = R.drawable.ic_files_more_vert),
+    },
+    actions = {
+      SfmTopBar.ActionButton(
+        iconRes = if (isPinned) R.drawable.ic_files_pin_filled else R.drawable.ic_files_pin,
+        contentDescription = if (isPinned) "Unpin dossier" else "Pin dossier",
+        onClick = onTogglePin,
+        iconTint = if (isPinned) colors.primary else colors.onSurfaceVariant,
+      )
+      Box {
+        SfmTopBar.ActionButton(
+          iconRes = R.drawable.ic_files_more_vert,
           contentDescription = "Dossier options",
+          onClick = { menuExpanded = true },
         )
+        DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+          DropdownMenuItem(
+            text = { Text("Rename dossier") },
+            onClick = {
+              menuExpanded = false
+              onRenameClick()
+            },
+          )
+        }
       }
-      DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-        DropdownMenuItem(
-          text = { Text("Rename dossier") },
-          onClick = {
-            menuExpanded = false
-            onRenameClick()
-          },
-        )
-      }
-    }
-  }
+    },
+  )
 }
 
 @Composable
@@ -664,10 +619,9 @@ internal fun AddToDossierSheetContent(
       horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
     ) {
       TextButton(onClick = onDismiss) { Text("Cancel") }
-      Button(
+      SfmPrimaryButton(
         onClick = { onCreateNew(newName) },
         enabled = newName.trim().isNotEmpty(),
-        shape = CircleShape,
       ) {
         Text("Create")
       }
@@ -694,7 +648,7 @@ internal fun RenameDossierDialog(
       )
     },
     confirmButton = {
-      Button(onClick = { onConfirm(text) }, enabled = text.trim().isNotEmpty(), shape = CircleShape) {
+      SfmPrimaryButton(onClick = { onConfirm(text) }, enabled = text.trim().isNotEmpty()) {
         Text("Save")
       }
     },
