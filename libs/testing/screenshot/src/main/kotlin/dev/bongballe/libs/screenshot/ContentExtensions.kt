@@ -1,11 +1,11 @@
 package dev.bongballe.libs.screenshot
 
 import androidx.annotation.VisibleForTesting
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
@@ -23,9 +23,9 @@ fun ComposeContentTestRule.setContentWithTheme(
 ) {
   setContent {
     CompositionLocalProvider(LocalInspectionMode provides true) {
-      SemanticFileManagerTheme {
+      SemanticFileManagerTheme(dynamicColor = false) {
         Content(
-          backgroundColor = if (drawBackground) MaterialTheme.colorScheme.primary else Color.Transparent,
+          backgroundColor = if (drawBackground) MaterialTheme.colorScheme.surface else Color.Transparent,
         ) {
           composable()
         }
@@ -42,12 +42,13 @@ private fun Content(
   // The first box acts as a shield from ComposeView which forces the first layout node
   // to match it's size. This allows the content below to wrap as needed.
   Box {
-    // The second box adds a border and background so we can easily see layout bounds in screenshots
-    Box(
-      Modifier
+    // The second surface adds a border and background so we can easily see layout bounds in screenshots
+    Surface(
+      modifier = Modifier
         .border(Dp.Hairline, Color.Magenta)
-        .background(backgroundColor)
         .padding(1.dp), // Add padding for the border. Can't use Hairline as it takes up no space
+      color = backgroundColor,
+      contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
       content()
     }
