@@ -36,11 +36,12 @@ class IndexWorkScheduler(private val context: Context) {
       .enqueueUniqueWork(UNIQUE_IMMEDIATE_SYNC, ExistingWorkPolicy.KEEP, request)
   }
 
+  @android.annotation.SuppressLint("IdleBatteryChargingConstraints")
   fun schedulePeriodicSync() {
     val constraints =
       Constraints.Builder()
         .setRequiresCharging(true)
-        .setRequiresBatteryNotLow(true)
+        .setRequiresDeviceIdle(true)
         .build()
 
     val request =
