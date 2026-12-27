@@ -11,6 +11,7 @@ import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import dev.bongballe.libs.model.NormalizedRect
 import dev.bongballe.libs.model.TextBox
 import java.io.Closeable
+import java.util.concurrent.Executor
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -92,18 +93,20 @@ internal class MlKitOcrRecognizer :
   }
 }
 
+private val DIRECT_EXECUTOR = Executor(Runnable::run)
+
 private suspend fun <T> Task<T>.awaitResult(): T = suspendCancellableCoroutine { continuation ->
-  addOnSuccessListener { value ->
+  addOnSuccessListener(DIRECT_EXECUTOR) { value ->
     if (continuation.isActive) {
       continuation.resume(value)
     }
   }
-  addOnFailureListener { error ->
+  addOnFailureListener(DIRECT_EXECUTOR) { error ->
     if (continuation.isActive) {
       continuation.resumeWithException(error)
     }
   }
-  addOnCanceledListener {
+  addOnCanceledListener(DIRECT_EXECUTOR) {
     continuation.cancel()
   }
 }
