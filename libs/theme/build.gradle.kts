@@ -25,7 +25,6 @@ dependencies {
   api(libs.compose.ui)
 
   implementation(libs.androidx.core.ktx)
-  implementation(libs.compose.ui.tooling.preview)
 
   testImplementation(libs.bundles.common.test)
   testImplementation(libs.bundles.compose.test)
