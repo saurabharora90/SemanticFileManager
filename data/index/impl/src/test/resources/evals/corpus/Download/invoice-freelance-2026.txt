@@ -1,0 +1,5 @@
+INVOICE #INV-2026-042
+Client: Northstar Design Studio
+Services: Android architecture consulting (12 hours)
+Subtotal: $2,400.00
+Invoice due 2026-11-30.

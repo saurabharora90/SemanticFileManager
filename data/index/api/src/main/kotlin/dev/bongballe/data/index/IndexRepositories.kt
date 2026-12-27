@@ -1,0 +1,58 @@
+package dev.bongballe.data.index
+
+import dev.bongballe.libs.model.DocumentMetadata
+import dev.bongballe.libs.model.Dossier
+import dev.bongballe.libs.model.DuplicateGroup
+import dev.bongballe.libs.model.Insight
+import dev.bongballe.libs.model.InsightId
+import dev.bongballe.libs.model.InsightStatus
+import dev.bongballe.libs.model.SearchHit
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.flow.Flow
+
+interface SearchRepository {
+  /** Sub-10ms filename, path, and dossier-name search without invoking the embedding model. */
+  suspend fun instantSearch(query: String, limit: Int = DEFAULT_LIMIT): List<DocumentMetadata>
+
+  /** Hybrid HNSW cosine + BM25 search with per-document deduplication. */
+  suspend fun search(
+    query: String,
+    limit: Int = DEFAULT_LIMIT,
+    minScore: Float = DEFAULT_MIN_SCORE,
+  ): List<SearchHit>
+
+  companion object {
+    const val DEFAULT_LIMIT = 20
+    const val DEFAULT_MIN_SCORE = 0.15f
+  }
+}
+
+interface CleanupRepository {
+  suspend fun findDuplicates(): List<DuplicateGroup>
+
+  suspend fun findLargeAndStaleFiles(
+    nowEpochMillis: Long = System.currentTimeMillis(),
+    minSizeBytes: Long = DEFAULT_LARGE_FILE_BYTES,
+    staleDurationMillis: Long = DEFAULT_STALE_DURATION_MILLIS,
+  ): List<DocumentMetadata>
+
+  suspend fun totalReclaimableBytes(): Long
+
+  companion object {
+    const val DEFAULT_LARGE_FILE_BYTES = 10L * 1024L * 1024L
+    val DEFAULT_STALE_DURATION_MILLIS: Long = TimeUnit.DAYS.toMillis(90)
+  }
+}
+
+interface InsightRepository {
+  fun observeInsights(includeDismissed: Boolean = false): Flow<List<Insight>>
+  suspend fun updateStatus(id: InsightId, status: InsightStatus)
+  suspend fun markNotified(id: InsightId, notifiedAtEpochMillis: Long = System.currentTimeMillis())
+}
+
+interface DossierRepository {
+  fun observeDossiers(): Flow<List<Dossier>>
+  suspend fun renameDossier(id: String, newName: String)
+  suspend fun setPinned(id: String, pinned: Boolean)
+  suspend fun mergeDossiers(sourceIds: List<String>, targetName: String): Dossier
+}

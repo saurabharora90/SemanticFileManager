@@ -1,0 +1,34 @@
+{
+  "expectedExactGroup": [
+    "Documents/apartment-lease-2026.txt",
+    "Download/apartment-lease-2026-copy.txt"
+  ],
+  "nonDuplicateBillIds": [
+    "Documents/electric-bill-2026-09.txt",
+    "Documents/electric-bill-2026-10.txt",
+    "Documents/electric-bill-2026-11.txt"
+  ],
+  "expectedImageDuplicateHighRes": "Pictures/Screenshots/receipt-store-highres.png",
+  "expectedImageDuplicateLowRes": "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents/receipt-store-wa-lowres.jpg",
+  "expectedDistinctImage": "Pictures/Screenshots/boarding-pass-visual.png",
+  "expectedDossiers": {
+    "Documents/apartment-lease-2026.txt": "Apartment",
+    "Documents/electric-bill-2026-09.txt": "Apartment",
+    "Documents/renters-insurance-policy.txt": "Insurance",
+    "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents/auto-insurance-card.txt": "Insurance",
+    "Documents/w2-2026-acme.txt": "Taxes",
+    "Download/1099-int-bank-2026.txt": "Taxes",
+    "Documents/tax-filing-checklist.md": "Taxes",
+    "Download/dental-appointment-confirmation.txt": "Health",
+    "Documents/lab-results-blood-panel.txt": "Health",
+    "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents/prescription-summary.txt": "Health",
+    "Documents/dmv-vehicle-registration.txt": "Car",
+    "Download/honda-service-receipt.txt": "Car",
+    "Pictures/Screenshots/boarding-pass-sfo-jfk.txt": "Travel",
+    "Download/hotel-reservation-kyoto.txt": "Travel",
+    "Documents/passport-renewal-notice.txt": "Travel",
+    "Download/paystub-oct-2026.txt": "Finance",
+    "Documents/bank-statement-oct-2026.txt": "Finance",
+    "Download/invoice-freelance-2026.txt": "Finance"
+  }
+}

@@ -39,3 +39,6 @@ google-services.json
 
 .gemini/
 gha-creds-*.json
+
+# ObjectBox JVM test native binaries extracted at runtime
+libobjectbox-jni-*.so
