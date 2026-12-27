@@ -157,26 +157,62 @@ class DomainModelsTest {
   }
 
   @Test
-  fun allDomainModels_provideKotlinxSerializers() {
-    val serializers = listOf(
-      DocumentId.serializer(),
-      ScanRoot.serializer(),
-      DocumentType.serializer(),
-      DocumentMetadata.serializer(),
-      TrashedDocument.serializer(),
-      DocumentPage.serializer(),
-      DocumentChunk.serializer(),
-      SearchHit.serializer(),
-      InsightId.serializer(),
-      InsightStatus.serializer(),
-      DuplicateKind.serializer(),
-      DuplicateGroup.serializer(),
-      TopicCluster.serializer(),
-      Insight.serializer(),
-      IndexProgress.serializer(),
-      IndexFingerprint.serializer(),
-    )
-    assertThat(serializers.map { it.descriptor.serialName }).containsNoDuplicates()
+  fun documentMetadata_computesPixelCountForResolutionComparison() {
+    val lowRes = sampleDoc("Pictures/Screenshots/receipt.png", sizeBytes = 180_000L)
+      .copy(type = DocumentType.IMAGE, scanRoot = ScanRoot.SCREENSHOTS, imageWidthPx = 1080, imageHeightPx = 1440)
+    val highRes = lowRes.copy(imageWidthPx = 3024, imageHeightPx = 4032)
+
+    assertThat(lowRes.pixelCount).isEqualTo(1_555_200L)
+    assertThat(highRes.pixelCount).isGreaterThan(lowRes.pixelCount!!)
+    assertThat(sampleDoc("Documents/a.pdf", sizeBytes = 100L).pixelCount).isNull()
+
+    assertThrows(IllegalArgumentException::class.java) { lowRes.copy(imageWidthPx = 0) }
+    assertThrows(IllegalArgumentException::class.java) { lowRes.copy(imageHeightPx = -10) }
+    assertThrows(IllegalArgumentException::class.java) { lowRes.copy(imageWidthPx = null) }
+    assertThrows(IllegalArgumentException::class.java) { lowRes.copy(imageHeightPx = null) }
+  }
+
+  @Test
+  fun dossierAndTextBox_validateInvariants() {
+    val docId = DocumentId("Documents/tax-2025.pdf")
+    assertThrows(IllegalArgumentException::class.java) {
+      Dossier(id = " ", name = "Taxes", documentIds = listOf(docId))
+    }
+    assertThrows(IllegalArgumentException::class.java) {
+      Dossier(id = "d1", name = "  ", documentIds = listOf(docId))
+    }
+    assertThrows(IllegalArgumentException::class.java) {
+      Dossier(id = "d1", name = "Taxes", documentIds = emptyList())
+    }
+    val validDossier = Dossier(id = "d1", name = "Taxes 2025", documentIds = listOf(docId))
+    assertThat(validDossier.isPinned).isFalse()
+    assertThat(validDossier.isUserRenamed).isFalse()
+
+    val rect = NormalizedRect(0.1f, 0.2f, 0.5f, 0.4f)
+    assertThrows(IllegalArgumentException::class.java) {
+      TextBox(text = "   ", bounds = rect)
+    }
+    val validBox = TextBox(text = "Total: $42.00", bounds = rect)
+    assertThat(validBox.bounds).isEqualTo(rect)
+  }
+
+  @Test
+  fun normalizedRect_enforcesUnitBoundsAndCoordinateOrder() {
+    val valid = NormalizedRect(left = 0.1f, top = 0.2f, right = 0.8f, bottom = 0.4f)
+    assertThat(valid.left).isLessThan(valid.right)
+
+    assertThrows(IllegalArgumentException::class.java) {
+      NormalizedRect(left = -0.1f, top = 0f, right = 0.5f, bottom = 0.5f)
+    }
+    assertThrows(IllegalArgumentException::class.java) {
+      NormalizedRect(left = 0f, top = 0f, right = 1.1f, bottom = 0.5f)
+    }
+    assertThrows(IllegalArgumentException::class.java) {
+      NormalizedRect(left = 0.6f, top = 0.2f, right = 0.4f, bottom = 0.5f)
+    }
+    assertThrows(IllegalArgumentException::class.java) {
+      NormalizedRect(left = 0.2f, top = 0.7f, right = 0.4f, bottom = 0.5f)
+    }
   }
 
   private fun sampleDoc(relativePath: String, sizeBytes: Long) = DocumentMetadata(

@@ -46,11 +46,17 @@ data class DuplicateGroup(
 }
 
 @Serializable
-data class TopicCluster(val id: String, val label: String, val documentIds: List<DocumentId>) {
+data class Dossier(
+  val id: String,
+  val name: String,
+  val documentIds: List<DocumentId>,
+  val isPinned: Boolean = false,
+  val isUserRenamed: Boolean = false,
+) {
   init {
-    require(id.isNotBlank()) { "TopicCluster id must not be blank." }
-    require(label.isNotBlank()) { "TopicCluster label must not be blank." }
-    require(documentIds.isNotEmpty()) { "TopicCluster must contain at least one document." }
+    require(id.isNotBlank()) { "Dossier id must not be blank." }
+    require(name.isNotBlank()) { "Dossier name must not be blank." }
+    require(documentIds.isNotEmpty()) { "Dossier must contain at least one document." }
   }
 }
 
