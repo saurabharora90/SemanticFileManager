@@ -1,4 +1,4 @@
-package dev.bongballe.semanticfilemanager.ui
+package dev.bongballe.semanticfilemanager.ui.shell
 
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalInspectionMode
@@ -6,10 +6,11 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onRoot
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.github.takahirom.roborazzi.captureRoboImage
+import dev.bongballe.libs.model.IndexProgress
 import dev.bongballe.libs.screenshot.BongBalleRoborazziRule
-import dev.bongballe.semanticfilemanager.ui.onboarding.OnboardingScreenPreview
-import dev.bongballe.semanticfilemanager.ui.shell.NowTabShellPreview
-import dev.bongballe.semanticfilemanager.ui.shell.SettingsScreenPreview
+import dev.bongballe.libs.theme.SemanticFileManagerTheme
+import dev.bongballe.semanticfilemanager.navigation.TopLevelTab
+import dev.bongballe.semanticfilemanager.navigation.rememberAppNavigationState
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -28,30 +29,19 @@ class AppShellScreenshotTest {
   val roborazziRule = BongBalleRoborazziRule()
 
   @Test
-  fun onboarding_screen() {
-    composeTestRule.setContent {
-      CompositionLocalProvider(LocalInspectionMode provides true) {
-        OnboardingScreenPreview()
-      }
-    }
-    composeTestRule.onRoot().captureRoboImage()
-  }
-
-  @Test
   fun now_tab_shell() {
     composeTestRule.setContent {
       CompositionLocalProvider(LocalInspectionMode provides true) {
-        NowTabShellPreview()
-      }
-    }
-    composeTestRule.onRoot().captureRoboImage()
-  }
-
-  @Test
-  fun settings_screen() {
-    composeTestRule.setContent {
-      CompositionLocalProvider(LocalInspectionMode provides true) {
-        SettingsScreenPreview()
+        SemanticFileManagerTheme(dynamicColor = false) {
+          AppShell(
+            navigationState = rememberAppNavigationState(TopLevelTab.Now),
+            indexProgress = IndexProgress.Completed(indexedCount = 128, skippedCount = 42, removedCount = 0),
+            isOfflineVerified = true,
+            onOpenCommandSearch = {},
+            onInspectPermissions = {},
+            filesContent = {},
+          )
+        }
       }
     }
     composeTestRule.onRoot().captureRoboImage()

@@ -18,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -34,13 +35,12 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import dev.bongballe.libs.design.SfmModalBottomSheet
 import dev.bongballe.libs.design.SfmPrimaryButton
-import dev.bongballe.libs.theme.SemanticFileManagerTheme
 import dev.bongballe.semanticfilemanager.R
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OnboardingScreen(
   onGrantAccessClick: () -> Unit,
@@ -351,13 +351,5 @@ private fun ExplainerItem(
       style = typography.bodyMedium,
       color = colors.onSurfaceVariant,
     )
-  }
-}
-
-@Preview(showBackground = true, widthDp = 412, heightDp = 915)
-@Composable
-internal fun OnboardingScreenPreview() {
-  SemanticFileManagerTheme(dynamicColor = false) {
-    OnboardingScreen(onGrantAccessClick = {})
   }
 }

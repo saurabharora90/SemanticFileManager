@@ -28,21 +28,21 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.ui.NavDisplay
 import dev.bongballe.libs.design.SfmCommandBar
+import dev.bongballe.libs.design.SfmCommandBarDefaults
 import dev.bongballe.libs.design.SfmOutlinedButton
 import dev.bongballe.libs.design.SfmSectionHeader
+import dev.bongballe.libs.design.SfmSectionHeaderDefaults
 import dev.bongballe.libs.design.SfmTopBar
+import dev.bongballe.libs.design.SfmTopBarDefaults
 import dev.bongballe.libs.model.IndexProgress
-import dev.bongballe.libs.theme.SemanticFileManagerTheme
 import dev.bongballe.semanticfilemanager.R
 import dev.bongballe.semanticfilemanager.navigation.AppNavigationState
 import dev.bongballe.semanticfilemanager.navigation.AppRoute
 import dev.bongballe.semanticfilemanager.navigation.TopLevelTab
-import dev.bongballe.semanticfilemanager.navigation.rememberAppNavigationState
 
 @Composable
 fun AppShell(
@@ -131,10 +131,10 @@ fun FloatingCommandBar(
   SfmCommandBar(
     onClick = onClick,
     modifier = modifier,
-    leadingContent = { SfmCommandBar.SearchIcon() },
-    trailingContent = { SfmCommandBar.SparkleIcon() },
+    leadingContent = { SfmCommandBarDefaults.SearchIcon() },
+    trailingContent = { SfmCommandBarDefaults.SparkleIcon() },
   ) {
-    SfmCommandBar.Placeholder("Search or ask your files...")
+    SfmCommandBarDefaults.Placeholder("Search or ask your files...")
   }
 }
 
@@ -201,10 +201,10 @@ internal fun TopLevelHeader(
 ) {
   SfmTopBar(
     modifier = modifier,
-    title = { SfmTopBar.Title(title) },
+    title = { SfmTopBarDefaults.Title(title) },
     actions = {
-      SfmTopBar.ActionPill {
-        SfmTopBar.SettingsButton(onClick = onOpenSettings)
+      SfmTopBarDefaults.ActionPill {
+        SfmTopBarDefaults.SettingsButton(onClick = onOpenSettings)
       }
     },
   )
@@ -367,8 +367,8 @@ internal fun SettingsScreen(
     verticalArrangement = Arrangement.spacedBy(20.dp),
   ) {
     SfmTopBar(
-      navigationIcon = { SfmTopBar.BackButton(onClick = onBack) },
-      title = { SfmTopBar.CompactTitle("Settings") },
+      navigationIcon = { SfmTopBarDefaults.BackButton(onClick = onBack) },
+      title = { SfmTopBarDefaults.CompactTitle("Settings") },
     )
 
     Surface(
@@ -422,7 +422,7 @@ internal fun SettingsScreen(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-      SfmSectionHeader(title = { SfmSectionHeader.Title("Privacy & index") })
+      SfmSectionHeader(title = { SfmSectionHeaderDefaults.Title("Privacy & index") })
       Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.extraLarge,
@@ -444,35 +444,6 @@ internal fun SettingsScreen(
           )
         }
       }
-    }
-  }
-}
-
-@Preview(showBackground = true, widthDp = 412, heightDp = 915)
-@Composable
-internal fun NowTabShellPreview() {
-  SemanticFileManagerTheme(dynamicColor = false) {
-    AppShell(
-      navigationState = rememberAppNavigationState(TopLevelTab.Now),
-      indexProgress = IndexProgress.Completed(indexedCount = 128, skippedCount = 42, removedCount = 0),
-      isOfflineVerified = true,
-      onOpenCommandSearch = {},
-      onInspectPermissions = {},
-      filesContent = {},
-    )
-  }
-}
-
-@Preview(showBackground = true, widthDp = 412, heightDp = 915)
-@Composable
-internal fun SettingsScreenPreview() {
-  SemanticFileManagerTheme(dynamicColor = false) {
-    Surface(color = MaterialTheme.colorScheme.surface) {
-      SettingsScreen(
-        isOfflineVerified = true,
-        onBack = {},
-        onInspectPermissions = {},
-      )
     }
   }
 }
