@@ -1,0 +1,114 @@
+# Code Review Guidelines
+
+Principles for reviewing pull requests in this repository. Apply these as a Staff Engineer: focus on
+architectural fit, system design, concurrency, data safety, and real-world failure modes rather
+than surface-level style nits.
+
+---
+
+## 1. Reviewer Mindset
+
+- **Prioritize what actually matters.** Spend review budget on correctness, data loss, concurrency
+  hazards, architectural drift, privacy guarantees, and mobile resource limits.
+- **Skip theoretical edge cases that do not happen in practice.** Do not block PRs on contrived
+  failure modes or defensive boilerplate that adds complexity without protecting against realistic
+  Android runtime behavior.
+- **Take a clear technical stance.** When a PR introduces an architectural tradeoff or diverges
+  from the docs, evaluate it from first principles against the product goals and recommend a
+  concrete direction instead of punting the decision back without a point of view.
+- **Favor root-cause fixes over bandaids.** Push back on workarounds layered on top of a flawed
+  design (such as patching a temporary storage mechanism or working around a broken visibility
+  contract instead of fixing the underlying boundary).
+
+---
+
+## 2. Product, Privacy, and Architecture Alignment
+
+- **Check against the source of truth.** Verify that new modules, backends, and user flows align
+  with [PRODUCT.md](PRODUCT.md), [DESIGN.md](DESIGN.md), [TECH.md](TECH.md),
+  [RECIPES.md](RECIPES.md), and [AGENTS.MD](../AGENTS.MD). Flag silent downgrades of product
+  commitments (such as choosing an API that cannot run in required background contexts or dropping
+  structured UX outputs).
+- **Enforce non-negotiable constraints.**
+  - Verify zero network egress and zero `INTERNET` permission.
+  - Inspect transitive dependencies and merged manifest components whenever a new library is added
+    (watch for hidden telemetry transports, background services, or broadcast receivers).
+  - Verify zero-move safety and undoable cleanup semantics for any code that touches user storage.
+- **Respect module boundaries.** Enforce `:app -> :features:* -> :data:* -> :libs:*`, `:api`/`:impl`
+  separation, pure domain models in `:libs:model`, and no framework/WorkManager leakage into
+  `:data:*` layers.
+
+---
+
+## 3. System Design and Anti-Over-Engineering
+
+- **Every abstraction must pay rent.** Question:
+  - Single-implementation interfaces that are not needed as a test seam at a platform, I/O, or ML
+    boundary.
+  - Thin holder/wrapper classes that force multiple consumers to maintain duplicate constructors or
+    lifecycle boilerplate.
+  - Premature schema types, unused constructor flags, or dead fallback implementations that nothing
+    currently wires or consumes.
+- **Verify cross-module contracts end-to-end.** When a PR changes the granularity, threading, or
+  error semantics of a producer (for example, how a layer tokenizes output, signals availability,
+  or reports transient quota errors), check how downstream consumers and stacked PRs interact with
+  that contract.
+
+---
+
+## 4. Coroutines, Concurrency, and Lifecycle
+
+- **Main-safety is mandatory.** Every `suspend` function must be safe to call from
+  `Dispatchers.Main`. The function doing blocking disk I/O, database access, Binder IPC, or heavy
+  CPU work must switch internally using `withContext(...)` with an injected dispatcher.
+- **Match the dispatcher to the work.** Flag blocking disk/DB reads or synchronous Binder IPC
+  running on `DispatcherType.DEFAULT`; those belong on `DispatcherType.IO`.
+- **Treat locks as a code smell.** Scrutinize `synchronized` blocks, dual-locking schemes, manual
+  reference counting, and hand-rolled lock + `StateFlow` mirrors over persistent stores. Prefer
+  structured concurrency, native reactive primitives (such as database subscriptions via
+  `callbackFlow`), or single-owner serialization only where native/JNI thread affinity requires it.
+- **Check cancellation and scope ownership.**
+  - Flag `runCatching` or broad `catch (Throwable)` around suspending calls that swallow
+    `CancellationException`.
+  - Question stored `CoroutineScope`s in repositories when a plain `suspend` function already gives
+    the caller lifecycle ownership.
+  - Watch for eager thread/executor creation in app-scoped singletons for optional features that may
+    never execute on a given device.
+- **Scrutinize background schedulers and native lifecycles.**
+  - Verify unique WorkManager policies cannot self-cancel an active worker or silently discard
+    `Result.retry()`.
+  - Verify `close()`/`dispose()` methods do not trigger lazy initialization, leak native memory, or
+    race with in-flight work.
+  - Verify polling or progress loops stop cleanly on failure/cancellation and avoid redundant work
+    when state has not changed.
+
+---
+
+## 5. Data Integrity, Resource Safety, and Mobile Performance
+
+- **Protect user files and local state.**
+  - Metadata or recovery records must be written before moving/mutating user files (with rollback on
+    failure), and partial output files must be cleaned up on error.
+  - Missing or revoked runtime permissions must fail safely and never be interpreted as an empty
+    filesystem that wipes persisted state.
+  - Cold-start persistence paths (reading after process death before any sync runs) must hydrate
+    correctly without blocking the main thread.
+- **Bound memory and algorithmic complexity.**
+  - User-controlled files (large text files, archives, multi-page PDFs, high-res images) must be
+    streamed or capped to prevent OOMs.
+  - Flag superlinear hotspots (`O(N^2)` full-file rewrites, `O(N^3)` loops, N+1 database queries,
+    or per-item IPC inside loops) that will miss mobile latency budgets as real user storage grows.
+
+---
+
+## 6. Pragmatic Testing Discipline
+
+- **Test real behavior, not libraries.**
+  - Require functional tests backed by real stores or deterministic fakes (never mocks) that cover
+    real invariants, failure paths, and cross-component behavior.
+  - Do **not** ask for tests that only verify third-party library behavior (for example, default
+    serialization round-trips when no custom serializer/adapter exists) or tautological wiring and
+    inventory tests.
+- **Watch for tests that mask bugs.** Check that tests actually exercise the production data shape
+  and code paths (rather than overriding default thresholds, feeding simplified inputs that bypass
+  real parsing/mapping, or substituting a fake that skips the branch under test).
