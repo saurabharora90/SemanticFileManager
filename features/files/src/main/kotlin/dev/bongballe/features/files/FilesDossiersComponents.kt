@@ -43,10 +43,13 @@ import androidx.compose.ui.unit.dp
 import dev.bongballe.libs.design.SfmBadgeTone
 import dev.bongballe.libs.design.SfmChipRow
 import dev.bongballe.libs.design.SfmCommandBar
+import dev.bongballe.libs.design.SfmCommandBarDefaults
 import dev.bongballe.libs.design.SfmFilterChip
+import dev.bongballe.libs.design.SfmFilterChipDefaults
 import dev.bongballe.libs.design.SfmPrimaryButton
 import dev.bongballe.libs.design.SfmStatusBadge
 import dev.bongballe.libs.design.SfmTopBar
+import dev.bongballe.libs.design.SfmTopBarDefaults
 
 @Composable
 internal fun DossiersLensContent(
@@ -385,7 +388,7 @@ internal fun DossierDetailContent(
               onClick = { onFilterSelect(filter) },
               showSelectedIcon = false,
             ) {
-              SfmFilterChip.Label(text = "${filter.label}$count", selected = selected)
+              SfmFilterChipDefaults.Label(text = "${filter.label}$count", selected = selected)
             }
           }
         }
@@ -410,9 +413,9 @@ internal fun DossierDetailContent(
         modifier = Modifier
           .padding(horizontal = 16.dp)
           .padding(bottom = contentPadding.calculateBottomPadding() + 12.dp),
-        leadingContent = { SfmCommandBar.SparkleIcon() },
+        leadingContent = { SfmCommandBarDefaults.SparkleIcon() },
       ) {
-        SfmCommandBar.Placeholder(text = "Ask about ${dossier.name}...")
+        SfmCommandBarDefaults.Placeholder(text = "Ask about ${dossier.name}...")
       }
     }
   }
@@ -431,20 +434,20 @@ private fun DossierDetailTopBar(
   SfmTopBar(
     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
     navigationIcon = {
-      SfmTopBar.BackButton(
+      SfmTopBarDefaults.BackButton(
         onClick = onBack,
         contentDescription = "Back to dossiers",
       )
     },
     actions = {
-      SfmTopBar.ActionButton(
+      SfmTopBarDefaults.ActionButton(
         iconRes = if (isPinned) R.drawable.ic_files_pin_filled else R.drawable.ic_files_pin,
         contentDescription = if (isPinned) "Unpin dossier" else "Pin dossier",
         onClick = onTogglePin,
         iconTint = if (isPinned) colors.primary else colors.onSurfaceVariant,
       )
       Box {
-        SfmTopBar.ActionButton(
+        SfmTopBarDefaults.ActionButton(
           iconRes = R.drawable.ic_files_more_vert,
           contentDescription = "Dossier options",
           onClick = { menuExpanded = true },

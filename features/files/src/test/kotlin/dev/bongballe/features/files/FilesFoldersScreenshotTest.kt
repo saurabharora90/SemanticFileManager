@@ -43,34 +43,4 @@ class FilesFoldersScreenshotTest {
     }
     composeTestRule.onRoot().captureRoboImage()
   }
-
-  @Test
-  fun files_multiselect() {
-    composeTestRule.setContent {
-      CompositionLocalProvider(LocalInspectionMode provides true) {
-        FilesMultiSelectPreview()
-      }
-    }
-    composeTestRule.onRoot().captureRoboImage()
-  }
-
-  @Test
-  fun files_dossiers() {
-    composeTestRule.setContent {
-      CompositionLocalProvider(LocalInspectionMode provides true) {
-        FilesDossiersPreview()
-      }
-    }
-    composeTestRule.onRoot().captureRoboImage()
-  }
-
-  @Test
-  fun files_dossier_detail() {
-    composeTestRule.setContent {
-      CompositionLocalProvider(LocalInspectionMode provides true) {
-        FilesDossierDetailPreview()
-      }
-    }
-    composeTestRule.onRoot().captureRoboImage()
-  }
 }

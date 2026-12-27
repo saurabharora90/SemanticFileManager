@@ -23,6 +23,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import dev.bongballe.libs.design.SfmTonalButton
 import dev.bongballe.libs.design.SfmTopBar
+import dev.bongballe.libs.design.SfmTopBarDefaults
 
 @Composable
 internal fun SelectionTopBar(
@@ -38,13 +39,13 @@ internal fun SelectionTopBar(
   SfmTopBar(
     modifier = modifier,
     navigationIcon = {
-      SfmTopBar.CloseButton(
+      SfmTopBarDefaults.CloseButton(
         onClick = onClearSelection,
         contentDescription = "Clear selection",
       )
     },
     title = {
-      SfmTopBar.CompactTitle(text = "$selectedCount selected")
+      SfmTopBarDefaults.CompactTitle(text = "$selectedCount selected")
     },
     actions = {
       SfmTonalButton(

@@ -194,7 +194,6 @@ fun FilesScreen(
   )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun FilesContent(
   state: FilesUiState,
@@ -472,6 +471,7 @@ private fun FilesMainColumn(
   }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun FilesModalHosts(
   state: FilesUiState,
