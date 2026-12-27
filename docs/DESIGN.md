@@ -3,7 +3,7 @@
 > Calm, tactile, Material 3 Expressive design for a 2027 Android file manager — engineered so V1
 > feels complete and effortless, and V2–V4 features slot in with **zero tab bloat**.
 
-Docs: [PRODUCT](PRODUCT.md) (what & why) · **DESIGN** (UX & surfaces) · [TECH](TECH.md) (architecture & gotchas) · [RECIPES](RECIPES.md) (implementation notes).
+Docs: [PRODUCT](PRODUCT.md) (what & why) · **DESIGN** (UX & surfaces) · [Mockups](mockups/README.md) (V1 Material 3 Expressive screens) · [TECH](TECH.md) (architecture & gotchas) · [RECIPES](RECIPES.md) (implementation notes).
 
 ---
 
