@@ -40,6 +40,11 @@ foundry {
     compose()
     metro()
   }
+  android {
+    features {
+      snapshotTests()
+    }
+  }
 }
 
 dependencyGuard {
@@ -77,12 +82,15 @@ dependencies {
   implementation(libs.coil.compose)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.serialization.core)
+  implementation(libs.kotlinx.serialization.json)
   implementation(libs.metrox.android)
   implementation(libs.metrox.viewmodel)
   implementation(libs.metrox.viewmodel.compose)
 
   debugImplementation(libs.bundles.compose.debug)
+  debugImplementation(libs.compose.ui.test.manifest)
 
+  testImplementation(project(":libs:testing:screenshot"))
   testImplementation(libs.androidx.work.testing)
   testImplementation(libs.bundles.common.test)
   testImplementation(libs.robolectric)

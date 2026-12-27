@@ -1,0 +1,92 @@
+package dev.bongballe.semanticfilemanager.ui
+
+import androidx.compose.material3.Text
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelectable
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.google.common.truth.Truth.assertThat
+import dev.bongballe.libs.model.IndexProgress
+import dev.bongballe.libs.screenshot.setContentWithTheme
+import dev.bongballe.semanticfilemanager.navigation.rememberAppNavigationState
+import dev.bongballe.semanticfilemanager.ui.onboarding.OnboardingScreen
+import dev.bongballe.semanticfilemanager.ui.shell.AppShell
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(AndroidJUnit4::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(qualifiers = "w412dp-h915dp-xhdpi")
+class AppShellUiTest {
+
+  @get:Rule
+  val composeTestRule = createComposeRule()
+
+  @Test
+  fun onboarding_showsRationaleOpensExplainerSheetAndTriggersGrantCallback() {
+    var grantClicks = 0
+    composeTestRule.setContentWithTheme {
+      OnboardingScreen(onGrantAccessClick = { grantClicks++ })
+    }
+
+    composeTestRule.onNodeWithText("Your files,\nunderstood privately.").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithText("All files access").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithText("No internet permission").performScrollTo().assertIsDisplayed()
+
+    composeTestRule.onNodeWithText("Learn how permissions work").performScrollTo().performClick()
+    composeTestRule.onNodeWithText("How permissions work").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Got it").performClick()
+
+    composeTestRule.onNodeWithText("Grant file access").performScrollTo().performClick()
+    assertThat(grantClicks).isEqualTo(1)
+  }
+
+  @Test
+  fun appShell_switchesTwoTabsAndHidesChromeOnSettings() {
+    var commandClicks = 0
+    composeTestRule.setContentWithTheme {
+      val navState = rememberAppNavigationState()
+      AppShell(
+        navigationState = navState,
+        indexProgress = IndexProgress.Completed(indexedCount = 42, skippedCount = 5, removedCount = 0),
+        isOfflineVerified = true,
+        onOpenCommandSearch = { commandClicks++ },
+        onInspectPermissions = {},
+        filesContent = { Text("Files Content Stub") },
+      )
+    }
+
+    // Two bottom tabs + floating Command Bar; no 3rd Settings tab.
+    composeTestRule.onNode(hasText("Now") and !isSelectable()).assertIsDisplayed()
+    composeTestRule.onNode(hasText("Now") and isSelectable()).assertIsDisplayed()
+    composeTestRule.onNode(hasText("Files") and isSelectable()).assertIsDisplayed()
+    composeTestRule.onNodeWithText("Search or ask your files...").assertIsDisplayed()
+    assertThat(composeTestRule.onAllNodesWithText("Settings").fetchSemanticsNodes()).isEmpty()
+
+    composeTestRule.onNodeWithText("Search or ask your files...").performClick()
+    assertThat(commandClicks).isEqualTo(1)
+
+    // Switch to Files tab and verify top-level header + content.
+    composeTestRule.onNode(hasText("Files") and isSelectable()).performClick()
+    composeTestRule.onNode(hasText("Files") and !isSelectable()).assertIsDisplayed()
+    composeTestRule.onNodeWithText("Files Content Stub").assertIsDisplayed()
+
+    composeTestRule.onNodeWithContentDescription("Settings").performClick()
+    composeTestRule.onNodeWithText("100% Offline Verified").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Search or ask your files...").assertDoesNotExist()
+    composeTestRule.onNode(hasText("Now") and isSelectable()).assertDoesNotExist()
+
+    composeTestRule.onNodeWithContentDescription("Back").performClick()
+    composeTestRule.onNodeWithText("Files Content Stub").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Search or ask your files...").assertIsDisplayed()
+  }
+}
