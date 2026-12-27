@@ -85,7 +85,9 @@ class MainActivity(
       val context = LocalContext.current
       var hasAllFilesAccess by remember { mutableStateOf(Environment.isExternalStorageManager()) }
       var showCommandSheet by remember { mutableStateOf(false) }
+      var commandSheetContext by remember { mutableStateOf<String?>(null) }
       var shareCleanTarget by remember { mutableStateOf<DocumentId?>(null) }
+      var suppressBottomChrome by remember { mutableStateOf(false) }
       val isOfflineVerified = remember(context) { isInternetPermissionAbsent(context) }
       val indexProgress by documentIndexer.progress.collectAsStateWithLifecycle()
 
@@ -130,8 +132,12 @@ class MainActivity(
               navigationState = navigationState,
               indexProgress = indexProgress,
               isOfflineVerified = isOfflineVerified,
-              onOpenCommandSearch = { showCommandSheet = true },
+              onOpenCommandSearch = {
+                commandSheetContext = null
+                showCommandSheet = true
+              },
               onInspectPermissions = { openAppDetailsSettings(context) },
+              hideBottomChrome = suppressBottomChrome,
               filesContent = { filesPadding, onOpenSettings, filesModifier ->
                 FilesScreen(
                   contentPadding = filesPadding,
@@ -139,6 +145,15 @@ class MainActivity(
                   onShareClean = { docId ->
                     logcat(LogPriority.DEBUG) { "Opened Share Clean sheet: path=${docId.relativePath}" }
                     shareCleanTarget = docId
+                  },
+                  onSuppressBottomChromeChange = { suppress -> suppressBottomChrome = suppress },
+                  onAskAboutDossier = { dossierName ->
+                    commandSheetContext = "Ask about $dossierName"
+                    showCommandSheet = true
+                  },
+                  onReviewReclaimable = {
+                    commandSheetContext = "Duplicate & Cleanup Review"
+                    showCommandSheet = true
                   },
                   reselectTick = filesReselectTick,
                   modifier = filesModifier,
@@ -148,10 +163,13 @@ class MainActivity(
 
             if (showCommandSheet) {
               PlaceholderBottomSheet(
-                title = "Search & Ask",
+                title = commandSheetContext ?: "Search & Ask",
                 body = "Instant filename lookup, hybrid semantic search, and on-device Ask " +
                   "will open from this bar in upcoming updates.",
-                onDismissRequest = { showCommandSheet = false },
+                onDismissRequest = {
+                  showCommandSheet = false
+                  commandSheetContext = null
+                },
               )
             }
 

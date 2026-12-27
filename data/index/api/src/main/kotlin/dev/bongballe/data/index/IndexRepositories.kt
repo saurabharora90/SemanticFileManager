@@ -1,5 +1,6 @@
 package dev.bongballe.data.index
 
+import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.Dossier
 import dev.bongballe.libs.model.DuplicateGroup
@@ -55,4 +56,7 @@ interface DossierRepository {
   suspend fun renameDossier(id: String, newName: String)
   suspend fun setPinned(id: String, pinned: Boolean)
   suspend fun mergeDossiers(sourceIds: List<String>, targetName: String): Dossier
+  suspend fun createDossier(name: String, documentIds: List<DocumentId>): Dossier
+  suspend fun addDocumentToDossier(dossierId: String, documentId: DocumentId)
+  suspend fun removeDocumentFromDossier(dossierId: String, documentId: DocumentId)
 }

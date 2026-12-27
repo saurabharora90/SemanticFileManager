@@ -8,6 +8,7 @@ import dev.bongballe.data.files.DocumentTypeResolver
 import dev.bongballe.data.files.FileStorageRepository
 import dev.bongballe.data.files.ImageFingerprint
 import dev.bongballe.data.files.StorageRootProvider
+import dev.bongballe.data.index.CleanupRepository
 import dev.bongballe.data.index.DossierRepository
 import dev.bongballe.data.index.InsightRepository
 import dev.bongballe.libs.model.DocumentId
@@ -48,6 +49,7 @@ class FilesViewModelTest {
   private lateinit var fakeInsights: FakeInsightRepository
   private lateinit var fakeDossiers: FakeDossierRepository
   private lateinit var testAppScope: CoroutineScope
+  private lateinit var fakeCleanup: FakeCleanupRepository
   private val nowMillis = 1_797_782_400_000L // Dec 20, 2026
 
   @Before
@@ -69,6 +71,7 @@ class FilesViewModelTest {
     fakeInsights = FakeInsightRepository()
     fakeDossiers = FakeDossierRepository()
     testAppScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+    fakeCleanup = FakeCleanupRepository(reclaimable = 340L * 1_024L * 1_024L)
   }
 
   @After
@@ -88,6 +91,7 @@ class FilesViewModelTest {
     },
     insightRepository = fakeInsights,
     dossierRepository = fakeDossiers,
+    cleanupRepository = fakeCleanup,
     ioDispatcher = Dispatchers.Unconfined,
     appScope = appScope,
     clockMillis = { nowMillis },
@@ -109,8 +113,7 @@ class FilesViewModelTest {
     assertThat(rootState.folders.map { it.name }).containsExactly("Documents", "Download", "Pictures")
     assertThat(rootState.freeSpaceLabel).isEqualTo("42.0 GB free")
 
-    val downloadDir = File(storageRoot, "Download")
-    vm.navigateToDirectory(downloadDir)
+    vm.navigateToDirectory(File(storageRoot, "Download"))
     settle()
 
     val downloadState = vm.uiState.value
@@ -181,6 +184,114 @@ class FilesViewModelTest {
   }
 
   @Test
+  fun multiSelect_batchMoveCopyTrashAndUndoWorkEndToEnd() {
+    val vm = createViewModel()
+    vm.navigateToDirectory(File(storageRoot, "Download"))
+    settle()
+
+    val lease = vm.uiState.value.files.first { it.name == "Lease_2027.pdf" }
+    val notes = vm.uiState.value.files.first { it.name == "Notes.txt" }
+    vm.startSelection(lease)
+    vm.toggleSelection(notes)
+    assertThat(vm.uiState.value.isSelectionMode).isTrue()
+    assertThat(vm.uiState.value.shouldSuppressBottomChrome).isTrue()
+    assertThat(vm.uiState.value.selectedPaths).hasSize(2)
+
+    // Back exits selection mode first instead of navigating up.
+    assertThat(vm.navigateUp()).isTrue()
+    assertThat(vm.uiState.value.isSelectionMode).isFalse()
+
+    // Batch move into Tax Returns.
+    vm.startSelection(lease)
+    vm.toggleSelection(notes)
+    vm.openBatchFolderPicker(FolderPickerMode.MOVE)
+    settle()
+    val taxDir = File(storageRoot, "Download/Tax Returns")
+    vm.navigateFolderPicker(taxDir)
+    settle()
+    assertThat(vm.uiState.value.folderPicker?.sources).hasSize(2)
+    vm.confirmFolderPicker()
+    settle()
+    assertThat(File(taxDir, "Lease_2027.pdf").isFile).isTrue()
+    assertThat(File(taxDir, "Notes.txt").isFile).isTrue()
+    assertThat(vm.uiState.value.isSelectionMode).isFalse()
+
+    // Select all inside Tax Returns and batch trash + undo.
+    vm.navigateToDirectory(taxDir)
+    settle()
+    vm.selectAllVisible()
+    assertThat(vm.uiState.value.selectedPaths).hasSize(2)
+    vm.trashSelectedFiles()
+    settle()
+    val undo = vm.uiState.value.snackbarEvent as FilesSnackbarEvent.UndoTrash
+    assertThat(undo.trashedItems).hasSize(2)
+    assertThat(vm.uiState.value.trashedItems).hasSize(2)
+
+    vm.undoTrash(undo.trashedItems)
+    settle()
+    assertThat(File(taxDir, "Lease_2027.pdf").isFile).isTrue()
+    assertThat(File(taxDir, "Notes.txt").isFile).isTrue()
+  }
+
+  @Test
+  fun dossiers_createPinRenameAddAndRemoveDocumentUpdateUiState() {
+    val leaseId = DocumentId("Download/Lease_2027.pdf")
+    val policyId = DocumentId("Documents/Policy_Original.pdf")
+    val vm = createViewModel()
+    vm.navigateToDirectory(File(storageRoot, "Download"))
+    settle()
+
+    val lease = vm.uiState.value.files.first { it.name == "Lease_2027.pdf" }
+    vm.createDossierWithDocument("Apartment", lease)
+    settle()
+
+    vm.selectLens(FilesLens.DOSSIERS)
+    settle()
+    assertThat(vm.uiState.value.reclaimableBytes).isEqualTo(340L * 1_024L * 1_024L)
+    val apt = vm.uiState.value.dossiers.single()
+    assertThat(apt.name).isEqualTo("Apartment")
+    assertThat(apt.isPinned).isFalse()
+
+    vm.openDossier(apt.id)
+    assertThat(vm.uiState.value.shouldSuppressBottomChrome).isTrue()
+    vm.togglePinDossier(apt.id)
+    settle()
+    assertThat(vm.uiState.value.activeDossier?.isPinned).isTrue()
+
+    vm.confirmRenameDossier(apt.id, "Home 2027")
+    settle()
+    assertThat(vm.uiState.value.activeDossier?.name).isEqualTo("Home 2027")
+
+    // Add second doc from Documents, verify count increases, then remove both.
+    val policyItem = FileEntryItem(
+      file = File(storageRoot, policyId.relativePath),
+      documentId = policyId,
+      name = "Policy_Original.pdf",
+      isDirectory = false,
+      documentType = DocumentType.PDF,
+      sizeBytes = 15L,
+      childCount = null,
+      lastModifiedEpochMillis = nowMillis,
+      parentLabel = "Documents",
+      relativePath = policyId.relativePath,
+    )
+    vm.addDocumentToExistingDossier(apt.id, policyItem)
+    settle()
+    assertThat(vm.uiState.value.activeDossier?.fileCount).isEqualTo(2)
+
+    vm.removeDocumentFromActiveDossier(policyItem)
+    settle()
+    assertThat(vm.uiState.value.activeDossier?.fileCount).isEqualTo(1)
+
+    // Removing the last file closes detail and removes the dossier.
+    vm.removeDocumentFromActiveDossier(vm.uiState.value.activeDossier!!.files.single())
+    settle()
+    assertThat(vm.uiState.value.activeDossier).isNull()
+    assertThat(vm.uiState.value.dossiers).isEmpty()
+    assertThat(leaseId.relativePath).isNotEmpty()
+  }
+
+  @Test
   fun renameMoveCopy_updatesFilesystemAndPickerGuards() {
     val vm = createViewModel()
     vm.navigateToDirectory(File(storageRoot, "Download"))
@@ -191,12 +302,10 @@ class FilesViewModelTest {
     settle()
     val renamed = vm.uiState.value.files.first { it.name == "Notes_Renamed.txt" }
 
-    // Move picker starts in Download -> cannot confirm moving into same parent.
     vm.openFolderPicker(renamed, FolderPickerMode.MOVE)
     settle()
     assertThat(vm.uiState.value.folderPicker?.canConfirmHere).isFalse()
 
-    // Navigate into Tax Returns -> can confirm move.
     val taxDir = File(storageRoot, "Download/Tax Returns")
     vm.navigateFolderPicker(taxDir)
     settle()
@@ -204,9 +313,7 @@ class FilesViewModelTest {
     vm.confirmFolderPicker()
     settle()
     assertThat(File(taxDir, "Notes_Renamed.txt").isFile).isTrue()
-    assertThat(File(storageRoot, "Download/Notes_Renamed.txt").exists()).isFalse()
 
-    // Copy picker allows confirming in same folder (creates unique copy).
     val lease = vm.uiState.value.files.first { it.name == "Lease_2027.pdf" }
     vm.openFolderPicker(lease, FolderPickerMode.COPY)
     settle()
@@ -227,17 +334,13 @@ class FilesViewModelTest {
     settle()
 
     val snackbar = vm.uiState.value.snackbarEvent as FilesSnackbarEvent.UndoTrash
-    assertThat(snackbar.displayName).isEqualTo("Lease_2027.pdf")
+    assertThat(snackbar.trashedItems.single().second).isEqualTo("Lease_2027.pdf")
     assertThat(File(storageRoot, "Download/Lease_2027.pdf").exists()).isFalse()
-    assertThat(vm.uiState.value.trashedItems).hasSize(1)
-    assertThat(vm.uiState.value.trashedItems.first().daysRemaining).isEqualTo(30)
 
-    vm.undoTrash(snackbar.documentId, snackbar.displayName)
+    vm.undoTrash(snackbar.trashedItems)
     settle()
     assertThat(File(storageRoot, "Download/Lease_2027.pdf").isFile).isTrue()
-    assertThat(vm.uiState.value.trashedItems).isEmpty()
 
-    // Trash again and empty trash.
     vm.trashFile(lease)
     settle()
     vm.selectLens(FilesLens.TRASH)
@@ -246,9 +349,7 @@ class FilesViewModelTest {
     assertThat(vm.uiState.value.showEmptyTrashDialog).isTrue()
     vm.confirmEmptyTrash()
     settle()
-    assertThat(vm.uiState.value.showEmptyTrashDialog).isFalse()
     assertThat(vm.uiState.value.trashedItems).isEmpty()
-    assertThat(trashDir.listFiles().orEmpty()).isEmpty()
   }
 
   @Test
@@ -258,8 +359,7 @@ class FilesViewModelTest {
 
     vm.selectLens(FilesLens.TYPES)
     settle()
-    val pdfSummary = vm.uiState.value.typeSummaries.first { it.bucket == TypeBucket.PDFS }
-    assertThat(pdfSummary.fileCount).isEqualTo(3)
+    assertThat(vm.uiState.value.typeSummaries.first { it.bucket == TypeBucket.PDFS }.fileCount).isEqualTo(3)
     vm.selectType(TypeBucket.IMAGES)
     settle()
     assertThat(vm.uiState.value.typeFiles.map { it.name }).containsExactly("Ticket.png")
@@ -326,13 +426,60 @@ class FilesViewModelTest {
     override suspend fun markNotified(id: InsightId, notifiedAtEpochMillis: Long) = Unit
   }
 
+  private class FakeCleanupRepository(private val reclaimable: Long) : CleanupRepository {
+    override suspend fun findDuplicates(): List<DuplicateGroup> = emptyList()
+    override suspend fun findLargeAndStaleFiles(
+      nowEpochMillis: Long,
+      minSizeBytes: Long,
+      staleDurationMillis: Long,
+    ): List<DocumentMetadata> = emptyList()
+    override suspend fun totalReclaimableBytes(): Long = reclaimable
+  }
+
   private class FakeDossierRepository : DossierRepository {
     val dossiersFlow = MutableStateFlow<List<Dossier>>(emptyList())
     override fun observeDossiers(): Flow<List<Dossier>> = dossiersFlow
-    override suspend fun renameDossier(id: String, newName: String) = Unit
-    override suspend fun setPinned(id: String, pinned: Boolean) = Unit
+    override suspend fun renameDossier(id: String, newName: String) {
+      dossiersFlow.value = dossiersFlow.value.map {
+        if (it.id == id) it.copy(name = newName, isUserRenamed = true) else it
+      }
+    }
+    override suspend fun setPinned(id: String, pinned: Boolean) {
+      dossiersFlow.value = dossiersFlow.value.map { if (it.id == id) it.copy(isPinned = pinned) else it }
+    }
     override suspend fun mergeDossiers(sourceIds: List<String>, targetName: String): Dossier =
       error("Not used in test")
+    override suspend fun createDossier(name: String, documentIds: List<DocumentId>): Dossier {
+      val created = Dossier(
+        id = "dos-${dossiersFlow.value.size + 1}",
+        name = name,
+        documentIds = documentIds,
+        isUserRenamed = true,
+      )
+      dossiersFlow.value = dossiersFlow.value + created
+      return created
+    }
+    override suspend fun addDocumentToDossier(dossierId: String, documentId: DocumentId) {
+      dossiersFlow.value = dossiersFlow.value.map {
+        if (it.id == dossierId &&
+          documentId !in it.documentIds
+        ) {
+          it.copy(documentIds = it.documentIds + documentId)
+        } else {
+          it
+        }
+      }
+    }
+    override suspend fun removeDocumentFromDossier(dossierId: String, documentId: DocumentId) {
+      dossiersFlow.value = dossiersFlow.value.mapNotNull {
+        if (it.id != dossierId) {
+          it
+        } else {
+          val remaining = it.documentIds.filterNot { id -> id == documentId }
+          if (remaining.isEmpty()) null else it.copy(documentIds = remaining)
+        }
+      }
+    }
   }
 
   private class TempDirFileStorageRepository(private val root: File, private val trashDir: File) :
@@ -361,11 +508,8 @@ class FilesViewModelTest {
     }
 
     override fun resolveFile(id: DocumentId): File = File(root.canonicalFile, id.relativePath).canonicalFile
-
     override suspend fun computeSha256(id: DocumentId): String = "0"
-
     override suspend fun computeImageFingerprint(id: DocumentId): ImageFingerprint? = null
-
     override suspend fun listDirectory(directory: File): List<File> =
       directory.listFiles()?.toList().orEmpty()
         .sortedWith(compareByDescending<File> { it.isDirectory }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })

@@ -97,4 +97,24 @@ class AppShellUiTest {
     composeTestRule.onNodeWithText("Files Content Stub").assertIsDisplayed()
     composeTestRule.onNodeWithText("Search or ask your files...").assertIsDisplayed()
   }
+
+  @Test
+  fun appShell_hidesBottomChromeWhenRequested() {
+    composeTestRule.setContentWithTheme {
+      val navState = rememberAppNavigationState()
+      AppShell(
+        navigationState = navState,
+        indexProgress = IndexProgress.Idle,
+        isOfflineVerified = true,
+        onOpenCommandSearch = {},
+        onInspectPermissions = {},
+        hideBottomChrome = true,
+        filesContent = { _, _, _ -> Text("Files Content") },
+      )
+    }
+
+    composeTestRule.onNodeWithText("Search or ask your files...").assertDoesNotExist()
+    composeTestRule.onNode(hasText("Now") and isSelectable()).assertDoesNotExist()
+    composeTestRule.onNode(hasText("Files") and isSelectable()).assertDoesNotExist()
+  }
 }

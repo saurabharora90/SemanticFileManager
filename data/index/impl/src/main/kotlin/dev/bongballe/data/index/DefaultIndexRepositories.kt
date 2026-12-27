@@ -16,6 +16,7 @@ import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.ContributesBinding
 import dev.zacsweers.metro.Inject
 import java.util.Locale
+import java.util.UUID
 import kotlin.coroutines.CoroutineContext
 import kotlin.time.TimeSource
 import kotlinx.coroutines.flow.Flow
@@ -304,6 +305,53 @@ internal constructor(
         "Merged dossiers: sources=$sourceIds, targetId=${result.id}, docs=${result.documentIds.size}"
       }
       result
+    }
+  }
+
+  override suspend fun createDossier(name: String, documentIds: List<DocumentId>): Dossier {
+    val trimmed = name.trim()
+    require(trimmed.isNotBlank()) { "Dossier name must not be blank." }
+    val distinctDocs = documentIds.distinctBy { it.relativePath }
+    require(distinctDocs.isNotEmpty()) { "Dossier must contain at least one document." }
+    return withContext(ioContext) {
+      val created = Dossier(
+        id = "dossier-${UUID.randomUUID()}",
+        name = trimmed,
+        documentIds = distinctDocs,
+        isPinned = false,
+        isUserRenamed = true,
+      )
+      store.updateDossiers { existing -> existing + created }
+      created
+    }
+  }
+
+  override suspend fun addDocumentToDossier(dossierId: String, documentId: DocumentId) {
+    withContext(ioContext) {
+      store.updateDossiers { existing ->
+        existing.map { dossier ->
+          if (dossier.id == dossierId && dossier.documentIds.none { it == documentId }) {
+            dossier.copy(documentIds = dossier.documentIds + documentId)
+          } else {
+            dossier
+          }
+        }
+      }
+    }
+  }
+
+  override suspend fun removeDocumentFromDossier(dossierId: String, documentId: DocumentId) {
+    withContext(ioContext) {
+      store.updateDossiers { existing ->
+        existing.mapNotNull { dossier ->
+          if (dossier.id != dossierId) {
+            dossier
+          } else {
+            val remaining = dossier.documentIds.filterNot { it == documentId }
+            if (remaining.isEmpty()) null else dossier.copy(documentIds = remaining)
+          }
+        }
+      }
     }
   }
 }

@@ -102,9 +102,61 @@ internal fun sampleFiles(): List<FileEntryItem> = listOf(
   ),
 )
 
+private fun sampleDossiers(): List<DossierCardUiModel> {
+  val files = sampleFiles()
+  return listOf(
+    DossierCardUiModel(
+      id = "dos-apt",
+      name = "Apartment",
+      isPinned = true,
+      fileCount = 4,
+      folderCount = 3,
+      sourceLabels = listOf("WhatsApp", "Download", "Screenshots"),
+      deadline = DossierDeadlineUi(
+        title = "Lease renewal due Jan 1",
+        dueDateIso = "2027-01-01",
+        badgeLabel = "Due in 12d",
+      ),
+      files = files,
+    ),
+    DossierCardUiModel(
+      id = "dos-tax",
+      name = "2026 Taxes",
+      isPinned = false,
+      fileCount = 8,
+      folderCount = 2,
+      sourceLabels = listOf("Documents", "Download"),
+      deadline = null,
+      files = listOf(files[1]),
+    ),
+    DossierCardUiModel(
+      id = "dos-car",
+      name = "Honda Civic",
+      isPinned = false,
+      fileCount = 6,
+      folderCount = 2,
+      sourceLabels = listOf("WhatsApp", "Documents"),
+      deadline = null,
+      files = listOf(files[2]),
+    ),
+    DossierCardUiModel(
+      id = "dos-health",
+      name = "Health & Medical",
+      isPinned = false,
+      fileCount = 9,
+      folderCount = 2,
+      sourceLabels = listOf("Documents", "Screenshots"),
+      deadline = null,
+      files = listOf(files[3]),
+    ),
+  )
+}
+
 internal fun sampleFilesUiState(
   activeLens: FilesLens = FilesLens.FOLDERS,
   viewMode: FilesViewMode = FilesViewMode.LIST,
+  selectedPaths: Set<String> = emptySet(),
+  activeDossierId: String? = null,
 ): FilesUiState = FilesUiState(
   activeLens = activeLens,
   viewMode = viewMode,
@@ -159,6 +211,10 @@ internal fun sampleFilesUiState(
     ),
   ),
   totalTrashBytes = 5_839_666L,
+  dossiers = sampleDossiers(),
+  reclaimableBytes = 356_515_840L,
+  activeDossierId = activeDossierId,
+  selectedPaths = selectedPaths,
   isLoading = false,
   nowEpochMillis = TEST_NOW_MILLIS,
 )
@@ -166,11 +222,12 @@ internal fun sampleFilesUiState(
 @Composable
 internal fun FilesTestHost(state: FilesUiState) {
   val snackbarHostState = remember { SnackbarHostState() }
+  val bottomPad = if (state.shouldSuppressBottomChrome) 16.dp else 84.dp
   SemanticFileManagerTheme(dynamicColor = false) {
     Surface(color = MaterialTheme.colorScheme.surface) {
       FilesContent(
         state = state,
-        contentPadding = PaddingValues(bottom = 84.dp),
+        contentPadding = PaddingValues(bottom = bottomPad),
         snackbarHostState = snackbarHostState,
         onOpenSettings = {},
         onLensSelect = {},
@@ -179,8 +236,23 @@ internal fun FilesTestHost(state: FilesUiState) {
         onBreadcrumbClick = {},
         onFolderClick = {},
         onFileClick = {},
+        onItemLongClick = {},
         onMoreClick = {},
+        onClearSelection = {},
+        onToggleSelectAll = {},
+        onBatchShare = {},
+        onBatchMove = {},
+        onBatchCopy = {},
+        onBatchTrash = {},
         onTypeSelect = {},
+        onReviewReclaimable = {},
+        onDossierClick = {},
+        onDossierBack = {},
+        onDossierTogglePin = {},
+        onDossierRenameClick = {},
+        onDossierFilterSelect = {},
+        onDossierAddToCalendar = {},
+        onAskAboutDossier = {},
         onEmptyTrashRequest = {},
         onRestoreTrash = {},
         onDismissActionSheet = {},
@@ -191,11 +263,17 @@ internal fun FilesTestHost(state: FilesUiState) {
         onSheetMove = {},
         onSheetCopy = {},
         onSheetAddToDossier = {},
+        onSheetRemoveFromDossier = {},
         onSheetDetails = {},
         onSheetTrash = {},
         onRenameConfirm = { _, _ -> },
         onRenameDismiss = {},
         onDetailsDismiss = {},
+        onAddToExistingDossier = { _, _ -> },
+        onCreateDossierWithItem = { _, _ -> },
+        onAddToDossierDismiss = {},
+        onRenameDossierConfirm = { _, _ -> },
+        onRenameDossierDismiss = {},
         onPickerNavigateUp = {},
         onPickerOpenFolder = {},
         onPickerConfirm = {},

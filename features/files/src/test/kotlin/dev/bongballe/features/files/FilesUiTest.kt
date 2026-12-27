@@ -2,6 +2,7 @@ package dev.bongballe.features.files
 
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -10,11 +11,13 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
@@ -40,54 +43,10 @@ class FilesUiTest {
     var emptyTrashConfirmed = false
 
     composeTestRule.setContentWithTheme {
-      var state by remember { mutableStateOf(sampleFilesUiState()) }
-      val snackbarHostState = remember { SnackbarHostState() }
-      FilesContent(
-        state = state,
-        contentPadding = PaddingValues(bottom = 84.dp),
-        snackbarHostState = snackbarHostState,
-        onOpenSettings = {},
-        onLensSelect = { lens -> state = state.copy(activeLens = lens) },
-        onToggleViewMode = {
-          val next = if (state.viewMode == FilesViewMode.LIST) FilesViewMode.GRID else FilesViewMode.LIST
-          state = state.copy(viewMode = next)
-        },
-        onSortSelect = {},
-        onBreadcrumbClick = {},
-        onFolderClick = {},
-        onFileClick = {},
-        onMoreClick = { item -> state = state.copy(actionSheetItem = item) },
-        onTypeSelect = {},
-        onEmptyTrashRequest = { state = state.copy(showEmptyTrashDialog = true) },
-        onRestoreTrash = {},
-        onDismissActionSheet = { state = state.copy(actionSheetItem = null) },
-        onSheetOpen = {},
-        onSheetShareClean = {},
-        onSheetShare = {},
-        onSheetRename = { item -> state = state.copy(actionSheetItem = null, renameTarget = item) },
-        onSheetMove = {},
-        onSheetCopy = {},
-        onSheetAddToDossier = {},
-        onSheetDetails = {},
-        onSheetTrash = { item ->
-          trashedItem = item
-          state = state.copy(actionSheetItem = null)
-        },
-        onRenameConfirm = { _, newName ->
-          renamedResult = newName
-          state = state.copy(renameTarget = null)
-        },
-        onRenameDismiss = { state = state.copy(renameTarget = null) },
-        onDetailsDismiss = {},
-        onPickerNavigateUp = {},
-        onPickerOpenFolder = {},
-        onPickerConfirm = {},
-        onPickerDismiss = {},
-        onEmptyTrashConfirm = {
-          emptyTrashConfirmed = true
-          state = state.copy(showEmptyTrashDialog = false)
-        },
-        onEmptyTrashDismiss = { state = state.copy(showEmptyTrashDialog = false) },
+      TestFilesHost(
+        onTrash = { trashedItem = it },
+        onRename = { renamedResult = it },
+        onEmptyTrash = { emptyTrashConfirmed = true },
       )
     }
 
@@ -98,7 +57,6 @@ class FilesUiTest {
     composeTestRule.onNodeWithContentDescription("Switch to grid view").performClick()
     composeTestRule.onNodeWithContentDescription("Switch to list view").assertIsDisplayed()
 
-    // Open Action Sheet -> Rename dialog -> Submit.
     composeTestRule.onNodeWithContentDescription("More actions for PayStub_Dec2026.pdf").performClick()
     composeTestRule.onNodeWithText("Share Clean").assertIsDisplayed()
     composeTestRule.onNodeWithText("Move to Trash").assertIsDisplayed()
@@ -108,17 +66,154 @@ class FilesUiTest {
     composeTestRule.onNodeWithText("Save").performClick()
     assertThat(renamedResult).isEqualTo("PayStub_Renamed.pdf")
 
-    // Move to Trash fires immediately without blocking dialog.
     composeTestRule.onNodeWithContentDescription("More actions for PayStub_Dec2026.pdf").performClick()
     composeTestRule.onNodeWithText("Move to Trash").performClick()
     assertThat(trashedItem?.name).isEqualTo("PayStub_Dec2026.pdf")
 
-    // Switch to Trash lens and confirm Empty Trash dialog.
     composeTestRule.onNodeWithText("Trash").performClick()
     composeTestRule.onNodeWithText("Items are permanently deleted after 30 days").assertIsDisplayed()
     composeTestRule.onNodeWithText("Empty Trash").performClick()
     composeTestRule.onNodeWithText("Empty Trash?").assertIsDisplayed()
     composeTestRule.onAllNodes(hasText("Empty Trash"))[1].performClick()
     assertThat(emptyTrashConfirmed).isTrue()
+  }
+
+  @Test
+  fun filesContent_longPressMultiSelectAndFloatingToolbarActions() {
+    var batchShared = false
+    var batchTrashed = false
+
+    composeTestRule.setContentWithTheme {
+      TestFilesHost(
+        onBatchShare = { batchShared = true },
+        onBatchTrash = { batchTrashed = true },
+      )
+    }
+
+    composeTestRule.onNodeWithText("Lease_2027_Final.pdf").performTouchInput { longClick() }
+    composeTestRule.onNodeWithText("1 selected").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Share").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Move").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Copy").assertIsDisplayed()
+
+    composeTestRule.onNodeWithText("Select all").performClick()
+    composeTestRule.onNodeWithText("6 selected").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Share").performClick()
+    assertThat(batchShared).isTrue()
+
+    composeTestRule.onNodeWithContentDescription("Move selected to Trash").performClick()
+    assertThat(batchTrashed).isTrue()
+  }
+
+  @Test
+  fun filesContent_opensDossiersBentoAndDetailWithFilterAndPin() {
+    var pinToggled = false
+    var askClicked = false
+
+    composeTestRule.setContentWithTheme {
+      TestFilesHost(
+        onPinToggle = { pinToggled = true },
+        onAskDossier = { askClicked = true },
+      )
+    }
+
+    composeTestRule.onNodeWithText("Dossiers").performClick()
+    composeTestRule.onNodeWithText("340.0 MB reclaimable · Review").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Apartment").assertIsDisplayed()
+    composeTestRule.onNodeWithText("2026 Taxes").assertIsDisplayed()
+
+    composeTestRule.onNodeWithText("Apartment").performClick()
+    composeTestRule.onNodeWithText("4 files across 3 folders · Zero files moved").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Add to calendar").assertIsDisplayed()
+    composeTestRule.onNodeWithContentDescription("Unpin dossier").performClick()
+    assertThat(pinToggled).isTrue()
+
+    composeTestRule.onNodeWithText("Ask about Apartment...").performClick()
+    assertThat(askClicked).isTrue()
+  }
+
+  @Composable
+  private fun TestFilesHost(
+    onTrash: (FileEntryItem) -> Unit = {},
+    onRename: (String) -> Unit = {},
+    onEmptyTrash: () -> Unit = {},
+    onBatchShare: () -> Unit = {},
+    onBatchTrash: () -> Unit = {},
+    onPinToggle: () -> Unit = {},
+    onAskDossier: () -> Unit = {},
+  ) {
+    var state by remember { mutableStateOf(sampleFilesUiState()) }
+    val snackbarHostState = remember { SnackbarHostState() }
+    FilesContent(
+      state = state,
+      contentPadding = PaddingValues(bottom = 84.dp),
+      snackbarHostState = snackbarHostState,
+      onOpenSettings = {},
+      onLensSelect = { lens -> state = state.copy(activeLens = lens) },
+      onToggleViewMode = {
+        val next = if (state.viewMode == FilesViewMode.LIST) FilesViewMode.GRID else FilesViewMode.LIST
+        state = state.copy(viewMode = next)
+      },
+      onSortSelect = {},
+      onBreadcrumbClick = {},
+      onFolderClick = {},
+      onFileClick = {},
+      onItemLongClick = { item -> state = state.copy(selectedPaths = setOf(item.relativePath)) },
+      onMoreClick = { item -> state = state.copy(actionSheetItem = item) },
+      onClearSelection = { state = state.copy(selectedPaths = emptySet()) },
+      onToggleSelectAll = {
+        val all = state.visibleSelectableItems.map { it.relativePath }.toSet()
+        state = state.copy(selectedPaths = if (state.selectedPaths.containsAll(all)) emptySet() else all)
+      },
+      onBatchShare = onBatchShare,
+      onBatchMove = {},
+      onBatchCopy = {},
+      onBatchTrash = onBatchTrash,
+      onTypeSelect = {},
+      onReviewReclaimable = {},
+      onDossierClick = { dossier -> state = state.copy(activeDossierId = dossier.id) },
+      onDossierBack = { state = state.copy(activeDossierId = null) },
+      onDossierTogglePin = onPinToggle,
+      onDossierRenameClick = {},
+      onDossierFilterSelect = { filter -> state = state.copy(activeDossierFilter = filter) },
+      onDossierAddToCalendar = {},
+      onAskAboutDossier = onAskDossier,
+      onEmptyTrashRequest = { state = state.copy(showEmptyTrashDialog = true) },
+      onRestoreTrash = {},
+      onDismissActionSheet = { state = state.copy(actionSheetItem = null) },
+      onSheetOpen = {},
+      onSheetShareClean = {},
+      onSheetShare = {},
+      onSheetRename = { item -> state = state.copy(actionSheetItem = null, renameTarget = item) },
+      onSheetMove = {},
+      onSheetCopy = {},
+      onSheetAddToDossier = {},
+      onSheetRemoveFromDossier = {},
+      onSheetDetails = {},
+      onSheetTrash = { item ->
+        onTrash(item)
+        state = state.copy(actionSheetItem = null)
+      },
+      onRenameConfirm = { _, newName ->
+        onRename(newName)
+        state = state.copy(renameTarget = null)
+      },
+      onRenameDismiss = { state = state.copy(renameTarget = null) },
+      onDetailsDismiss = {},
+      onAddToExistingDossier = { _, _ -> },
+      onCreateDossierWithItem = { _, _ -> },
+      onAddToDossierDismiss = {},
+      onRenameDossierConfirm = { _, _ -> },
+      onRenameDossierDismiss = {},
+      onPickerNavigateUp = {},
+      onPickerOpenFolder = {},
+      onPickerConfirm = {},
+      onPickerDismiss = {},
+      onEmptyTrashConfirm = {
+        onEmptyTrash()
+        state = state.copy(showEmptyTrashDialog = false)
+      },
+      onEmptyTrashDismiss = { state = state.copy(showEmptyTrashDialog = false) },
+    )
   }
 }
