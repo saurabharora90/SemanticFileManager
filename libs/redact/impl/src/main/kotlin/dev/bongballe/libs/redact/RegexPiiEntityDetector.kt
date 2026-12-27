@@ -1,13 +1,8 @@
 package dev.bongballe.libs.redact
 
 import dev.bongballe.libs.model.DocumentPage
-import dev.zacsweers.metro.AppScope
-import dev.zacsweers.metro.ContributesBinding
-import dev.zacsweers.metro.Inject
 
-@ContributesBinding(AppScope::class)
-@Inject
-class RegexPiiEntityDetector : PiiEntityDetector {
+internal class RegexPiiEntityDetector : PiiEntityDetector {
 
   override suspend fun detect(page: DocumentPage): List<RedactionRegion> {
     if (page.textBoxes.isEmpty()) return emptyList()
@@ -29,15 +24,26 @@ class RegexPiiEntityDetector : PiiEntityDetector {
     return regions
   }
 
-  internal fun detectAllPii(text: String): List<Pair<PiiKind, String>> {
-    val results = mutableListOf<Pair<PiiKind, String>>()
+  internal fun detectAllPii(text: String): List<Pair<PiiKind, String>> =
+    detectAllPiiSpans(text).map { it.kind to it.matchedText }
+
+  internal fun detectAllPiiSpans(text: String): List<DetectedEntitySpan> {
+    val results = mutableListOf<DetectedEntitySpan>()
     val matchedSpans = mutableListOf<IntRange>()
 
     fun record(kind: PiiKind, match: MatchResult) {
       val range = match.range
       if (matchedSpans.none { it.first <= range.last && range.first <= it.last }) {
         matchedSpans.add(range)
-        results.add(kind to match.value)
+        results.add(
+          DetectedEntitySpan(
+            kind = kind,
+            matchedText = match.value,
+            startOffset = range.first,
+            endOffset = range.last + 1,
+            confidence = 1.0f,
+          ),
+        )
       }
     }
 
