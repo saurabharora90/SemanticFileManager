@@ -75,21 +75,19 @@ fun SfmFilterChip(
 }
 
 /** Default slot composables for [SfmFilterChip]. */
-class SfmFilterChip private constructor() {
-  companion object {
-    @Composable
-    fun Label(
-      text: String,
-      selected: Boolean,
-      modifier: Modifier = Modifier,
-    ) {
-      val typography = MaterialTheme.typography
-      Text(
-        text = text,
-        style = if (selected) typography.labelLargeEmphasized else typography.labelLarge,
-        maxLines = 1,
-        modifier = modifier,
-      )
-    }
+object SfmFilterChipDefaults {
+  @Composable
+  fun Label(
+    text: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+  ) {
+    val typography = MaterialTheme.typography
+    Text(
+      text = text,
+      style = if (selected) typography.labelLargeEmphasized else typography.labelLarge,
+      maxLines = 1,
+      modifier = modifier,
+    )
   }
 }

@@ -40,20 +40,18 @@ fun SfmSectionHeader(
 }
 
 /** Default slot composables for [SfmSectionHeader]. */
-class SfmSectionHeader private constructor() {
-  companion object {
-    @Composable
-    fun Title(
-      text: String,
-      modifier: Modifier = Modifier,
-    ) {
-      Text(
-        text = text,
-        style = MaterialTheme.typography.titleSmallEmphasized,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = modifier.padding(horizontal = 4.dp, vertical = 4.dp),
-      )
-    }
+object SfmSectionHeaderDefaults {
+  @Composable
+  fun Title(
+    text: String,
+    modifier: Modifier = Modifier,
+  ) {
+    Text(
+      text = text,
+      style = MaterialTheme.typography.titleSmallEmphasized,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+      modifier = modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+    )
   }
 }
 

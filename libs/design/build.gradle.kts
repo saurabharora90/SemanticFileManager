@@ -22,7 +22,6 @@ dependencies {
   api(project(":libs:theme"))
 
   implementation(libs.androidx.core.ktx)
-  implementation(libs.compose.ui.tooling.preview)
 
   testImplementation(project(":libs:testing:screenshot"))
   testImplementation(libs.bundles.common.test)

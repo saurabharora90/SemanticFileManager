@@ -65,41 +65,39 @@ fun SfmCommandBar(
 }
 
 /** Default slot composables for [SfmCommandBar]. */
-class SfmCommandBar private constructor() {
-  companion object {
-    @Composable
-    fun Placeholder(
-      text: String,
-      modifier: Modifier = Modifier,
-    ) {
-      Text(
-        text = text,
-        style = MaterialTheme.typography.bodyLarge,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = modifier,
-      )
-    }
+object SfmCommandBarDefaults {
+  @Composable
+  fun Placeholder(
+    text: String,
+    modifier: Modifier = Modifier,
+  ) {
+    Text(
+      text = text,
+      style = MaterialTheme.typography.bodyLarge,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+      modifier = modifier,
+    )
+  }
 
-    @Composable
-    fun SearchIcon(modifier: Modifier = Modifier) {
-      Icon(
-        painter = painterResource(id = R.drawable.ic_design_search),
-        contentDescription = null,
-        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = modifier.size(22.dp),
-      )
-    }
+  @Composable
+  fun SearchIcon(modifier: Modifier = Modifier) {
+    Icon(
+      painter = painterResource(id = R.drawable.ic_design_search),
+      contentDescription = null,
+      tint = MaterialTheme.colorScheme.onSurfaceVariant,
+      modifier = modifier.size(22.dp),
+    )
+  }
 
-    @Composable
-    fun SparkleIcon(modifier: Modifier = Modifier) {
-      Icon(
-        painter = painterResource(id = R.drawable.ic_design_sparkle),
-        contentDescription = null,
-        tint = MaterialTheme.colorScheme.primary,
-        modifier = modifier.size(22.dp),
-      )
-    }
+  @Composable
+  fun SparkleIcon(modifier: Modifier = Modifier) {
+    Icon(
+      painter = painterResource(id = R.drawable.ic_design_sparkle),
+      contentDescription = null,
+      tint = MaterialTheme.colorScheme.primary,
+      modifier = modifier.size(22.dp),
+    )
   }
 }
