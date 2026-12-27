@@ -114,7 +114,7 @@ class AppGraphAndWorkTest {
   }
 
   @Test
-  fun indexWorker_retriesOnEmbeddingQuotaExceededAndStillRearmsObserver(): Unit = runBlocking {
+  fun indexWorker_retriesOnEmbeddingQuotaExceededWithoutOverwritingRetry(): Unit = runBlocking {
     val indexer = FakeDocumentIndexer(
       throwOnSync = EmbeddingQuotaExceededException("Quota hit", retryDelayMillis = 60_000L),
     )
@@ -133,7 +133,7 @@ class AppGraphAndWorkTest {
     assertThat(result).isEqualTo(ListenableWorker.Result.retry())
     assertThat(indexer.syncCount).isEqualTo(1)
     assertThat(storage.purgeCount).isEqualTo(0)
-    assertThat(observerRescheduled).isTrue()
+    assertThat(observerRescheduled).isFalse()
   }
 
   private fun buildWorker(

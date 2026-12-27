@@ -51,25 +51,35 @@ class IndexWorker(
 
     try {
       ensureNotificationChannel()
-      setForegroundSafely(createForegroundInfo(progressText = "Scanning documents..."))
+      val foregroundActive = setForegroundSafely(createForegroundInfo(progressText = "Scanning documents..."))
 
       val now = clockMillis()
       coroutineScope {
-        val progressJob = launch {
-          while (isActive) {
-            delay(NOTIFICATION_THROTTLE_MS)
-            val progress = documentIndexer.progress.value
-            if (progress is IndexProgress.Indexing && progress.totalCount > 0) {
-              val label = "Indexed ${progress.processedCount} of ${progress.totalCount} documents"
-              setForegroundSafely(
-                createForegroundInfo(
-                  progressText = label,
-                  processed = progress.processedCount,
-                  total = progress.totalCount,
-                ),
-              )
+        val progressJob = if (foregroundActive) {
+          launch {
+            var lastProcessed = -1
+            while (isActive) {
+              delay(NOTIFICATION_THROTTLE_MS)
+              val progress = documentIndexer.progress.value
+              if (progress is IndexProgress.Indexing &&
+                progress.totalCount > 0 &&
+                progress.processedCount != lastProcessed
+              ) {
+                lastProcessed = progress.processedCount
+                val label = "Indexed ${progress.processedCount} of ${progress.totalCount} documents"
+                val posted = setForegroundSafely(
+                  createForegroundInfo(
+                    progressText = label,
+                    processed = progress.processedCount,
+                    total = progress.totalCount,
+                  ),
+                )
+                if (!posted) break
+              }
             }
           }
+        } else {
+          null
         }
         try {
           documentIndexer.sync(
@@ -78,31 +88,30 @@ class IndexWorker(
             nowEpochMillis = now,
           )
         } finally {
-          progressJob.cancel()
+          progressJob?.cancel()
         }
       }
 
       fileStorage.purgeExpiredTrash(nowEpochMillis = now)
+      if (shouldRescheduleObserver && !isStopped) {
+        onRescheduleObserver()
+      }
       return Result.success()
     } catch (ce: CancellationException) {
       throw ce
     } catch (_: EmbeddingQuotaExceededException) {
       return Result.retry()
-    } finally {
-      if (shouldRescheduleObserver && !isStopped) {
-        onRescheduleObserver()
-      }
     }
   }
 
-  private suspend fun setForegroundSafely(info: ForegroundInfo) {
-    try {
-      setForeground(info)
-    } catch (ce: CancellationException) {
-      throw ce
-    } catch (_: IllegalStateException) {
-      // Allowed when foreground service start is restricted by OS background launch rules.
-    }
+  private suspend fun setForegroundSafely(info: ForegroundInfo): Boolean = try {
+    setForeground(info)
+    true
+  } catch (ce: CancellationException) {
+    throw ce
+  } catch (_: IllegalStateException) {
+    // Allowed when foreground service start is restricted by OS background launch rules.
+    false
   }
 
   private fun ensureNotificationChannel() {

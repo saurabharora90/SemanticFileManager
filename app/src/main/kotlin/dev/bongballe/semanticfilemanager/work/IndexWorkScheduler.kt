@@ -75,7 +75,7 @@ class IndexWorkScheduler(private val context: Context) {
         .build()
 
     WorkManager.getInstance(context)
-      .enqueueUniqueWork(UNIQUE_MEDIA_OBSERVER, ExistingWorkPolicy.REPLACE, request)
+      .enqueueUniqueWork(UNIQUE_MEDIA_OBSERVER, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
   }
 
   companion object {
