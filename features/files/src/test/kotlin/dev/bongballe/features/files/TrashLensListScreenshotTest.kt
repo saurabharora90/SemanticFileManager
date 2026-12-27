@@ -16,7 +16,7 @@ import org.robolectric.annotation.GraphicsMode
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(qualifiers = "w412dp-h915dp-xhdpi")
-class FilesScreenshotTest {
+class TrashLensListScreenshotTest {
 
   @get:Rule
   val composeTestRule = createComposeRule()
@@ -25,40 +25,10 @@ class FilesScreenshotTest {
   val roborazziRule = BongBalleRoborazziRule()
 
   @Test
-  fun files_folders_list() {
-    composeTestRule.setContent {
-      CompositionLocalProvider(LocalInspectionMode provides true) {
-        FilesFoldersListPreview()
-      }
-    }
-    composeTestRule.onRoot().captureRoboImage()
-  }
-
-  @Test
-  fun files_folders_grid() {
-    composeTestRule.setContent {
-      CompositionLocalProvider(LocalInspectionMode provides true) {
-        FilesFoldersGridPreview()
-      }
-    }
-    composeTestRule.onRoot().captureRoboImage()
-  }
-
-  @Test
-  fun files_action_sheet() {
-    composeTestRule.setContent {
-      CompositionLocalProvider(LocalInspectionMode provides true) {
-        FilesActionSheetPreview()
-      }
-    }
-    composeTestRule.onRoot().captureRoboImage()
-  }
-
-  @Test
   fun files_trash() {
     composeTestRule.setContent {
       CompositionLocalProvider(LocalInspectionMode provides true) {
-        FilesTrashPreview()
+        FilesTestHost(state = sampleFilesUiState(activeLens = FilesLens.TRASH))
       }
     }
     composeTestRule.onRoot().captureRoboImage()

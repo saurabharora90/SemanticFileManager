@@ -47,6 +47,7 @@ import dev.bongballe.libs.design.SfmBadgeTone
 import dev.bongballe.libs.design.SfmEmptyStateCard
 import dev.bongballe.libs.design.SfmOutlinedButton
 import dev.bongballe.libs.design.SfmSectionHeader
+import dev.bongballe.libs.design.SfmSectionHeaderDefaults
 import dev.bongballe.libs.design.SfmStatusBadge
 import dev.bongballe.libs.design.SfmTonalButton
 import dev.bongballe.libs.model.DocumentType
@@ -216,7 +217,7 @@ internal fun SectionHeaderRow(
   modifier: Modifier = Modifier,
 ) {
   SfmSectionHeader(
-    title = { SfmSectionHeader.Title(title) },
+    title = { SfmSectionHeaderDefaults.Title(title) },
     modifier = modifier,
   )
 }

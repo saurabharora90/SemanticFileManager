@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -27,8 +28,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.bongballe.libs.design.SfmChipRow
 import dev.bongballe.libs.design.SfmFilterChip
+import dev.bongballe.libs.design.SfmFilterChipDefaults
 import dev.bongballe.libs.design.SfmModalBottomSheet
 import dev.bongballe.libs.design.SfmTopBar
+import dev.bongballe.libs.design.SfmTopBarDefaults
 import dev.bongballe.libs.model.DocumentId
 import dev.zacsweers.metrox.viewmodel.metroViewModel
 import java.io.File
@@ -139,6 +142,7 @@ fun FilesScreen(
   )
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun FilesContent(
   state: FilesUiState,
@@ -328,9 +332,9 @@ private fun FilesHeaderRow(
 ) {
   SfmTopBar(
     modifier = modifier,
-    title = { SfmTopBar.Title("Files") },
+    title = { SfmTopBarDefaults.Title("Files") },
     actions = {
-      SfmTopBar.ActionPill {
+      SfmTopBarDefaults.ActionPill {
         if (showViewToggle) {
           val iconRes = if (viewMode == FilesViewMode.LIST) {
             R.drawable.ic_files_grid_view
@@ -338,14 +342,14 @@ private fun FilesHeaderRow(
             R.drawable.ic_files_list_view
           }
           val label = if (viewMode == FilesViewMode.LIST) "Switch to grid view" else "Switch to list view"
-          SfmTopBar.ActionButton(
+          SfmTopBarDefaults.ActionButton(
             iconRes = iconRes,
             contentDescription = label,
             onClick = onToggleViewMode,
           )
-          SfmTopBar.PillDivider()
+          SfmTopBarDefaults.PillDivider()
         }
-        SfmTopBar.SettingsButton(onClick = onOpenSettings)
+        SfmTopBarDefaults.SettingsButton(onClick = onOpenSettings)
       }
     },
   )
@@ -371,7 +375,7 @@ private fun LensChipRow(
     items(FilesLens.entries, key = { it.name }) { lens ->
       val selected = lens == activeLens
       SfmFilterChip(selected = selected, onClick = { onLensSelect(lens) }) {
-        SfmFilterChip.Label(text = lens.label, selected = selected)
+        SfmFilterChipDefaults.Label(text = lens.label, selected = selected)
       }
     }
   }

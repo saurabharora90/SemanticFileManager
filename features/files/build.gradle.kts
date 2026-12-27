@@ -32,7 +32,6 @@ dependencies {
   implementation(libs.androidx.lifecycle.runtime.ktx)
   implementation(libs.bundles.compose)
   implementation(libs.coil.compose)
-  implementation(libs.compose.ui.tooling.preview)
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.metrox.viewmodel)
   implementation(libs.metrox.viewmodel.compose)
