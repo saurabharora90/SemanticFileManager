@@ -26,11 +26,11 @@ dependencies {
   implementation(project(":libs:theme"))
   implementation(libs.androidx.activity.compose)
   implementation(libs.androidx.core.ktx)
+  implementation(libs.androidx.lifecycle.runtime.ktx)
   implementation(libs.bundles.compose)
   implementation(libs.bundles.compose.debug)
   implementation(libs.coil.compose)
   implementation(libs.kotlinx.coroutines.core)
-  implementation(libs.androidx.lifecycle.runtime.ktx)
   implementation(libs.metrox.viewmodel)
   implementation(libs.metrox.viewmodel.compose)
 

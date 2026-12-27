@@ -1,4 +1,6 @@
 <resources>
 
-    <style name="Theme.SemanticFileManager" parent="android:Theme.Material.Light.NoActionBar" />
+    <style name="Theme.SemanticFileManager" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/window_background</item>
+    </style>
 </resources>

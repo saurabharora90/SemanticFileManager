@@ -11,14 +11,25 @@ foundry {
   features {
     compose()
   }
+  android {
+    features {
+      snapshotTests()
+    }
+  }
 }
 
 dependencies {
   api(platform(libs.compose.bom))
+  api(libs.compose.foundation)
   api(libs.compose.material3)
   api(libs.compose.ui)
 
   implementation(libs.androidx.core.ktx)
   implementation(libs.compose.ui.tooling.preview)
-  implementation(libs.compose.ui.text.google.fonts)
+
+  testImplementation(libs.bundles.common.test)
+  testImplementation(libs.bundles.compose.test)
+  testImplementation(libs.robolectric)
+  testImplementation(libs.roborazzi)
+  testImplementation(libs.roborazzi.rule)
 }

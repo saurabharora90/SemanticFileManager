@@ -51,7 +51,7 @@ fun FileItem(
 @Preview(showBackground = true)
 @Composable
 internal fun FileItemPreview() {
-  SemanticFileManagerTheme {
+  SemanticFileManagerTheme(dynamicColor = false) {
     Column {
       FileItem(
         file = File("sample_file.txt"),
