@@ -31,6 +31,8 @@ internal class MlKitGenAiEmbedder(
 
   private val modelMutex = Mutex()
   private val closeLock = Any()
+  private var inFlightEmbeds = 0
+  private var pendingCloseModel: EmbeddingModel? = null
 
   @Volatile private var activeModel: EmbeddingModel? = null
 
@@ -43,7 +45,10 @@ internal class MlKitGenAiEmbedder(
       val models = EmbeddingGeneration.getEmbeddingModels()
       try {
         val selected = selectPreferredModel(models) ?: return false
-        selected.checkStatus() == FeatureStatus.AVAILABLE
+        val status = selected.checkStatus()
+        status == FeatureStatus.AVAILABLE ||
+          status == FeatureStatus.DOWNLOADABLE ||
+          status == FeatureStatus.DOWNLOADING
       } finally {
         models.forEach { it.closeQuietly() }
       }
@@ -70,42 +75,68 @@ internal class MlKitGenAiEmbedder(
   }
 
   override suspend fun embed(text: String, task: EmbeddingTask, title: String?): FloatArray {
-    val model =
+    val (model, outputDimension) =
       modelMutex.withLock {
         val existing = activeModel
-        if (existing != null && !isModelDeprecated(existing)) {
-          existing
-        } else {
-          acquireReadyModelLocked()
-            ?: error("ML Kit GenAI EmbeddingModel is unavailable on this device.")
+        val ready =
+          if (existing != null && !isModelDeprecated(existing)) {
+            existing
+          } else {
+            acquireReadyModelLocked()
+              ?: error("ML Kit GenAI EmbeddingModel is unavailable on this device.")
+          }
+        synchronized(closeLock) {
+          inFlightEmbeds += 1
+          ready to requestedOutputDimension
         }
       }
-    val outputDimension = requestedOutputDimension
-    val taskConfig = task.toTaskConfig(title)
-    val result =
-      embedWithBudgetAndRetry(
-        model = model,
-        rawText = text,
-        taskConfig = taskConfig,
-        outputDimension = outputDimension,
-      )
-    val normalized = VectorMath.l2Normalize(result.embedding.vector)
-    if (normalized.all { it == 0f } && normalized.isNotEmpty()) {
-      normalized[0] = 1.0f
+    return try {
+      val taskConfig = task.toTaskConfig(title)
+      val result =
+        embedWithBudgetAndRetry(
+          model = model,
+          rawText = text,
+          taskConfig = taskConfig,
+          outputDimension = outputDimension,
+        )
+      val normalized = VectorMath.l2Normalize(result.embedding.vector)
+      if (normalized.all { it == 0f } && normalized.isNotEmpty()) {
+        normalized[0] = 1.0f
+      }
+      normalized
+    } finally {
+      val deferredClose =
+        synchronized(closeLock) {
+          inFlightEmbeds -= 1
+          if (inFlightEmbeds == 0 && pendingCloseModel != null) {
+            val toClose = pendingCloseModel
+            pendingCloseModel = null
+            toClose
+          } else {
+            null
+          }
+        }
+      deferredClose?.closeQuietly()
     }
-    return normalized
   }
 
   override fun close() {
-    synchronized(closeLock) {
-      val model = activeModel
-      activeModel = null
-      resolvedDescriptor = null
-      requestedOutputDimension = null
-      if (model != null) {
-        model.closeQuietly()
+    val modelToCloseNow =
+      synchronized(closeLock) {
+        val model = activeModel
+        activeModel = null
+        resolvedDescriptor = null
+        requestedOutputDimension = null
+        if (model == null) {
+          null
+        } else if (inFlightEmbeds > 0) {
+          pendingCloseModel = model
+          null
+        } else {
+          model
+        }
       }
-    }
+    modelToCloseNow?.closeQuietly()
   }
 
   private suspend fun acquireReadyModelLocked(): EmbeddingModel? {
@@ -285,9 +316,14 @@ internal class MlKitGenAiEmbedder(
     return models.firstOrNull()
   }
 
-  private suspend fun isModelDeprecated(model: EmbeddingModel): Boolean = runCatching {
-    model.isDeprecated()
-  }.getOrDefault(false)
+  private suspend fun isModelDeprecated(model: EmbeddingModel): Boolean =
+    try {
+      model.isDeprecated()
+    } catch (ce: CancellationException) {
+      throw ce
+    } catch (_: GenAiException) {
+      false
+    }
 
   private fun extractRetryDelayMillis(exception: GenAiException): Long? {
     val delayDuration = runCatching { exception.retryDelay }.getOrNull() ?: return null
