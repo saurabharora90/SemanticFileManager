@@ -78,6 +78,16 @@ Do not use Dagger or Hilt.
 Dependency Guard fails CI when the libraries we ship change. After changing one on purpose, run
 `./gradlew dependencyGuardBaseline` and commit the updated list in `app/dependencies`.
 
+## Local Verification vs. CI
+
+Keep local Gradle runs scoped to affected modules and tests, and rely on `.github/workflows/ci.yml` for the full repository matrix on PRs.
+
+- **Build and test only what changed:** Run module-scoped tasks for touched modules (for example, `:<module>:compileDebugKotlin`, `:<module>:testDebugUnitTest --tests <AffectedTestClass>`, `:<module>:spotlessCheck`, and `:<module>:detekt`).
+- **Avoid slow repo-wide tasks locally unless directly relevant:**
+  - Skip `:app:lintDebug` and root `lintDebug` on routine edits (they transitively build and analyze release and unit-test lint models across every module); only run module-scoped lint when touching manifests, resources, or lint rules.
+  - Skip unscoped `spotlessCheck`, `ciDetekt`, `testReleaseUnitTest`, and `globalCiVerifyRoborazzi` for localized edits; run `:<module>:verifyRoborazziDebug` only when changing UI or screenshot tests, and `dependencyGuard` only when changing dependencies.
+  - For root build changes (`settings.gradle.kts`, `build.gradle.kts`, `gradle/libs.versions.toml`), run only the minimal representative build or test needed to verify the change locally and let CI validate the rest of the repo.
+
 ## Logging
 
 Use Square `logcat` (`com.squareup.logcat:logcat`) for all app logging.
