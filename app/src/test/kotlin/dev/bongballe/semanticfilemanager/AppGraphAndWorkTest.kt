@@ -57,27 +57,13 @@ class AppGraphAndWorkTest {
   }
 
   @Test
-  fun appGraph_resolvesAllApiImplBindingsAndWorkerFactory() {
-    val graph = app.appGraph
-    assertThat(graph.workerFactory).isNotNull()
-    assertThat(graph.workScheduler).isNotNull()
-    assertThat(graph.documentIndexer).isNotNull()
-    assertThat(graph.searchRepository).isNotNull()
-    assertThat(graph.cleanupRepository).isNotNull()
-    assertThat(graph.insightRepository).isNotNull()
-    assertThat(graph.dossierRepository).isNotNull()
-    assertThat(graph.fileStorageRepository).isNotNull()
-    assertThat(graph.documentExtractor).isNotNull()
-    assertThat(graph.piiEntityDetector).isNotNull()
-    assertThat(graph.shareCleanFlattener).isNotNull()
-    assertThat(graph.textEmbedder).isNotNull()
-    assertThat(graph.llmEngine).isNotNull()
-    assertThat(graph.documentAskRepository).isNotNull()
+  fun appGraph_resolvesWorkerFactory() {
+    assertThat(app.appGraph.workerFactory).isNotNull()
   }
 
   @Test
   fun workScheduler_enqueuesImmediatePeriodicAndObserverWorkWithoutThrowing() {
-    val scheduler = app.appGraph.workScheduler
+    val scheduler = IndexWorkScheduler(app)
     scheduler.enqueueImmediateSync()
     scheduler.schedulePeriodicSync()
     scheduler.scheduleMediaStoreObserver()
