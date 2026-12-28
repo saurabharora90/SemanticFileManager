@@ -47,7 +47,6 @@ class IndexWorkScheduler(private val context: Context) {
     val request =
       PeriodicWorkRequestBuilder<IndexWorker>(PERIODIC_INTERVAL_HOURS, TimeUnit.HOURS)
         .setConstraints(constraints)
-        .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, BACKOFF_DELAY_MINUTES, TimeUnit.MINUTES)
         .build()
 
     WorkManager.getInstance(context)

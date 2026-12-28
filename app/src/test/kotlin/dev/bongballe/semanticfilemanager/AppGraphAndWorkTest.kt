@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import androidx.work.ListenableWorker
+import androidx.work.WorkManager
 import androidx.work.WorkerFactory
 import androidx.work.WorkerParameters
 import androidx.work.testing.TestListenableWorkerBuilder
@@ -19,6 +20,7 @@ import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.IndexProgress
 import dev.bongballe.libs.model.ScanRoot
 import dev.bongballe.libs.model.TrashedDocument
+import dev.bongballe.semanticfilemanager.work.IndexWorkScheduler
 import dev.bongballe.semanticfilemanager.work.IndexWorker
 import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -71,6 +73,19 @@ class AppGraphAndWorkTest {
     assertThat(graph.textEmbedder).isNotNull()
     assertThat(graph.llmEngine).isNotNull()
     assertThat(graph.documentAskRepository).isNotNull()
+  }
+
+  @Test
+  fun workScheduler_enqueuesImmediatePeriodicAndObserverWorkWithoutThrowing() {
+    val scheduler = app.appGraph.workScheduler
+    scheduler.enqueueImmediateSync()
+    scheduler.schedulePeriodicSync()
+    scheduler.scheduleMediaStoreObserver()
+
+    val workManager = WorkManager.getInstance(app)
+    assertThat(workManager.getWorkInfosForUniqueWork(IndexWorkScheduler.UNIQUE_IMMEDIATE_SYNC).get()).isNotEmpty()
+    assertThat(workManager.getWorkInfosForUniqueWork(IndexWorkScheduler.UNIQUE_PERIODIC_SYNC).get()).isNotEmpty()
+    assertThat(workManager.getWorkInfosForUniqueWork(IndexWorkScheduler.UNIQUE_MEDIA_OBSERVER).get()).isNotEmpty()
   }
 
   @Test

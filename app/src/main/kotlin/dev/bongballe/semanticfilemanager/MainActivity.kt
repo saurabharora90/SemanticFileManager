@@ -1,7 +1,11 @@
 package dev.bongballe.semanticfilemanager
 
+import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
@@ -11,34 +15,32 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
-import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
-import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
-import androidx.navigation3.runtime.entryProvider
-import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
-import androidx.navigation3.ui.NavDisplay
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.bongballe.data.index.DocumentIndexer
 import dev.bongballe.features.browser.BrowserScreen
+import dev.bongballe.libs.design.SfmModalBottomSheet
 import dev.bongballe.libs.theme.SemanticFileManagerTheme
+import dev.bongballe.semanticfilemanager.navigation.rememberAppNavigationState
+import dev.bongballe.semanticfilemanager.ui.onboarding.OnboardingScreen
+import dev.bongballe.semanticfilemanager.ui.shell.AppShell
+import dev.bongballe.semanticfilemanager.work.IndexWorkScheduler
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.ContributesIntoMap
 import dev.zacsweers.metro.Inject
@@ -47,13 +49,16 @@ import dev.zacsweers.metrox.android.ActivityKey
 import dev.zacsweers.metrox.viewmodel.LocalMetroViewModelFactory
 import dev.zacsweers.metrox.viewmodel.MetroViewModelFactory
 
-data object RouteMain
-
 @ContributesIntoMap(AppScope::class, binding<Activity>())
 @ActivityKey
 @Inject
-class MainActivity(private val viewModelFactory: MetroViewModelFactory) : ComponentActivity() {
+class MainActivity(
+  private val viewModelFactory: MetroViewModelFactory,
+  private val documentIndexer: DocumentIndexer,
+  private val workScheduler: IndexWorkScheduler,
+) : ComponentActivity() {
 
+  @OptIn(ExperimentalMaterial3Api::class)
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge(
@@ -67,126 +72,96 @@ class MainActivity(private val viewModelFactory: MetroViewModelFactory) : Compon
       ),
     )
     window.isNavigationBarContrastEnforced = false
+
     setContent {
-      val backStack = remember { mutableStateListOf<Any>(RouteMain) }
+      val context = LocalContext.current
+      var hasAllFilesAccess by remember { mutableStateOf(Environment.isExternalStorageManager()) }
+      var showCommandSheet by remember { mutableStateOf(false) }
+      val isOfflineVerified = remember(context) { isInternetPermissionAbsent(context) }
+      val indexProgress by documentIndexer.progress.collectAsStateWithLifecycle()
+
+      LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        hasAllFilesAccess = Environment.isExternalStorageManager()
+      }
+
+      LaunchedEffect(hasAllFilesAccess) {
+        if (hasAllFilesAccess) {
+          workScheduler.enqueueImmediateSync()
+          workScheduler.schedulePeriodicSync()
+          workScheduler.scheduleMediaStoreObserver()
+        }
+      }
+
       CompositionLocalProvider(LocalMetroViewModelFactory provides viewModelFactory) {
         SemanticFileManagerTheme {
-          NavDisplay(
-            backStack = backStack,
-            onBack = { backStack.removeLastOrNull() },
-            entryDecorators = listOf(
-              rememberSaveableStateHolderNavEntryDecorator(),
-              rememberViewModelStoreNavEntryDecorator(),
-            ),
-            entryProvider = entryProvider {
-              entry<RouteMain> {
-                MainScreen()
+          if (!hasAllFilesAccess) {
+            OnboardingScreen(
+              onGrantAccessClick = { openAllFilesAccessSettings(context) },
+            )
+          } else {
+            val navigationState = rememberAppNavigationState()
+            AppShell(
+              navigationState = navigationState,
+              indexProgress = indexProgress,
+              isOfflineVerified = isOfflineVerified,
+              onOpenCommandSearch = { showCommandSheet = true },
+              onInspectPermissions = { openAppDetailsSettings(context) },
+              filesContent = { filesModifier -> BrowserScreen(modifier = filesModifier) },
+            )
+
+            if (showCommandSheet) {
+              SfmModalBottomSheet(onDismissRequest = { showCommandSheet = false }) {
+                Column(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp)
+                    .padding(bottom = 32.dp),
+                  verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  Text(
+                    text = "Search & Ask",
+                    style = MaterialTheme.typography.headlineSmallEmphasized,
+                  )
+                  Text(
+                    text = "Instant filename lookup, hybrid semantic search, and on-device Ask " +
+                      "will open from this bar in upcoming updates.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
               }
-            },
-          )
+            }
+          }
         }
       }
     }
   }
 }
 
-enum class AppTab {
-  Home,
-  Browse,
-  Settings,
-}
-
-@Composable
-fun MainScreen(modifier: Modifier = Modifier) {
-  var selectedTab by remember { mutableStateOf(AppTab.Home) }
-
-  Scaffold(
-    modifier = modifier,
-    bottomBar = {
-      NavigationBar {
-        NavigationBarItem(
-          selected = selectedTab == AppTab.Home,
-          onClick = { selectedTab = AppTab.Home },
-          icon = { Icon(painter = painterResource(id = R.drawable.ic_home), contentDescription = "Home") },
-          label = { Text("Home") },
-        )
-        NavigationBarItem(
-          selected = selectedTab == AppTab.Browse,
-          onClick = { selectedTab = AppTab.Browse },
-          icon = { Icon(painter = painterResource(id = R.drawable.ic_folder), contentDescription = "Browse") },
-          label = { Text("Browse") },
-        )
-        NavigationBarItem(
-          selected = selectedTab == AppTab.Settings,
-          onClick = { selectedTab = AppTab.Settings },
-          icon = { Icon(painter = painterResource(id = R.drawable.ic_settings), contentDescription = "Settings") },
-          label = { Text("Settings") },
-        )
-      }
-    },
-  ) { innerPadding ->
-    val contentModifier = Modifier.padding(innerPadding).fillMaxSize()
-    when (selectedTab) {
-      AppTab.Home -> HomeScreen(contentModifier)
-      AppTab.Browse -> FileManagerScreen(contentModifier)
-      AppTab.Settings -> SettingsScreen(contentModifier)
+private fun isInternetPermissionAbsent(context: Context): Boolean {
+  val packageInfo =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      context.packageManager.getPackageInfo(
+        context.packageName,
+        PackageManager.PackageInfoFlags.of(PackageManager.GET_PERMISSIONS.toLong()),
+      )
+    } else {
+      @Suppress("DEPRECATION")
+      context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
     }
-  }
+  return Manifest.permission.INTERNET !in packageInfo.requestedPermissions.orEmpty()
 }
 
-@Composable
-fun HomeScreen(modifier: Modifier = Modifier) {
-  Column(
-    modifier = modifier,
-    horizontalAlignment = Alignment.CenterHorizontally,
-    verticalArrangement = Arrangement.Center,
-  ) {
-    Text("Home Screen")
+private fun openAllFilesAccessSettings(context: Context) {
+  val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+    data = "package:${context.packageName}".toUri()
   }
+  context.startActivity(intent)
 }
 
-@Composable
-fun SettingsScreen(modifier: Modifier = Modifier) {
-  Column(
-    modifier = modifier,
-    horizontalAlignment = Alignment.CenterHorizontally,
-    verticalArrangement = Arrangement.Center,
-  ) {
-    Text("Settings Screen")
+private fun openAppDetailsSettings(context: Context) {
+  val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+    data = "package:${context.packageName}".toUri()
   }
-}
-
-@Composable
-fun FileManagerScreen(
-  modifier: Modifier = Modifier,
-) {
-  val context = LocalContext.current
-  var hasManageExternalStoragePermission by remember {
-    mutableStateOf(Environment.isExternalStorageManager())
-  }
-
-  LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-    hasManageExternalStoragePermission = Environment.isExternalStorageManager()
-  }
-
-  if (hasManageExternalStoragePermission) {
-    BrowserScreen(modifier = modifier)
-  } else {
-    Column(
-      modifier = modifier.fillMaxSize(),
-      horizontalAlignment = Alignment.CenterHorizontally,
-      verticalArrangement = Arrangement.Center,
-    ) {
-      Text("Permission required to access all files.")
-      Button(
-        onClick = {
-          val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
-          intent.data = "package:${context.packageName}".toUri()
-          context.startActivity(intent)
-        },
-      ) {
-        Text("Grant Permission")
-      }
-    }
-  }
+  context.startActivity(intent)
 }
