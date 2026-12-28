@@ -37,6 +37,7 @@ import dev.bongballe.data.index.DocumentIndexer
 import dev.bongballe.features.browser.BrowserScreen
 import dev.bongballe.libs.design.SfmModalBottomSheet
 import dev.bongballe.libs.theme.SemanticFileManagerTheme
+import dev.bongballe.semanticfilemanager.bugreport.BugReportHost
 import dev.bongballe.semanticfilemanager.navigation.rememberAppNavigationState
 import dev.bongballe.semanticfilemanager.ui.onboarding.OnboardingScreen
 import dev.bongballe.semanticfilemanager.ui.shell.AppShell
@@ -58,6 +59,7 @@ class MainActivity(
   private val viewModelFactory: MetroViewModelFactory,
   private val documentIndexer: DocumentIndexer,
   private val workScheduler: IndexWorkScheduler,
+  private val bugReportHost: BugReportHost,
 ) : ComponentActivity() {
 
   @OptIn(ExperimentalMaterial3Api::class)
@@ -141,6 +143,11 @@ class MainActivity(
               }
             }
           }
+
+          bugReportHost.Overlay(
+            activity = this@MainActivity,
+            indexProgress = indexProgress,
+          )
         }
       }
     }

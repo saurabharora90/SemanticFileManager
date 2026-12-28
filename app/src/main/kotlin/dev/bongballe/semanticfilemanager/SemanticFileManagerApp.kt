@@ -26,6 +26,7 @@ class SemanticFileManagerApp :
     super.onCreate()
     appGraph.appLifecycleMonitor.install()
     appGraph.logcatInitializer.install()
+    appGraph.bugReportHost.installOnAppStartup()
     appGraph.logcatInitializer.logAppStarted()
   }
 }
