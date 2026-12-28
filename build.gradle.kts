@@ -20,6 +20,11 @@ plugins {
 subprojects {
     // Foundry passes this to silence warnings on JDK 24+, but JDK 21 refuses to start with it
     tasks.withType<Test>().configureEach {
+        systemProperty(
+            "robolectric.dependency.repo.url",
+            System.getProperty("robolectric.dependency.repo.url")
+                ?: "https://maven-central.storage-download.googleapis.com/maven2",
+        )
         doFirst { jvmArgs = jvmArgs.orEmpty() - "--sun-misc-unsafe-memory-access=allow" }
     }
     plugins.withId("com.android.base") {
