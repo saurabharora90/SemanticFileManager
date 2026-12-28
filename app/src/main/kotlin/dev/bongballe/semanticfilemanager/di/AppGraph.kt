@@ -5,6 +5,7 @@ import android.content.Context
 import dev.bongballe.libs.base.DispatcherType
 import dev.bongballe.libs.base.qualifier.WithDispatcherType
 import dev.bongballe.libs.base.qualifier.WithScope
+import dev.bongballe.semanticfilemanager.LogcatInitializer
 import dev.bongballe.semanticfilemanager.work.SemanticFileManagerWorkerFactory
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.DependencyGraph
@@ -20,6 +21,7 @@ interface AppGraph :
   MetroAppComponentProviders,
   ViewModelGraph {
 
+  val logcatInitializer: LogcatInitializer
   val workerFactory: SemanticFileManagerWorkerFactory
 
   @Provides

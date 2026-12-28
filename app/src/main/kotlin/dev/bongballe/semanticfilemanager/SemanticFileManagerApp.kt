@@ -21,4 +21,9 @@ class SemanticFileManagerApp :
     get() = Configuration.Builder()
       .setWorkerFactory(appGraph.workerFactory)
       .build()
+
+  override fun onCreate() {
+    super.onCreate()
+    appGraph.logcatInitializer.install()
+  }
 }
