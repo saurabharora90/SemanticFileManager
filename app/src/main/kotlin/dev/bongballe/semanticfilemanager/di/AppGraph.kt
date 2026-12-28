@@ -10,6 +10,7 @@ import dev.bongballe.semanticfilemanager.work.SemanticFileManagerWorkerFactory
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.DependencyGraph
 import dev.zacsweers.metro.Provides
+import dev.zacsweers.metro.SingleIn
 import dev.zacsweers.metrox.android.MetroAppComponentProviders
 import dev.zacsweers.metrox.viewmodel.ViewModelGraph
 import kotlinx.coroutines.CoroutineDispatcher
@@ -27,6 +28,7 @@ interface AppGraph :
   @Provides
   fun provideApplicationContext(application: Application): Context = application
 
+  @SingleIn(AppScope::class)
   @Provides
   @WithScope(AppScope::class)
   fun providesApplicationCoroutineScope(
