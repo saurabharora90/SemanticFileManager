@@ -20,10 +20,14 @@ import dev.zacsweers.metro.ContributesBinding
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import kotlin.coroutines.CoroutineContext
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import logcat.LogPriority
+import logcat.asLog
+import logcat.logcat
 
 /**
  * Grounded on-device RAG repository backed by [SearchRepository] and [LlmEngine].
@@ -68,9 +72,15 @@ class DefaultDocumentAskRepository(
         )
       }
 
+      val startMark = TimeSource.Monotonic.markNow()
+      logcat(LogPriority.INFO) {
+        "Ask started: scopedToDossier=${dossierId != null}, maxContextChunks=$maxContextChunks"
+      }
+
       val availability = llmEngine.checkAvailability()
       if (availability !is LlmAvailability.Ready) {
         val reason = availability.toReasonString()
+        logcat(LogPriority.WARN) { "Ask skipped because LLM unavailable: $reason" }
         return@withContext AskAnswer(
           answer = reason,
           citations = emptyList(),
@@ -81,6 +91,7 @@ class DefaultDocumentAskRepository(
 
       val hits = retrieveContextHits(trimmed, dossierId, maxContextChunks)
       if (hits.isEmpty()) {
+        logcat(LogPriority.INFO) { "Ask found 0 matching local documents" }
         return@withContext AskAnswer(
           answer = "No matching local documents were found for this question.",
           citations = emptyList(),
@@ -106,15 +117,21 @@ class DefaultDocumentAskRepository(
         val referencedIndices = extractReferencedCitationIndices(parsed.answer, parsed.cards)
         val matchedCitations = allCitations.filter { it.index in referencedIndices }
         val usedCitations = matchedCitations.ifEmpty { allCitations }
+        val isGrounded = matchedCitations.isNotEmpty()
+        logcat(LogPriority.INFO) {
+          "Ask completed: citations=${usedCitations.size}, cards=${parsed.cards.size}, " +
+            "grounded=$isGrounded, elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
+        }
         AskAnswer(
           answer = parsed.answer.ifBlank { rawOutput.trim() },
           citations = usedCitations,
           cards = parsed.cards,
-          isGrounded = matchedCitations.isNotEmpty(),
+          isGrounded = isGrounded,
         )
       } catch (ce: CancellationException) {
         throw ce
       } catch (e: Exception) {
+        logcat(LogPriority.ERROR) { "Ask generation failed: ${e.asLog()}" }
         val reason = e.message?.takeIf { it.isNotBlank() } ?: "On-device inference failed."
         AskAnswer(
           answer = "Could not generate an answer: $reason",
@@ -131,9 +148,12 @@ class DefaultDocumentAskRepository(
     latestId: DocumentId,
   ): DocumentComparison =
     withContext(ioContext) {
+      val startMark = TimeSource.Monotonic.markNow()
+      logcat(LogPriority.INFO) { "Version comparison started" }
       val availability = llmEngine.checkAvailability()
       if (availability !is LlmAvailability.Ready) {
         val reason = availability.toReasonString()
+        logcat(LogPriority.WARN) { "Version comparison skipped because LLM unavailable: $reason" }
         return@withContext DocumentComparison(
           previousDocumentId = previousId,
           latestDocumentId = latestId,
@@ -175,6 +195,10 @@ class DefaultDocumentAskRepository(
             .filter { it.isNotEmpty() }
         val summary = lines.firstOrNull { !it.startsWith("-") && !it.startsWith("*") && !it.startsWith("•") }
           ?: raw.trim()
+        logcat(LogPriority.INFO) {
+          "Version comparison completed: keyChanges=${bulletLines.size}, " +
+            "elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
+        }
         DocumentComparison(
           previousDocumentId = previousId,
           latestDocumentId = latestId,
@@ -185,6 +209,7 @@ class DefaultDocumentAskRepository(
       } catch (ce: CancellationException) {
         throw ce
       } catch (e: Exception) {
+        logcat(LogPriority.ERROR) { "Version comparison failed: ${e.asLog()}" }
         val reason = e.message?.takeIf { it.isNotBlank() } ?: "Document comparison failed."
         DocumentComparison(
           previousDocumentId = previousId,
@@ -228,7 +253,8 @@ class DefaultDocumentAskRepository(
         candidate?.takeIf { it.isNotBlank() }
       } catch (ce: CancellationException) {
         throw ce
-      } catch (_: Exception) {
+      } catch (e: Exception) {
+        logcat(LogPriority.WARN) { "Dossier label suggestion failed: ${e.asLog()}" }
         null
       }
     }
@@ -328,7 +354,11 @@ class DefaultDocumentAskRepository(
     val jsonEnd = unfenced.lastIndexOf('}')
     if (jsonStart >= 0 && jsonEnd > jsonStart) {
       val candidate = unfenced.substring(jsonStart, jsonEnd + 1)
-      val decoded = runCatching { json.decodeFromString<AskUiResponse>(candidate) }.getOrNull()
+      val decoded = runCatching { json.decodeFromString<AskUiResponse>(candidate) }
+        .onFailure { e ->
+          logcat(LogPriority.WARN) { "Ask JSON decode failed; falling back to plain text: ${e.asLog()}" }
+        }
+        .getOrNull()
       if (decoded != null && decoded.answer.isNotBlank()) {
         return decoded
       }

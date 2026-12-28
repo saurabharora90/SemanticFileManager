@@ -4,6 +4,8 @@ import dev.bongballe.data.embedding.VectorMath
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.Dossier
 import java.util.Locale
+import logcat.LogPriority
+import logcat.logcat
 
 internal interface DossierClusterer {
   fun buildDossiers(
@@ -44,13 +46,18 @@ internal class EmbeddingDossierClusterer(
     val fallbackClusters = clusterByCategoryFallback(unclusteredDocs, chunksByDoc)
 
     val allCandidateClusters = embeddingClusters + fallbackClusters
-    return reconcileWithExisting(
+    val reconciled = reconcileWithExisting(
       candidateClusters = allCandidateClusters,
       docsById = docsById,
       chunksByDoc = chunksByDoc,
       existingDossiers = existingDossiers,
       activeDocIds = activeDocIds,
     )
+    logcat(LogPriority.DEBUG) {
+      "Dossier clustering complete: docs=${documents.size}, embeddingClusters=${embeddingClusters.size}, " +
+        "fallbackClusters=${fallbackClusters.size}, finalDossiers=${reconciled.size}"
+    }
+    return reconciled
   }
 
   private fun clusterByEmbeddings(documents: List<IndexedDocument>): List<List<DocumentId>> {

@@ -11,6 +11,9 @@ import dev.zacsweers.metro.ContributesBinding
 import dev.zacsweers.metro.Inject
 import java.io.File
 import java.io.IOException
+import logcat.LogPriority
+import logcat.asLog
+import logcat.logcat
 
 /**
  * Computes EXIF-orientation-normalized 64-bit dHash and pixel dimensions for image files.
@@ -25,7 +28,10 @@ class AndroidBitmapImageFingerprinter : ImageFingerprinter {
     BitmapFactory.decodeFile(file.absolutePath, bounds)
     val rawWidth = bounds.outWidth
     val rawHeight = bounds.outHeight
-    if (rawWidth <= 0 || rawHeight <= 0) return null
+    if (rawWidth <= 0 || rawHeight <= 0) {
+      logcat(LogPriority.WARN) { "Failed to decode image bounds: ${file.name}" }
+      return null
+    }
 
     val orientation = readExifOrientation(file)
     val (orientedWidth, orientedHeight) = orientedDimensions(rawWidth, rawHeight, orientation)
@@ -34,7 +40,11 @@ class AndroidBitmapImageFingerprinter : ImageFingerprinter {
       inSampleSize = computeInSampleSize(rawWidth, rawHeight, MAX_DECODE_DIMENSION)
       inPreferredConfig = Bitmap.Config.ARGB_8888
     }
-    val decoded = BitmapFactory.decodeFile(file.absolutePath, decodeOptions) ?: return null
+    val decoded = BitmapFactory.decodeFile(file.absolutePath, decodeOptions)
+    if (decoded == null) {
+      logcat(LogPriority.WARN) { "Failed to decode image bitmap for fingerprint: ${file.name}" }
+      return null
+    }
     var oriented: Bitmap? = null
     return try {
       oriented = applyExifOrientation(decoded, orientation)
@@ -74,7 +84,8 @@ class AndroidBitmapImageFingerprinter : ImageFingerprinter {
         ExifInterface.TAG_ORIENTATION,
         ExifInterface.ORIENTATION_NORMAL,
       )
-    } catch (_: IOException) {
+    } catch (e: IOException) {
+      logcat(LogPriority.DEBUG) { "Failed to read EXIF orientation for ${file.name}: ${e.asLog()}" }
       ExifInterface.ORIENTATION_NORMAL
     }
 

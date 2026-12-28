@@ -24,6 +24,8 @@ class SemanticFileManagerApp :
 
   override fun onCreate() {
     super.onCreate()
+    appGraph.appLifecycleMonitor.install()
     appGraph.logcatInitializer.install()
+    appGraph.logcatInitializer.logAppStarted()
   }
 }

@@ -48,6 +48,8 @@ import dev.zacsweers.metro.binding
 import dev.zacsweers.metrox.android.ActivityKey
 import dev.zacsweers.metrox.viewmodel.LocalMetroViewModelFactory
 import dev.zacsweers.metrox.viewmodel.MetroViewModelFactory
+import logcat.LogPriority
+import logcat.logcat
 
 @ContributesIntoMap(AppScope::class, binding<Activity>())
 @ActivityKey
@@ -81,11 +83,18 @@ class MainActivity(
       val indexProgress by documentIndexer.progress.collectAsStateWithLifecycle()
 
       LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        hasAllFilesAccess = Environment.isExternalStorageManager()
+        val currentAccess = Environment.isExternalStorageManager()
+        if (currentAccess != hasAllFilesAccess) {
+          logcat(LogPriority.INFO) {
+            "All files access changed on resume: $hasAllFilesAccess -> $currentAccess"
+          }
+          hasAllFilesAccess = currentAccess
+        }
       }
 
       LaunchedEffect(hasAllFilesAccess) {
         if (hasAllFilesAccess) {
+          logcat(LogPriority.INFO) { "Scheduling immediate, periodic, and MediaStore observer sync" }
           workScheduler.enqueueImmediateSync()
           workScheduler.schedulePeriodicSync()
           workScheduler.scheduleMediaStoreObserver()

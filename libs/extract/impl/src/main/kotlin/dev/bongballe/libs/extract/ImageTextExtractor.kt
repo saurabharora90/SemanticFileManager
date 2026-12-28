@@ -11,6 +11,9 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.util.Locale
+import logcat.LogPriority
+import logcat.asLog
+import logcat.logcat
 
 /**
  * Extracts text and normalized [dev.bongballe.libs.model.TextBox] coordinates from image files
@@ -33,16 +36,26 @@ internal class ImageTextExtractor(
     if (pageRange != null && 1 !in pageRange) {
       return emptyList()
     }
-    val bitmap = decodeOrientedBoundedBitmap(file, MAX_OCR_DIMENSION_PX) ?: return emptyList()
+    val bitmap = decodeOrientedBoundedBitmap(file, MAX_OCR_DIMENSION_PX)
+    if (bitmap == null) {
+      logcat(LogPriority.WARN) { "Failed to decode image bitmap: ${file.name}" }
+      return emptyList()
+    }
     return try {
       val shouldSkip = gateNonScreenshotPhotos &&
         !bypassPhotoFilter &&
         !isScreenshotPath(file) &&
         !looksLikeDocumentOrScan(bitmap)
       if (shouldSkip) {
+        logcat(LogPriority.DEBUG) {
+          "Skipped non-document photo for OCR: ${file.name} (${bitmap.width}x${bitmap.height})"
+        }
         return emptyList()
       }
       val ocr = ocrRecognizer.recognize(bitmap)
+      logcat(LogPriority.DEBUG) {
+        "Image OCR complete: ${file.name}, chars=${ocr.text.length}, boxes=${ocr.textBoxes.size}"
+      }
       listOf(
         DocumentPage(
           pageNumber = 1,
@@ -114,7 +127,8 @@ internal class ImageTextExtractor(
           ExifInterface.TAG_ORIENTATION,
           ExifInterface.ORIENTATION_NORMAL,
         )
-      } catch (_: IOException) {
+      } catch (e: IOException) {
+        logcat(LogPriority.DEBUG) { "Failed to read EXIF orientation for ${file.name}: ${e.asLog()}" }
         ExifInterface.ORIENTATION_NORMAL
       }
       val oriented = applyExifOrientation(decoded, orientation)

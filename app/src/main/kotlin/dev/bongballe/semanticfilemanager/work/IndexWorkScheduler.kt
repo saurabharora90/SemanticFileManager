@@ -14,6 +14,8 @@ import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import java.util.concurrent.TimeUnit
+import logcat.LogPriority
+import logcat.logcat
 
 @SingleIn(AppScope::class)
 @Inject
@@ -32,6 +34,7 @@ class IndexWorkScheduler(private val context: Context) {
         .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, BACKOFF_DELAY_MINUTES, TimeUnit.MINUTES)
         .build()
 
+    logcat(LogPriority.DEBUG) { "Enqueuing immediate sync (excludedDirs=${excludedRelativeDirs.size})" }
     WorkManager.getInstance(context)
       .enqueueUniqueWork(UNIQUE_IMMEDIATE_SYNC, ExistingWorkPolicy.KEEP, request)
   }
@@ -49,6 +52,7 @@ class IndexWorkScheduler(private val context: Context) {
         .setConstraints(constraints)
         .build()
 
+    logcat(LogPriority.DEBUG) { "Scheduling periodic sync (every ${PERIODIC_INTERVAL_HOURS}h, charging+idle)" }
     WorkManager.getInstance(context)
       .enqueueUniquePeriodicWork(UNIQUE_PERIODIC_SYNC, ExistingPeriodicWorkPolicy.KEEP, request)
   }
@@ -73,6 +77,7 @@ class IndexWorkScheduler(private val context: Context) {
         .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, BACKOFF_DELAY_MINUTES, TimeUnit.MINUTES)
         .build()
 
+    logcat(LogPriority.DEBUG) { "Scheduling MediaStore observer sync" }
     WorkManager.getInstance(context)
       .enqueueUniqueWork(UNIQUE_MEDIA_OBSERVER, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
   }

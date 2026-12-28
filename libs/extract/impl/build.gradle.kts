@@ -22,6 +22,7 @@ dependencies {
   implementation(libs.androidx.core.ktx)
   implementation(libs.androidx.exifinterface)
   implementation(libs.kotlinx.coroutines.core)
+  implementation(libs.logcat)
   implementation(libs.mlkit.text.recognition)
 
   testImplementation(libs.bundles.common.test)

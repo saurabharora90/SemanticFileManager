@@ -15,6 +15,8 @@ import androidx.core.graphics.createBitmap
 import dev.bongballe.libs.model.DocumentPage
 import java.io.File
 import java.io.FileNotFoundException
+import logcat.LogPriority
+import logcat.logcat
 
 internal interface PdfDocumentBackend {
   fun pageCount(file: File): Int
@@ -46,10 +48,13 @@ internal object AndroidPdfDocumentBackend : PdfDocumentBackend {
   ): List<DocumentPage> =
     ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+        logcat(LogPriority.DEBUG) { "PDF extract via PdfRenderer (API 35+): ${file.name}, range=$pageRange" }
         extractPagesV(fd, pageRange, ocrRecognizer)
       } else if (SdkExtensions.getExtensionVersion(Build.VERSION_CODES.S) >= MIN_S_EXTENSION) {
+        logcat(LogPriority.DEBUG) { "PDF extract via PdfRendererPreV (S-ext >= 13): ${file.name}, range=$pageRange" }
         extractPagesPreV(fd, pageRange, ocrRecognizer)
       } else {
+        logcat(LogPriority.DEBUG) { "PDF extract via Render+OCR fallback: ${file.name}, range=$pageRange" }
         // On API 31-34 without SDK Extension S >= 13, fall back to rendering + bundled OCR.
         extractPagesViaRenderOcr(fd, pageRange, ocrRecognizer)
       }
@@ -101,6 +106,7 @@ internal object AndroidPdfDocumentBackend : PdfDocumentBackend {
           if (nativeText.isNotBlank()) {
             DocumentPage(pageNumber = pageNumber, text = nativeText)
           } else {
+            logcat(LogPriority.DEBUG) { "PDF page $pageNumber has blank native text; falling back to OCR" }
             ocrPdfPage(pageNumber, page.width, page.height, ocrRecognizer) { bitmap ->
               page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
             }
@@ -123,6 +129,7 @@ internal object AndroidPdfDocumentBackend : PdfDocumentBackend {
           if (nativeText.isNotBlank()) {
             DocumentPage(pageNumber = pageNumber, text = nativeText)
           } else {
+            logcat(LogPriority.DEBUG) { "PDF page $pageNumber has blank native text; falling back to OCR" }
             val params = RenderParams.Builder(RenderParams.RENDER_MODE_FOR_DISPLAY).build()
             ocrPdfPage(pageNumber, page.width, page.height, ocrRecognizer) { bitmap ->
               page.render(bitmap, null, null, params)
@@ -141,6 +148,9 @@ internal object AndroidPdfDocumentBackend : PdfDocumentBackend {
   ): DocumentPage {
     val (width, height) = PdfTextExtractor.computeRenderDimensions(pageWidth, pageHeight)
     if (width <= 0 || height <= 0) {
+      logcat(LogPriority.WARN) {
+        "Invalid PDF page $pageNumber dimensions: raw=${pageWidth}x$pageHeight, rendered=${width}x$height"
+      }
       return DocumentPage(pageNumber = pageNumber, text = "")
     }
     val bitmap = createBitmap(width, height)

@@ -16,10 +16,14 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import logcat.LogPriority
+import logcat.asLog
+import logcat.logcat
 
 /**
  * In-process on-device LLM engine powered by LiteRT-LM (Gemma 4 E2B).
@@ -61,17 +65,21 @@ internal constructor(
   override suspend fun checkAvailability(): LlmAvailability {
     if (!capabilityChecker.isTier2Supported()) {
       val ramGb = capabilityChecker.totalRamBytes() / 1_000_000_000.0
+      logcat(LogPriority.DEBUG) { "LLM unsupported: RAM ${"%.1f".format(ramGb)} GB < 5.4 GB" }
       return LlmAvailability.DeviceUnsupported(
         reason = "Device RAM (${"%.1f".format(ramGb)} GB) is below the 5.4 GB minimum for Gemma 4 E2B.",
       )
     }
     val modelFile = modelFileProvider()
     if (!modelFile.exists() || modelFile.length() <= 0L) {
+      logcat(LogPriority.DEBUG) { "LLM model missing at ${modelFile.absolutePath}" }
       return LlmAvailability.ModelNotInstalled(expectedPath = modelFile.absolutePath)
     }
+    val backendLabel = activeBackendName ?: "GPU/CPU"
+    logcat(LogPriority.DEBUG) { "LLM ready: backend=$backendLabel" }
     return LlmAvailability.Ready(
       modelName = DEFAULT_MODEL_DISPLAY_NAME,
-      backend = activeBackendName ?: "GPU/CPU",
+      backend = backendLabel,
     )
   }
 
@@ -90,10 +98,14 @@ internal constructor(
     }
 
     val boundedMaxTokens = maxOutputTokens.coerceAtLeast(1)
+    val startMark = TimeSource.Monotonic.markNow()
+    logcat(LogPriority.DEBUG) {
+      "LLM generate started: promptChars=${prompt.length}, maxOutputTokens=$boundedMaxTokens"
+    }
     var attempt = 0
     while (true) {
       try {
-        return withContext(engineDispatcher) {
+        val output = withContext(engineDispatcher) {
           val engine = getOrInitializeEngineLocked(modelFileProvider(), cacheDirProvider())
           val config =
             ConversationConfig(
@@ -107,15 +119,23 @@ internal constructor(
             conversation.sendMessage(prompt, maxOutputToken = boundedMaxTokens).toString().trim()
           }
         }
+        logcat(LogPriority.INFO) {
+          "LLM generate completed: backend=$activeBackendName, outputChars=${output.length}, " +
+            "elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
+        }
+        return output
       } catch (ce: CancellationException) {
         throw ce
       } catch (e: RuntimeException) {
         val isTransientBusy = e.message?.contains("busy", ignoreCase = true) == true
         if (!isTransientBusy || attempt >= MAX_BUSY_RETRIES) {
+          logcat(LogPriority.ERROR) { "LLM generate failed: ${e.asLog()}" }
           throw e
         }
         attempt += 1
-        sleep(BASE_BUSY_DELAY_MS shl (attempt - 1))
+        val delayMs = BASE_BUSY_DELAY_MS shl (attempt - 1)
+        logcat(LogPriority.WARN) { "LLM engine busy, retrying attempt=$attempt delayMs=$delayMs" }
+        sleep(delayMs)
       }
     }
   }
@@ -123,6 +143,7 @@ internal constructor(
   override fun close() {
     if (!closed.compareAndSet(false, true)) return
     if (!engineExecutorLazy.isInitialized()) return
+    logcat(LogPriority.INFO) { "Closing LiteRtLmEngine" }
     val executor = engineExecutorLazy.value
     // Serialize native Engine.close() onto the single-thread engineExecutor so any in-flight
     // generate() finishes cleanly before teardown, then shut down the executor.
@@ -157,6 +178,8 @@ internal constructor(
     )
     var lastError: Throwable? = null
     for ((name, backend) in candidates) {
+      val initStart = TimeSource.Monotonic.markNow()
+      logcat(LogPriority.INFO) { "Initializing LiteRT-LM engine on backend=$name" }
       try {
         val config =
           EngineConfig(
@@ -168,11 +191,18 @@ internal constructor(
         engine.initialize()
         initializedEngine = engine
         activeBackendName = name
+        logcat(LogPriority.INFO) {
+          "LiteRT-LM engine initialized on backend=$name, elapsedMs=${initStart.elapsedNow().inWholeMilliseconds}"
+        }
         return engine
       } catch (t: Throwable) {
         // Per LiteRT-LM contract, do NOT call close() on an engine whose initialize() threw.
+        logcat(LogPriority.WARN) { "LiteRT-LM $name init failed: ${t.asLog()}" }
         lastError = t
       }
+    }
+    logcat(LogPriority.ERROR) {
+      "Failed to initialize LiteRT-LM engine on GPU and CPU: ${lastError?.asLog()}"
     }
     throw IllegalStateException(
       "Failed to initialize LiteRT-LM engine on GPU and CPU: ${lastError?.message}",

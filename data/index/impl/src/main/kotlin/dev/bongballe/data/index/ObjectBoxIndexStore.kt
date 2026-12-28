@@ -28,6 +28,8 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import logcat.LogPriority
+import logcat.logcat
 
 /**
  * Metro `@SingleIn(AppScope::class)` holder for the module-internal [ObjectBoxIndexStore], keeping
@@ -76,6 +78,10 @@ internal class ObjectBoxIndexStore private constructor(
       .build(),
     ioContext = ioContext,
   )
+
+  init {
+    logcat(LogPriority.INFO) { "Opened ObjectBoxIndexStore" }
+  }
 
   private val json = Json { ignoreUnknownKeys = true }
   private val fingerprintBox: Box<FingerprintEntity> = boxStore.boxFor()
@@ -167,7 +173,13 @@ internal class ObjectBoxIndexStore private constructor(
   }
 
   override fun nearestChunks(queryVector: FloatArray, maxResults: Int): List<Pair<IndexedChunk, Float>> {
-    if (maxResults <= 0 || queryVector.size != HNSW_VECTOR_DIMENSIONS) return emptyList()
+    if (maxResults <= 0) return emptyList()
+    if (queryVector.size != HNSW_VECTOR_DIMENSIONS) {
+      logcat(LogPriority.WARN) {
+        "nearestChunks dimension mismatch: expected=$HNSW_VECTOR_DIMENSIONS, actual=${queryVector.size}"
+      }
+      return emptyList()
+    }
     return chunkBox.query(ChunkEntity_.vector.nearestNeighbors(queryVector, maxResults)).build().use { query ->
       query.findWithScores().mapNotNull { scored ->
         val entity = scored.get()
@@ -362,13 +374,19 @@ internal class ObjectBoxIndexStore private constructor(
     if (flowsHydrated) return
     synchronized(stateLock) {
       if (flowsHydrated) return
-      insightsFlow.value = readInsightsFromDb()
-      dossiersFlow.value = readDossiersFromDb()
+      val insights = readInsightsFromDb()
+      val dossiers = readDossiersFromDb()
+      insightsFlow.value = insights
+      dossiersFlow.value = dossiers
       flowsHydrated = true
+      logcat(LogPriority.DEBUG) {
+        "Hydrated ObjectBoxIndexStore flows: insights=${insights.size}, dossiers=${dossiers.size}"
+      }
     }
   }
 
   override fun close() {
+    logcat(LogPriority.INFO) { "Closing ObjectBoxIndexStore" }
     boxStore.close()
   }
 

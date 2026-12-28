@@ -20,6 +20,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import logcat.LogPriority
+import logcat.logcat
 
 @Serializable
 sealed interface AppRoute : NavKey {
@@ -80,8 +82,10 @@ class AppNavigationState(
       while (stack.size > 1) {
         stack.removeAt(stack.lastIndex)
       }
+      logcat(LogPriority.DEBUG) { "Navigation reselectTab: $tab" }
       _reselectEvents.tryEmit(tab)
     } else {
+      logcat(LogPriority.DEBUG) { "Navigation selectTab: $selectedTab -> $tab" }
       selectedTab = tab
     }
   }
@@ -94,6 +98,7 @@ class AppNavigationState(
     }
     val stack = activeStack()
     if (stack.lastOrNull() != route) {
+      logcat(LogPriority.DEBUG) { "Navigation navigate: ${route::class.simpleName}" }
       stack.add(route)
     }
   }
@@ -101,10 +106,14 @@ class AppNavigationState(
   fun goBack(): Boolean {
     val stack = activeStack()
     if (stack.size > 1) {
-      stack.removeAt(stack.lastIndex)
+      val popped = stack.removeAt(stack.lastIndex)
+      logcat(LogPriority.DEBUG) {
+        "Navigation goBack: popped=${popped::class.simpleName}, current=${stack.last()::class.simpleName}"
+      }
       return true
     }
     if (selectedTab != startTab) {
+      logcat(LogPriority.DEBUG) { "Navigation goBack: switching tab $selectedTab -> $startTab" }
       selectedTab = startTab
       return true
     }

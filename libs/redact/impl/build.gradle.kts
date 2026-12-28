@@ -22,6 +22,7 @@ dependencies {
   implementation(project(":libs:base"))
   implementation(libs.androidx.core.ktx)
   implementation(libs.kotlinx.coroutines.core)
+  implementation(libs.logcat)
 
   testImplementation(libs.androidx.exifinterface)
   testImplementation(libs.bundles.common.test)

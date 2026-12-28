@@ -23,6 +23,7 @@ import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import java.io.IOException
 import kotlin.coroutines.CoroutineContext
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,6 +32,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import logcat.LogPriority
+import logcat.asLog
+import logcat.logcat
 
 @SingleIn(AppScope::class)
 @ContributesBinding(AppScope::class)
@@ -81,9 +85,16 @@ internal constructor(
   ): IndexProgress.Completed =
     syncMutex.withLock {
       withContext(ioContext) {
+        val startMark = TimeSource.Monotonic.markNow()
+        logcat(LogPriority.INFO) {
+          "Index sync started: roots=$roots, excludedDirs=${excludedRelativeDirs.size}"
+        }
         try {
           // Resolve active embedder backend BEFORE reading/comparing IndexFingerprint.
           val descriptor = embedder.resolveDescriptor()
+          logcat(LogPriority.INFO) {
+            "Index sync using embedder: signature=${descriptor.modelSignature}, dimension=${descriptor.dimension}"
+          }
           val targetFingerprint = IndexFingerprint(
             indexVersion = CURRENT_INDEX_VERSION,
             embedderSignature = descriptor.modelSignature,
@@ -93,6 +104,13 @@ internal constructor(
           )
           val existingFingerprint = store.readFingerprint()
           if (existingFingerprint != null && existingFingerprint.requiresReindexComparedTo(targetFingerprint)) {
+            logcat(LogPriority.WARN) {
+              "Index fingerprint mismatch, clearing index for reindex: " +
+                "old=(v=${existingFingerprint.indexVersion}, sig=${existingFingerprint.embedderSignature}, " +
+                "dim=${existingFingerprint.embeddingDimension}) " +
+                "new=(v=${targetFingerprint.indexVersion}, sig=${targetFingerprint.embedderSignature}, " +
+                "dim=${targetFingerprint.embeddingDimension})"
+            }
             store.clearAll()
           }
 
@@ -118,6 +136,9 @@ internal constructor(
             current == null ||
               current.metadata.sizeBytes != candidate.sizeBytes ||
               current.metadata.lastModifiedEpochMillis != candidate.lastModifiedEpochMillis
+          }
+          logcat(LogPriority.INFO) {
+            "Index scan diff: scanned=${scanned.size}, toProcess=${toProcess.size}, removed=${removedIds.size}"
           }
 
           var processed = 0
@@ -151,11 +172,17 @@ internal constructor(
             removedCount = removedIds.size,
           )
           _progress.value = completed
+          logcat(LogPriority.INFO) {
+            "Index sync completed: indexed=${completed.indexedCount}, skipped=${completed.skippedCount}, " +
+              "removed=${completed.removedCount}, elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
+          }
           completed
         } catch (e: CancellationException) {
+          logcat(LogPriority.INFO) { "Index sync cancelled" }
           _progress.value = IndexProgress.Idle
           throw e
         } catch (e: Exception) {
+          logcat(LogPriority.ERROR) { "Index sync failed: ${e.asLog()}" }
           _progress.value = IndexProgress.Failed(e.message ?: "Indexing failed.")
           throw e
         }
@@ -165,6 +192,7 @@ internal constructor(
   override suspend fun wipeIndex() {
     syncMutex.withLock {
       withContext(ioContext) {
+        logcat(LogPriority.INFO) { "Wiping local semantic index" }
         store.clearAll()
         _progress.value = IndexProgress.Idle
       }
@@ -187,9 +215,15 @@ internal constructor(
       extractor.pageCount(file, candidate.type)
     } catch (e: CancellationException) {
       throw e
-    } catch (_: UnsupportedOperationException) {
+    } catch (e: UnsupportedOperationException) {
+      logcat(LogPriority.WARN) {
+        "Unsupported type for pageCount (${candidate.type}): ${candidate.id.relativePath}: ${e.asLog()}"
+      }
       0
-    } catch (_: IOException) {
+    } catch (e: IOException) {
+      logcat(LogPriority.WARN) {
+        "Skipping doc after pageCount IOException (${candidate.type}): ${candidate.id.relativePath}: ${e.asLog()}"
+      }
       // Do not permanently cache failed extractions; skip so next sync retries.
       return null
     }
@@ -208,9 +242,17 @@ internal constructor(
           extractor.extractPages(file, candidate.type, pageRange = batchStart..batchEnd)
         } catch (e: CancellationException) {
           throw e
-        } catch (_: UnsupportedOperationException) {
+        } catch (e: UnsupportedOperationException) {
+          logcat(LogPriority.WARN) {
+            "Unsupported type for extractPages (${candidate.type}): ${candidate.id.relativePath} " +
+              "pages=$batchStart..$batchEnd: ${e.asLog()}"
+          }
           emptyList()
-        } catch (_: IOException) {
+        } catch (e: IOException) {
+          logcat(LogPriority.WARN) {
+            "Skipping doc after extractPages IOException (${candidate.type}): ${candidate.id.relativePath} " +
+              "pages=$batchStart..$batchEnd: ${e.asLog()}"
+          }
           return null
         }
 
@@ -261,6 +303,10 @@ internal constructor(
       ),
       chunks = indexedChunks,
     )
+    logcat(LogPriority.DEBUG) {
+      "Indexed doc: ${candidate.displayName}, type=${candidate.type}, " +
+        "pages=$pageCount, chunks=${indexedChunks.size}, deadlines=${deadlines.size}"
+    }
     return deadlines.distinctBy { it.id }
   }
 
@@ -331,8 +377,13 @@ internal constructor(
     store.replaceInsights(combinedInsights)
 
     val chunksByDoc = allDocs.associate { it.metadata.id to store.getChunksForDocument(it.metadata.id) }
-    store.updateDossiers { existingDossiers ->
+    val finalDossiers = store.updateDossiers { existingDossiers ->
       dossierClusterer.buildDossiers(allDocs, chunksByDoc, existingDossiers)
+    }
+    logcat(LogPriority.INFO) {
+      "Refreshed insights and dossiers: docs=${allDocs.size}, retainedDeadlines=${retainedDeadlines.size}, " +
+        "freshDeadlines=${freshDeadlines.size}, duplicateGroups=${duplicateGroups.size}, " +
+        "reclaimableBytes=$totalReclaimable, dossiers=${finalDossiers.size}"
     }
   }
 

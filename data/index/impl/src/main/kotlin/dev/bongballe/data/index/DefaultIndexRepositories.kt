@@ -17,9 +17,12 @@ import dev.zacsweers.metro.ContributesBinding
 import dev.zacsweers.metro.Inject
 import java.util.Locale
 import kotlin.coroutines.CoroutineContext
+import kotlin.time.TimeSource
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import logcat.LogPriority
+import logcat.logcat
 
 @ContributesBinding(AppScope::class)
 class DefaultSearchRepository
@@ -42,6 +45,7 @@ internal constructor(
 
   override suspend fun instantSearch(query: String, limit: Int): List<DocumentMetadata> =
     withContext(ioContext) {
+      val startMark = TimeSource.Monotonic.markNow()
       val trimmed = query.trim().lowercase(Locale.US)
       if (trimmed.isEmpty() || limit <= 0) return@withContext emptyList()
 
@@ -55,7 +59,7 @@ internal constructor(
         .flatMap { it.documentIds }
         .toSet()
 
-      docsById.values
+      val results = docsById.values
         .filter { doc ->
           doc.displayName.lowercase(Locale.US).contains(trimmed) ||
             doc.id.relativePath.lowercase(Locale.US).contains(trimmed) ||
@@ -67,17 +71,28 @@ internal constructor(
             .thenByDescending { it.lastModifiedEpochMillis },
         )
         .take(limit)
+      logcat(LogPriority.DEBUG) {
+        "Instant search: queryLen=${trimmed.length}, results=${results.size}, " +
+          "elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
+      }
+      results
     }
 
   override suspend fun search(query: String, limit: Int, minScore: Float): List<SearchHit> =
     withContext(ioContext) {
+      val startMark = TimeSource.Monotonic.markNow()
       val trimmed = query.trim()
       if (trimmed.isEmpty() || limit <= 0) return@withContext emptyList()
 
       val queryVector = embedder.embed(trimmed, EmbeddingTask.RETRIEVAL_QUERY)
       val oversampleK = maxOf(limit * HNSW_OVERSAMPLE_FACTOR, MIN_HNSW_CANDIDATES)
       val rawCandidates = store.nearestChunks(queryVector, oversampleK)
-      if (rawCandidates.isEmpty()) return@withContext emptyList()
+      if (rawCandidates.isEmpty()) {
+        logcat(LogPriority.DEBUG) {
+          "Hybrid search: queryLen=${trimmed.length}, raw=0, elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
+        }
+        return@withContext emptyList()
+      }
 
       val docsById = HashMap<DocumentId, IndexedDocument>()
       for ((indexedChunk, _) in rawCandidates) {
@@ -90,7 +105,13 @@ internal constructor(
         }
       }
       val candidates = rawCandidates.filter { (indexedChunk, _) -> indexedChunk.chunk.documentId in docsById }
-      if (candidates.isEmpty()) return@withContext emptyList()
+      if (candidates.isEmpty()) {
+        logcat(LogPriority.DEBUG) {
+          "Hybrid search: queryLen=${trimmed.length}, raw=${rawCandidates.size}, nonTrashed=0, " +
+            "elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
+        }
+        return@withContext emptyList()
+      }
 
       val bm25Scores = Bm25Scorer.scoreNormalized(trimmed, candidates.map { it.first.chunk.text })
 
@@ -118,9 +139,15 @@ internal constructor(
         }
       }
 
-      bestPerDocument.values
+      val hits = bestPerDocument.values
         .sortedByDescending { it.score }
         .take(limit)
+      logcat(LogPriority.DEBUG) {
+        "Hybrid search: queryLen=${trimmed.length}, raw=${rawCandidates.size}, candidates=${candidates.size}, " +
+          "hits=${hits.size}, topScore=${hits.firstOrNull()?.score}, " +
+          "elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
+      }
+      hits
     }
 
   private companion object {
@@ -202,6 +229,7 @@ internal constructor(
   override suspend fun updateStatus(id: InsightId, status: InsightStatus) =
     withContext(ioContext) {
       store.updateInsightStatus(id, status)
+      logcat(LogPriority.DEBUG) { "Updated insight status: id=${id.value}, status=$status" }
     }
 
   override suspend fun markNotified(id: InsightId, notifiedAtEpochMillis: Long) =
@@ -236,6 +264,7 @@ internal constructor(
           if (dossier.id == id) dossier.copy(name = newName.trim(), isUserRenamed = true) else dossier
         }
       }
+      logcat(LogPriority.INFO) { "Renamed dossier: id=$id" }
     }
   }
 
@@ -246,6 +275,7 @@ internal constructor(
           if (dossier.id == id) dossier.copy(isPinned = pinned) else dossier
         }
       }
+      logcat(LogPriority.INFO) { "Updated dossier pin state: id=$id, pinned=$pinned" }
     }
   }
 
@@ -269,7 +299,11 @@ internal constructor(
         mergedResult = merged
         existing.filter { it.id !in idSet } + merged
       }
-      requireNotNull(mergedResult)
+      val result = requireNotNull(mergedResult)
+      logcat(LogPriority.INFO) {
+        "Merged dossiers: sources=$sourceIds, targetId=${result.id}, docs=${result.documentIds.size}"
+      }
+      result
     }
   }
 }

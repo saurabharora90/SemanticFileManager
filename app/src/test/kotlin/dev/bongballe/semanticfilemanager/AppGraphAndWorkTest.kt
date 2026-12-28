@@ -1,6 +1,7 @@
 package dev.bongballe.semanticfilemanager
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
 import android.content.pm.PackageManager
 import androidx.work.ListenableWorker
@@ -15,6 +16,7 @@ import dev.bongballe.data.embedding.EmbeddingQuotaExceededException
 import dev.bongballe.data.files.FileStorageRepository
 import dev.bongballe.data.files.ImageFingerprint
 import dev.bongballe.data.index.DocumentIndexer
+import dev.bongballe.libs.base.AppLifecycleState
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.IndexProgress
@@ -29,6 +31,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
@@ -59,9 +62,27 @@ class AppGraphAndWorkTest {
   @Test
   fun appGraph_resolvesAppEntryPoints() {
     val graph = app.appGraph
+    assertThat(graph.appLifecycleMonitor).isNotNull()
     assertThat(graph.logcatInitializer).isNotNull()
     assertThat(graph.workerFactory).isNotNull()
   }
+
+  @Test
+  fun appLifecycleMonitor_tracksForegroundAndBackgroundTransitionsThroughAppGraph() {
+    val monitor = app.appGraph.appLifecycleMonitor
+    assertThat(monitor.state.value).isEqualTo(AppLifecycleState.BACKGROUND)
+
+    val controller = Robolectric.buildActivity(TestActivity::class.java)
+      .create()
+      .start()
+      .resume()
+    assertThat(monitor.state.value).isEqualTo(AppLifecycleState.FOREGROUND)
+
+    controller.pause().stop().destroy()
+    assertThat(monitor.state.value).isEqualTo(AppLifecycleState.BACKGROUND)
+  }
+
+  class TestActivity : Activity()
 
   @Test
   fun workScheduler_enqueuesImmediatePeriodicAndObserverWorkWithoutThrowing() {

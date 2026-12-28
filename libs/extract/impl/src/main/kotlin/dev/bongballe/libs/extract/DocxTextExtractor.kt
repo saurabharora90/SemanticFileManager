@@ -7,6 +7,9 @@ import java.io.IOException
 import java.io.InputStream
 import java.util.zip.ZipInputStream
 import javax.xml.parsers.SAXParserFactory
+import logcat.LogPriority
+import logcat.asLog
+import logcat.logcat
 import org.xml.sax.Attributes
 import org.xml.sax.SAXException
 import org.xml.sax.helpers.DefaultHandler
@@ -26,6 +29,7 @@ internal class DocxTextExtractor(private val maxXmlBytes: Long = DEFAULT_MAX_XML
       return emptyList()
     }
     val text = extractText(file)
+    logcat(LogPriority.DEBUG) { "DOCX extract complete: ${file.name}, chars=${text.length}" }
     return listOf(DocumentPage(pageNumber = 1, text = text))
   }
 
@@ -36,18 +40,20 @@ internal class DocxTextExtractor(private val maxXmlBytes: Long = DEFAULT_MAX_XML
         val entry = zip.nextEntry ?: break
         sawAnyEntry = true
         if (entry.name == WORD_DOCUMENT_XML) {
-          return parseDocumentXml(zip)
+          return parseDocumentXml(zip, file.name)
         }
         zip.closeEntry()
       }
       if (!sawAnyEntry) {
+        logcat(LogPriority.WARN) { "Not a valid DOCX zip archive: ${file.name}" }
         throw IOException("Not a valid DOCX zip archive: ${file.name}")
       }
+      logcat(LogPriority.WARN) { "DOCX archive missing $WORD_DOCUMENT_XML: ${file.name}" }
       throw IOException("DOCX archive missing $WORD_DOCUMENT_XML: ${file.name}")
     }
   }
 
-  private fun parseDocumentXml(input: InputStream): String {
+  private fun parseDocumentXml(input: InputStream, fileName: String): String {
     val factory = SAXParserFactory.newInstance().apply {
       isNamespaceAware = true
       setFeatureSafely("http://apache.org/xml/features/disallow-doctype-decl", true)
@@ -55,10 +61,11 @@ internal class DocxTextExtractor(private val maxXmlBytes: Long = DEFAULT_MAX_XML
       setFeatureSafely("http://xml.org/sax/features/external-parameter-entities", false)
     }
     val handler = WordDocumentHandler()
-    val boundedNonClosingInput = BoundedNonClosingInputStream(input, maxXmlBytes)
+    val boundedNonClosingInput = BoundedNonClosingInputStream(input, maxXmlBytes, fileName)
     try {
       factory.newSAXParser().parse(boundedNonClosingInput, handler)
     } catch (e: SAXException) {
+      logcat(LogPriority.WARN) { "Malformed DOCX XML in $fileName ($WORD_DOCUMENT_XML): ${e.asLog()}" }
       throw IOException("Malformed DOCX XML in $WORD_DOCUMENT_XML", e)
     }
     return handler.buildText()
@@ -72,8 +79,11 @@ internal class DocxTextExtractor(private val maxXmlBytes: Long = DEFAULT_MAX_XML
     }
   }
 
-  private class BoundedNonClosingInputStream(private val delegate: InputStream, private val maxBytes: Long) :
-    InputStream() {
+  private class BoundedNonClosingInputStream(
+    private val delegate: InputStream,
+    private val maxBytes: Long,
+    private val fileName: String,
+  ) : InputStream() {
     private var bytesRead = 0L
 
     override fun read(): Int {
@@ -81,6 +91,7 @@ internal class DocxTextExtractor(private val maxXmlBytes: Long = DEFAULT_MAX_XML
       if (value != -1) {
         bytesRead++
         if (bytesRead > maxBytes) {
+          logcat(LogPriority.WARN) { "DOCX XML exceeded $maxBytes bytes cap: $fileName" }
           throw IOException("DOCX XML exceeded maximum allowed size ($maxBytes bytes).")
         }
       }
@@ -92,6 +103,7 @@ internal class DocxTextExtractor(private val maxXmlBytes: Long = DEFAULT_MAX_XML
       if (count > 0) {
         bytesRead += count
         if (bytesRead > maxBytes) {
+          logcat(LogPriority.WARN) { "DOCX XML exceeded $maxBytes bytes cap: $fileName" }
           throw IOException("DOCX XML exceeded maximum allowed size ($maxBytes bytes).")
         }
       }

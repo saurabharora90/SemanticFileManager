@@ -24,6 +24,7 @@ dependencies {
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.kotlinx.serialization.json)
   implementation(libs.litertlm.android)
+  implementation(libs.logcat)
 
   testImplementation(libs.bundles.common.test)
 }

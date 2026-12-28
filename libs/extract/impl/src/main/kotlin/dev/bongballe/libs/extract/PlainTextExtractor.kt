@@ -3,6 +3,8 @@ package dev.bongballe.libs.extract
 import dev.bongballe.libs.model.DocumentPage
 import java.io.File
 import java.io.FileNotFoundException
+import logcat.LogPriority
+import logcat.logcat
 
 /**
  * Streams plain text / Markdown files with a hard character cap so oversized logs or dumps in
@@ -23,6 +25,7 @@ internal class PlainTextExtractor(private val maxChars: Int = DEFAULT_MAX_CHARS)
   private fun readBoundedUtf8(file: File, limit: Int): String {
     val result = StringBuilder()
     val buffer = CharArray(BUFFER_SIZE)
+    var truncated = false
     file.bufferedReader(Charsets.UTF_8).use { reader ->
       var remaining = limit
       while (remaining > 0) {
@@ -31,6 +34,12 @@ internal class PlainTextExtractor(private val maxChars: Int = DEFAULT_MAX_CHARS)
         result.append(buffer, 0, read)
         remaining -= read
       }
+      if (remaining == 0 && reader.read() != -1) {
+        truncated = true
+      }
+    }
+    if (truncated) {
+      logcat(LogPriority.DEBUG) { "Plain text truncated at maxChars=$limit: ${file.name}" }
     }
     if (result.isNotEmpty() && Character.isHighSurrogate(result[result.length - 1])) {
       result.setLength(result.length - 1)

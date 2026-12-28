@@ -5,6 +5,7 @@ import android.content.Context
 import dev.bongballe.libs.base.DispatcherType
 import dev.bongballe.libs.base.qualifier.WithDispatcherType
 import dev.bongballe.libs.base.qualifier.WithScope
+import dev.bongballe.semanticfilemanager.AndroidAppLifecycleMonitor
 import dev.bongballe.semanticfilemanager.LogcatInitializer
 import dev.bongballe.semanticfilemanager.work.SemanticFileManagerWorkerFactory
 import dev.zacsweers.metro.AppScope
@@ -22,6 +23,7 @@ interface AppGraph :
   MetroAppComponentProviders,
   ViewModelGraph {
 
+  val appLifecycleMonitor: AndroidAppLifecycleMonitor
   val logcatInitializer: LogcatInitializer
   val workerFactory: SemanticFileManagerWorkerFactory
 
@@ -32,7 +34,7 @@ interface AppGraph :
   @Provides
   @WithScope(AppScope::class)
   fun providesApplicationCoroutineScope(
-    @WithDispatcherType(DispatcherType.MAIN) dispatcher: CoroutineDispatcher,
+    @WithDispatcherType(DispatcherType.MAIN_IMMEDIATE) dispatcher: CoroutineDispatcher,
   ): CoroutineScope = CoroutineScope(SupervisorJob() + dispatcher)
 
   @DependencyGraph.Factory
