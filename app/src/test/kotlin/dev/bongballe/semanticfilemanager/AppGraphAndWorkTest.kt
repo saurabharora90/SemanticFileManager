@@ -57,8 +57,10 @@ class AppGraphAndWorkTest {
   }
 
   @Test
-  fun appGraph_resolvesWorkerFactory() {
-    assertThat(app.appGraph.workerFactory).isNotNull()
+  fun appGraph_resolvesAppEntryPoints() {
+    val graph = app.appGraph
+    assertThat(graph.logcatInitializer).isNotNull()
+    assertThat(graph.workerFactory).isNotNull()
   }
 
   @Test

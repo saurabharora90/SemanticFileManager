@@ -78,6 +78,16 @@ Do not use Dagger or Hilt.
 Dependency Guard fails CI when the libraries we ship change. After changing one on purpose, run
 `./gradlew dependencyGuardBaseline` and commit the updated list in `app/dependencies`.
 
+## Logging
+
+Use Square `logcat` (`com.squareup.logcat:logcat`) for all app logging.
+
+- Log via `logcat { ... }` / `logcat(LogPriority.WARN) { ... }` and format exceptions with `Throwable.asLog()`.
+- Never use `android.util.Log` or `println`.
+- **Privacy rule:** never log raw document contents, OCR text, chunk text, matched PII strings
+  (`RedactionRegion.matchedText`), or full LLM prompts/responses. Log operational metadata only
+  (counts, durations, file types/names/paths, error codes, and fallback decisions).
+
 ## Coroutines, Dispatchers, and Concurrency
 
 Always inject dispatchers instead of hardcoding `Dispatchers.IO`, `Dispatchers.Main`, etc.
