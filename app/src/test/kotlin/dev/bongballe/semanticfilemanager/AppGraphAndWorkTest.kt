@@ -64,6 +64,7 @@ class AppGraphAndWorkTest {
     val graph = app.appGraph
     assertThat(graph.appLifecycleMonitor).isNotNull()
     assertThat(graph.logcatInitializer).isNotNull()
+    assertThat(graph.bugReportHost).isNotNull()
     assertThat(graph.workerFactory).isNotNull()
   }
 
