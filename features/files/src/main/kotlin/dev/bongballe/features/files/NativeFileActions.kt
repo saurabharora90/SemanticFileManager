@@ -7,11 +7,17 @@ import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import java.io.File
 import java.util.Locale
+import logcat.LogPriority
+import logcat.asLog
+import logcat.logcat
+
+private const val LOG_TAG = "NativeFileActions"
 
 fun openFileNatively(context: Context, file: File): Boolean {
   val uri = try {
     FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
-  } catch (_: IllegalArgumentException) {
+  } catch (e: IllegalArgumentException) {
+    logcat(LOG_TAG, LogPriority.WARN) { "Failed to resolve FileProvider URI for open (${file.name}): ${e.asLog()}" }
     return false
   }
   val mimeType = resolveMimeType(context, uri, file)
@@ -21,8 +27,10 @@ fun openFileNatively(context: Context, file: File): Boolean {
   }
   return try {
     context.startActivity(Intent.createChooser(intent, "Open with"))
+    logcat(LOG_TAG, LogPriority.INFO) { "Opened file natively: name=${file.name}, mimeType=$mimeType" }
     true
-  } catch (_: ActivityNotFoundException) {
+  } catch (e: ActivityNotFoundException) {
+    logcat(LOG_TAG, LogPriority.WARN) { "No app found to open ${file.name} ($mimeType): ${e.asLog()}" }
     false
   }
 }
@@ -30,7 +38,8 @@ fun openFileNatively(context: Context, file: File): Boolean {
 fun shareFileNatively(context: Context, file: File): Boolean {
   val uri = try {
     FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
-  } catch (_: IllegalArgumentException) {
+  } catch (e: IllegalArgumentException) {
+    logcat(LOG_TAG, LogPriority.WARN) { "Failed to resolve FileProvider URI for share (${file.name}): ${e.asLog()}" }
     return false
   }
   val mimeType = resolveMimeType(context, uri, file)
@@ -41,8 +50,10 @@ fun shareFileNatively(context: Context, file: File): Boolean {
   }
   return try {
     context.startActivity(Intent.createChooser(intent, "Share ${file.name}"))
+    logcat(LOG_TAG, LogPriority.INFO) { "Shared file natively: name=${file.name}, mimeType=$mimeType" }
     true
-  } catch (_: ActivityNotFoundException) {
+  } catch (e: ActivityNotFoundException) {
+    logcat(LOG_TAG, LogPriority.WARN) { "No app found to share ${file.name} ($mimeType): ${e.asLog()}" }
     false
   }
 }

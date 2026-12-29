@@ -8,6 +8,9 @@ import java.time.format.DateTimeParseException
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import logcat.LogPriority
+import logcat.asLog
+import logcat.logcat
 
 private const val BYTES_PER_KB = 1_024.0
 private const val BYTES_PER_MB = BYTES_PER_KB * 1_024.0
@@ -65,7 +68,8 @@ fun formatDeadlineBadge(
 ): String? {
   val dueDate = try {
     LocalDate.parse(dueDateIso)
-  } catch (_: DateTimeParseException) {
+  } catch (e: DateTimeParseException) {
+    logcat("FilesFormatters", LogPriority.WARN) { "Invalid deadline ISO date '$dueDateIso': ${e.asLog()}" }
     return null
   }
   val today = Instant.ofEpochMilli(nowEpochMillis).atZone(zoneId).toLocalDate()

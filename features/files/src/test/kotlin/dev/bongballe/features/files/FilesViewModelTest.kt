@@ -1,5 +1,8 @@
 package dev.bongballe.features.files
 
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
 import com.google.common.truth.Truth.assertThat
 import dev.bongballe.data.files.DocumentTypeResolver
 import dev.bongballe.data.files.FileStorageRepository
@@ -20,8 +23,12 @@ import dev.bongballe.libs.model.ScanRoot
 import dev.bongballe.libs.model.TrashedDocument
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.After
@@ -40,6 +47,7 @@ class FilesViewModelTest {
   private lateinit var fakeStorage: TempDirFileStorageRepository
   private lateinit var fakeInsights: FakeInsightRepository
   private lateinit var fakeDossiers: FakeDossierRepository
+  private lateinit var testAppScope: CoroutineScope
   private val nowMillis = 1_797_782_400_000L // Dec 20, 2026
 
   @Before
@@ -60,15 +68,20 @@ class FilesViewModelTest {
     fakeStorage = TempDirFileStorageRepository(storageRoot, trashDir)
     fakeInsights = FakeInsightRepository()
     fakeDossiers = FakeDossierRepository()
+    testAppScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
   }
 
   @After
   fun tearDown() {
+    testAppScope.cancel()
     tempRoot.deleteRecursively()
   }
 
-  private fun createViewModel(): FilesViewModel = FilesViewModel(
-    fileStorage = fakeStorage,
+  private fun createViewModel(
+    fileStorage: FileStorageRepository = fakeStorage,
+    appScope: CoroutineScope = testAppScope,
+  ): FilesViewModel = FilesViewModel(
+    fileStorage = fileStorage,
     storageRootProvider = object : StorageRootProvider {
       override val externalStorageRoot: File = storageRoot
       override val trashDirectory: File = trashDir
@@ -76,6 +89,7 @@ class FilesViewModelTest {
     insightRepository = fakeInsights,
     dossierRepository = fakeDossiers,
     ioDispatcher = Dispatchers.Unconfined,
+    appScope = appScope,
     clockMillis = { nowMillis },
     availableBytesProvider = { 42L * 1_024L * 1_024L * 1_024L },
   )
@@ -263,6 +277,48 @@ class FilesViewModelTest {
     assertThat(computeTrashDaysRemaining(nowMillis - TimeUnit.DAYS.toMillis(14), nowMillis)).isEqualTo(16)
   }
 
+  @Test
+  fun trashFile_continuesOnAppScopeWhenViewModelClearsMidWrite() {
+    val writeStarted = CountDownLatch(1)
+    val allowWriteToFinish = CountDownLatch(1)
+    val writeFinished = CountDownLatch(1)
+    fakeStorage.onBeforeTrash = {
+      writeStarted.countDown()
+      check(allowWriteToFinish.await(5, TimeUnit.SECONDS)) { "Timed out waiting to finish trash write" }
+    }
+    fakeStorage.onAfterTrash = { writeFinished.countDown() }
+
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val store = ViewModelStore()
+    try {
+      val created = createViewModel(fileStorage = fakeStorage, appScope = appScope)
+      val factory = object : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T = created as T
+      }
+      val vm = ViewModelProvider(store, factory)[FilesViewModel::class.java]
+      vm.navigateToDirectory(File(storageRoot, "Download"))
+      settle()
+
+      val lease = vm.uiState.value.files.first { it.name == "Lease_2027.pdf" }
+      vm.trashFile(lease)
+
+      assertThat(writeStarted.await(5, TimeUnit.SECONDS)).isTrue()
+      // Clearing the ViewModelStore cancels viewModelScope while the trash write is in flight.
+      store.clear()
+
+      allowWriteToFinish.countDown()
+      assertThat(writeFinished.await(5, TimeUnit.SECONDS)).isTrue()
+      assertThat(File(storageRoot, "Download/Lease_2027.pdf").exists()).isFalse()
+      assertThat(File(trashDir, "Lease_2027.pdf").isFile).isTrue()
+      assertThat(vm.uiState.value.snackbarEvent).isNull()
+    } finally {
+      allowWriteToFinish.countDown()
+      store.clear()
+      appScope.cancel()
+    }
+  }
+
   private class FakeInsightRepository : InsightRepository {
     val insightsFlow = MutableStateFlow<List<Insight>>(emptyList())
     override fun observeInsights(includeDismissed: Boolean): Flow<List<Insight>> = insightsFlow
@@ -282,6 +338,8 @@ class FilesViewModelTest {
   private class TempDirFileStorageRepository(private val root: File, private val trashDir: File) :
     FileStorageRepository {
     private val trashed = LinkedHashMap<DocumentId, Pair<TrashedDocument, File>>()
+    var onBeforeTrash: ((DocumentId) -> Unit)? = null
+    var onAfterTrash: ((DocumentId) -> Unit)? = null
 
     override suspend fun scanDocuments(roots: Set<ScanRoot>): List<DocumentMetadata> {
       val rootCanon = root.canonicalFile
@@ -329,12 +387,14 @@ class FilesViewModelTest {
     }
 
     override suspend fun trashDocument(id: DocumentId, nowEpochMillis: Long): TrashedDocument {
+      onBeforeTrash?.invoke(id)
       val source = resolveFile(id)
       val payload = File(trashDir, source.name)
       val size = source.length()
       source.renameTo(payload)
       val doc = TrashedDocument(id, source.name, id.relativePath, nowEpochMillis, size)
       trashed[id] = doc to payload
+      onAfterTrash?.invoke(id)
       return doc
     }
 

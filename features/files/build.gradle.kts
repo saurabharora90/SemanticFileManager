@@ -33,6 +33,7 @@ dependencies {
   implementation(libs.bundles.compose)
   implementation(libs.coil.compose)
   implementation(libs.kotlinx.coroutines.core)
+  implementation(libs.logcat)
   implementation(libs.metrox.viewmodel)
   implementation(libs.metrox.viewmodel.compose)
 

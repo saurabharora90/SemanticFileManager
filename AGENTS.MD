@@ -160,7 +160,7 @@ This project uses [Roborazzi](https://github.com/takahirom/roborazzi) for screen
 
 ### Example
 
-Refer to `features/browser/src/test/kotlin/dev/bongballe/features/browser/FileItemScreenshotTest.kt`
+Refer to `features/files/src/test/kotlin/dev/bongballe/features/files/FilesFoldersScreenshotTest.kt`
 for a complete example.
 
 ## Module Creation

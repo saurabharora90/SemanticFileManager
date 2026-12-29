@@ -10,6 +10,7 @@ import dev.bongballe.data.index.DossierRepository
 import dev.bongballe.data.index.InsightRepository
 import dev.bongballe.libs.base.DispatcherType
 import dev.bongballe.libs.base.qualifier.WithDispatcherType
+import dev.bongballe.libs.base.qualifier.WithScope
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.DocumentType
@@ -22,8 +23,11 @@ import dev.zacsweers.metrox.viewmodel.ViewModelKey
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -31,6 +35,9 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import logcat.LogPriority
+import logcat.asLog
+import logcat.logcat
 
 @ContributesIntoMap(AppScope::class)
 @ViewModelKey
@@ -40,6 +47,7 @@ class FilesViewModel internal constructor(
   private val insightRepository: InsightRepository,
   private val dossierRepository: DossierRepository,
   private val ioDispatcher: CoroutineDispatcher,
+  private val appScope: CoroutineScope,
   private val clockMillis: () -> Long,
   private val availableBytesProvider: (File) -> Long,
 ) : ViewModel() {
@@ -51,17 +59,20 @@ class FilesViewModel internal constructor(
     insightRepository: InsightRepository,
     dossierRepository: DossierRepository,
     @WithDispatcherType(DispatcherType.IO) ioDispatcher: CoroutineDispatcher,
+    @WithScope(AppScope::class) appScope: CoroutineScope,
   ) : this(
     fileStorage = fileStorage,
     storageRootProvider = storageRootProvider,
     insightRepository = insightRepository,
     dossierRepository = dossierRepository,
     ioDispatcher = ioDispatcher,
+    appScope = appScope,
     clockMillis = { System.currentTimeMillis() },
     availableBytesProvider = { root ->
       try {
         StatFs(root.absolutePath).availableBytes
-      } catch (_: IllegalArgumentException) {
+      } catch (e: IllegalArgumentException) {
+        logcat(LOG_TAG, LogPriority.WARN) { "Failed to read free space for ${root.name}: ${e.asLog()}" }
         0L
       }
     },
@@ -91,7 +102,9 @@ class FilesViewModel internal constructor(
   private fun observeSemanticMetadata() {
     viewModelScope.launch {
       insightRepository.observeInsights()
-        .catch { /* Keep filesystem browsing functional even if index stream errors. */ }
+        .catch { e ->
+          logcat(LogPriority.WARN) { "Insights stream failed in FilesViewModel: ${e.asLog()}" }
+        }
         .collect { insights ->
           badgesByDocumentId = buildBadgesMap(insights, clockMillis())
           reapplyDecorations()
@@ -99,7 +112,9 @@ class FilesViewModel internal constructor(
     }
     viewModelScope.launch {
       dossierRepository.observeDossiers()
-        .catch { /* Keep filesystem browsing functional even if dossier stream errors. */ }
+        .catch { e ->
+          logcat(LogPriority.WARN) { "Dossiers stream failed in FilesViewModel: ${e.asLog()}" }
+        }
         .collect { dossiers ->
           dossierNamesByDocumentId = buildDossierNameMap(dossiers)
           reapplyDecorations()
@@ -108,6 +123,7 @@ class FilesViewModel internal constructor(
   }
 
   fun selectLens(lens: FilesLens) {
+    logcat(LogPriority.DEBUG) { "Selected Files lens: $lens" }
     _uiState.update { it.copy(activeLens = lens) }
     when (lens) {
       FilesLens.FOLDERS -> loadCurrentDirectory()
@@ -120,11 +136,13 @@ class FilesViewModel internal constructor(
   fun toggleViewMode() {
     _uiState.update { state ->
       val next = if (state.viewMode == FilesViewMode.LIST) FilesViewMode.GRID else FilesViewMode.LIST
+      logcat(LogPriority.DEBUG) { "Toggled Files view mode: ${state.viewMode} -> $next" }
       state.copy(viewMode = next)
     }
   }
 
   fun setSortOrder(order: FilesSortOrder) {
+    logcat(LogPriority.DEBUG) { "Updated Files sort order: $order" }
     _uiState.update { state ->
       state.copy(
         sortOrder = order,
@@ -136,17 +154,29 @@ class FilesViewModel internal constructor(
 
   fun navigateToDirectory(directory: File) {
     viewModelScope.launch {
-      val rootCanonical = withContext(ioDispatcher) { storageRoot.canonicalFile }
-      val targetCanonical = withContext(ioDispatcher) { directory.canonicalFile }
-      val isAllowed = targetCanonical == rootCanonical ||
-        targetCanonical.path.startsWith(rootCanonical.path + File.separator)
-      if (!isAllowed || !targetCanonical.isDirectory) return@launch
-      _uiState.update { it.copy(activeLens = FilesLens.FOLDERS, currentDirectory = targetCanonical) }
+      val resolved = withContext(ioDispatcher) {
+        val rootCanonical = storageRoot.canonicalFile
+        val targetCanonical = directory.canonicalFile
+        val isAllowed = targetCanonical == rootCanonical ||
+          targetCanonical.path.startsWith(rootCanonical.path + File.separator)
+        if (!isAllowed || !targetCanonical.isDirectory) {
+          logcat(LogPriority.WARN) {
+            "Rejected directory navigation: name=${directory.name}, allowed=$isAllowed, " +
+              "isDir=${targetCanonical.isDirectory}"
+          }
+          null
+        } else {
+          targetCanonical
+        }
+      } ?: return@launch
+      logcat(LogPriority.DEBUG) { "Navigating to directory: ${resolved.name}" }
+      _uiState.update { it.copy(activeLens = FilesLens.FOLDERS, currentDirectory = resolved) }
       loadCurrentDirectory()
     }
   }
 
   fun navigateToStorageRoot() {
+    logcat(LogPriority.DEBUG) { "Navigating to storage root" }
     _uiState.update {
       it.copy(
         activeLens = FilesLens.FOLDERS,
@@ -174,6 +204,7 @@ class FilesViewModel internal constructor(
   }
 
   fun selectType(bucket: TypeBucket?) {
+    logcat(LogPriority.DEBUG) { "Selected Files type bucket: $bucket" }
     _uiState.update { it.copy(selectedType = bucket) }
     if (bucket != null) {
       val now = clockMillis()
@@ -217,11 +248,20 @@ class FilesViewModel internal constructor(
     val trimmed = newName.trim()
     _uiState.update { it.copy(renameTarget = null) }
     if (trimmed.isEmpty()) {
+      logcat(LogPriority.DEBUG) { "Rejected blank rename target for ${item.relativePath}" }
       showMessage("Name cannot be empty")
       return
     }
     viewModelScope.launch {
-      val renamed = fileStorage.renameFile(item.file, trimmed)
+      val renamed = appScope.async {
+        val result = fileStorage.renameFile(item.file, trimmed)
+        if (result != null) {
+          logcat(LogPriority.INFO) { "Rename committed: ${item.relativePath} -> ${result.name}" }
+        } else {
+          logcat(LogPriority.WARN) { "Rename failed: ${item.relativePath} -> $trimmed" }
+        }
+        result
+      }.await()
       if (renamed != null) {
         showMessage("Renamed to ${renamed.name}")
         refresh()
@@ -271,25 +311,45 @@ class FilesViewModel internal constructor(
     val picker = _uiState.value.folderPicker ?: return
     if (!picker.canConfirmHere) return
     _uiState.update { it.copy(folderPicker = null) }
+    val targetLabel = picker.currentDirectory.name.ifBlank { "Internal storage" }
     viewModelScope.launch {
-      val result = try {
-        when (picker.mode) {
-          FolderPickerMode.MOVE -> fileStorage.moveFile(picker.source.file, picker.currentDirectory)
-          FolderPickerMode.COPY -> fileStorage.copyFile(picker.source.file, picker.currentDirectory)
+      val outcome = appScope.async {
+        try {
+          val result = when (picker.mode) {
+            FolderPickerMode.MOVE -> fileStorage.moveFile(picker.source.file, picker.currentDirectory)
+            FolderPickerMode.COPY -> fileStorage.copyFile(picker.source.file, picker.currentDirectory)
+          }
+          if (result != null) {
+            logcat(LogPriority.INFO) {
+              "Folder picker ${picker.mode} committed: ${picker.source.relativePath} -> $targetLabel"
+            }
+            FolderPickerResult.Success
+          } else {
+            logcat(LogPriority.WARN) {
+              "Folder picker ${picker.mode} failed: ${picker.source.relativePath} -> $targetLabel"
+            }
+            FolderPickerResult.Failed
+          }
+        } catch (e: CancellationException) {
+          throw e
+        } catch (e: IllegalArgumentException) {
+          logcat(LogPriority.WARN) {
+            "Folder picker ${picker.mode} rejected for ${picker.source.relativePath}: ${e.asLog()}"
+          }
+          FolderPickerResult.Rejected(e.message ?: "Cannot place item in that folder")
         }
-      } catch (e: CancellationException) {
-        throw e
-      } catch (e: IllegalArgumentException) {
-        showMessage(e.message ?: "Cannot place item in that folder")
-        return@launch
-      }
-      if (result != null) {
-        val verb = if (picker.mode == FolderPickerMode.MOVE) "Moved" else "Copied"
-        showMessage("$verb ${picker.source.name} to ${picker.currentDirectory.name.ifBlank { "Internal storage" }}")
-        refresh()
-      } else {
-        val verb = if (picker.mode == FolderPickerMode.MOVE) "move" else "copy"
-        showMessage("Could not $verb ${picker.source.name}")
+      }.await()
+      when (outcome) {
+        FolderPickerResult.Success -> {
+          val verb = if (picker.mode == FolderPickerMode.MOVE) "Moved" else "Copied"
+          showMessage("$verb ${picker.source.name} to $targetLabel")
+          refresh()
+        }
+        FolderPickerResult.Failed -> {
+          val verb = if (picker.mode == FolderPickerMode.MOVE) "move" else "copy"
+          showMessage("Could not $verb ${picker.source.name}")
+        }
+        is FolderPickerResult.Rejected -> showMessage(outcome.message)
       }
     }
   }
@@ -298,12 +358,25 @@ class FilesViewModel internal constructor(
     _uiState.update { it.copy(actionSheetItem = null) }
     val docId = item.documentId
     if (item.isDirectory || docId == null) {
+      logcat(LogPriority.WARN) { "Rejected trash for non-storage or directory entry: name=${item.name}" }
       showMessage("Only files inside storage can be moved to Trash")
       return
     }
+    val now = clockMillis()
     viewModelScope.launch {
-      try {
-        val trashed = fileStorage.trashDocument(docId, clockMillis())
+      val trashed = appScope.async {
+        try {
+          val result = fileStorage.trashDocument(docId, now)
+          logcat(LogPriority.INFO) { "Trash committed: path=${docId.relativePath}" }
+          result
+        } catch (e: CancellationException) {
+          throw e
+        } catch (e: IOException) {
+          logcat(LogPriority.WARN) { "Trash failed for ${docId.relativePath}: ${e.asLog()}" }
+          null
+        }
+      }.await()
+      if (trashed != null) {
         _uiState.update { state ->
           state.copy(
             snackbarEvent = FilesSnackbarEvent.UndoTrash(
@@ -314,9 +387,7 @@ class FilesViewModel internal constructor(
           )
         }
         refresh()
-      } catch (e: CancellationException) {
-        throw e
-      } catch (_: IOException) {
+      } else {
         showMessage("Could not move ${item.name} to Trash")
       }
     }
@@ -324,7 +395,15 @@ class FilesViewModel internal constructor(
 
   fun undoTrash(documentId: DocumentId, displayName: String) {
     viewModelScope.launch {
-      val restored = fileStorage.restoreDocument(documentId)
+      val restored = appScope.async {
+        val result = fileStorage.restoreDocument(documentId)
+        if (result) {
+          logcat(LogPriority.INFO) { "Restore committed: path=${documentId.relativePath}" }
+        } else {
+          logcat(LogPriority.WARN) { "Restore failed: path=${documentId.relativePath}" }
+        }
+        result
+      }.await()
       if (restored) {
         showMessage("Restored $displayName")
         refresh()
@@ -350,8 +429,13 @@ class FilesViewModel internal constructor(
 
   fun confirmEmptyTrash() {
     _uiState.update { it.copy(showEmptyTrashDialog = false) }
+    val now = clockMillis()
     viewModelScope.launch {
-      val removedCount = fileStorage.purgeExpiredTrash(nowEpochMillis = clockMillis(), retentionMillis = 0L)
+      val removedCount = appScope.async {
+        val count = fileStorage.purgeExpiredTrash(nowEpochMillis = now, retentionMillis = 0L)
+        logcat(LogPriority.INFO) { "Empty Trash committed: purged=$count" }
+        count
+      }.await()
       showMessage(if (removedCount == 1) "Deleted 1 item" else "Deleted $removedCount items")
       loadTrash()
     }
@@ -371,6 +455,7 @@ class FilesViewModel internal constructor(
 
   private fun loadCurrentDirectory() {
     viewModelScope.launch {
+      val startMark = TimeSource.Monotonic.markNow()
       val currentDir = _uiState.value.currentDirectory ?: storageRoot
       val snapshot = withContext(ioDispatcher) {
         val rootCanonical = storageRoot.canonicalFile
@@ -394,6 +479,10 @@ class FilesViewModel internal constructor(
           now = clockMillis(),
         )
       }
+      logcat(LogPriority.DEBUG) {
+        "Loaded directory: name=${snapshot.directory.name}, folders=${snapshot.folders.size}, " +
+          "files=${snapshot.files.size}, elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
+      }
       _uiState.update { state ->
         state.copy(
           currentDirectory = snapshot.directory,
@@ -411,12 +500,16 @@ class FilesViewModel internal constructor(
 
   private fun loadScannedBuckets() {
     viewModelScope.launch {
+      val startMark = TimeSource.Monotonic.markNow()
       val docs = fileStorage.scanDocuments()
       cachedScannedDocs = docs
       val now = clockMillis()
       val typeSummaries = TypeBucket.entries.map { bucket ->
         val matches = docs.filter { it.type in bucket.documentTypes }
         BucketSummary(bucket = bucket, fileCount = matches.size, totalBytes = matches.sumOf { it.sizeBytes })
+      }
+      logcat(LogPriority.DEBUG) {
+        "Loaded type buckets: docs=${docs.size}, elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
       }
       _uiState.update { state ->
         val activeTypeFiles = state.selectedType?.let { selected ->
@@ -433,6 +526,7 @@ class FilesViewModel internal constructor(
 
   private fun loadTrash() {
     viewModelScope.launch {
+      val startMark = TimeSource.Monotonic.markNow()
       val now = clockMillis()
       val items = fileStorage.listTrashedDocuments().map { doc ->
         TrashedEntryItem(
@@ -441,10 +535,15 @@ class FilesViewModel internal constructor(
           daysRemaining = computeTrashDaysRemaining(doc.trashedAtEpochMillis, now),
         )
       }
+      val totalBytes = items.sumOf { it.document.sizeBytes }
+      logcat(LogPriority.DEBUG) {
+        "Loaded trash: items=${items.size}, totalBytes=$totalBytes, " +
+          "elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
+      }
       _uiState.update { state ->
         state.copy(
           trashedItems = items,
-          totalTrashBytes = items.sumOf { it.document.sizeBytes },
+          totalTrashBytes = totalBytes,
           nowEpochMillis = now,
         )
       }
@@ -622,4 +721,14 @@ class FilesViewModel internal constructor(
     val files: List<FileEntryItem>,
     val now: Long,
   )
+
+  private sealed interface FolderPickerResult {
+    data object Success : FolderPickerResult
+    data object Failed : FolderPickerResult
+    data class Rejected(val message: String) : FolderPickerResult
+  }
+
+  private companion object {
+    const val LOG_TAG = "FilesViewModel"
+  }
 }

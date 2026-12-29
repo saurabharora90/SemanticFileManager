@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -135,7 +136,10 @@ class MainActivity(
                 FilesScreen(
                   contentPadding = filesPadding,
                   onOpenSettings = onOpenSettings,
-                  onShareClean = { docId -> shareCleanTarget = docId },
+                  onShareClean = { docId ->
+                    logcat(LogPriority.DEBUG) { "Opened Share Clean sheet: path=${docId.relativePath}" }
+                    shareCleanTarget = docId
+                  },
                   reselectTick = filesReselectTick,
                   modifier = filesModifier,
                 )
@@ -143,49 +147,21 @@ class MainActivity(
             )
 
             if (showCommandSheet) {
-              SfmModalBottomSheet(onDismissRequest = { showCommandSheet = false }) {
-                Column(
-                  modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp)
-                    .padding(bottom = 32.dp),
-                  verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                  Text(
-                    text = "Search & Ask",
-                    style = MaterialTheme.typography.headlineSmallEmphasized,
-                  )
-                  Text(
-                    text = "Instant filename lookup, hybrid semantic search, and on-device Ask " +
-                      "will open from this bar in upcoming updates.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  )
-                }
-              }
+              PlaceholderBottomSheet(
+                title = "Search & Ask",
+                body = "Instant filename lookup, hybrid semantic search, and on-device Ask " +
+                  "will open from this bar in upcoming updates.",
+                onDismissRequest = { showCommandSheet = false },
+              )
             }
 
             shareCleanTarget?.let { target ->
-              SfmModalBottomSheet(onDismissRequest = { shareCleanTarget = null }) {
-                Column(
-                  modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp)
-                    .padding(bottom = 32.dp),
-                  verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                  Text(
-                    text = "Share Clean",
-                    style = MaterialTheme.typography.headlineSmallEmphasized,
-                  )
-                  Text(
-                    text = "On-device redaction for ${target.relativePath.substringAfterLast('/')} " +
-                      "arrives in an upcoming PR.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  )
-                }
-              }
+              PlaceholderBottomSheet(
+                title = "Share Clean",
+                body = "On-device redaction for ${target.relativePath.substringAfterLast('/')} " +
+                  "arrives in an upcoming PR.",
+                onDismissRequest = { shareCleanTarget = null },
+              )
             }
           }
 
@@ -195,6 +171,34 @@ class MainActivity(
           )
         }
       }
+    }
+  }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PlaceholderBottomSheet(
+  title: String,
+  body: String,
+  onDismissRequest: () -> Unit,
+) {
+  SfmModalBottomSheet(onDismissRequest = onDismissRequest) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 24.dp)
+        .padding(bottom = 32.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Text(
+        text = title,
+        style = MaterialTheme.typography.headlineSmallEmphasized,
+      )
+      Text(
+        text = body,
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
     }
   }
 }
