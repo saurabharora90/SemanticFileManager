@@ -11,25 +11,26 @@ import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import dev.bongballe.data.embedding.EmbedderTransientException
 import dev.bongballe.data.embedding.EmbeddingQuotaExceededException
 import dev.bongballe.data.files.FileStorageRepository
 import dev.bongballe.data.index.DocumentIndexer
 import dev.bongballe.libs.model.IndexProgress
+import dev.bongballe.libs.model.IndexSyncMode
 import dev.bongballe.semanticfilemanager.R
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import logcat.LogPriority
 import logcat.asLog
 import logcat.logcat
 
 /**
- * Background indexing worker that syncs supported document roots into ObjectBox, purges expired
- * trash, promotes itself to a `dataSync` foreground service with throttled progress notifications
- * and a cancel action, and re-arms the MediaStore content observer on completion.
+ * Background indexing worker that syncs primary external storage into ObjectBox, purges expired
+ * trash, promotes itself lazily to a `dataSync` foreground service only when there is work to
+ * index, and re-arms or ensures the MediaStore content observer on completion.
  */
 class IndexWorker(
   appContext: Context,
@@ -37,6 +38,7 @@ class IndexWorker(
   private val documentIndexer: DocumentIndexer,
   private val fileStorage: FileStorageRepository,
   private val onRescheduleObserver: () -> Unit,
+  private val onEnsureObserver: () -> Unit = {},
   private val permissionChecker: () -> Boolean = { Environment.isExternalStorageManager() },
   private val clockMillis: () -> Long = { System.currentTimeMillis() },
 ) : CoroutineWorker(appContext, workerParams) {
@@ -51,60 +53,47 @@ class IndexWorker(
 
     val startMark = TimeSource.Monotonic.markNow()
     val shouldRescheduleObserver = inputData.getBoolean(INPUT_RESCHEDULE_OBSERVER, false)
+    val shouldEnsureObserver = inputData.getBoolean(INPUT_ENSURE_OBSERVER, false)
+    val syncMode = inputData.getString(INPUT_SYNC_MODE)
+      ?.let { raw -> IndexSyncMode.entries.firstOrNull { it.name == raw } }
+      ?: IndexSyncMode.IMMEDIATE
     val excludedDirs = inputData.getStringArray(INPUT_EXCLUDED_DIRS)?.toSet().orEmpty()
     logcat(LogPriority.INFO) {
-      "IndexWorker started: id=$id, attempt=$runAttemptCount, " +
+      "IndexWorker started: id=$id, attempt=$runAttemptCount, mode=$syncMode, " +
         "excludedDirs=${excludedDirs.size}, rescheduleObserver=$shouldRescheduleObserver"
     }
 
     try {
-      ensureNotificationChannel()
-      val foregroundActive = setForegroundSafely(createForegroundInfo(progressText = "Scanning documents..."))
-
       val now = clockMillis()
       coroutineScope {
-        val progressJob = if (foregroundActive) {
-          launch {
-            var lastProcessed = -1
-            while (isActive) {
-              delay(NOTIFICATION_THROTTLE_MS)
-              val progress = documentIndexer.progress.value
-              if (progress is IndexProgress.Indexing &&
-                progress.totalCount > 0 &&
-                progress.processedCount != lastProcessed
-              ) {
-                lastProcessed = progress.processedCount
-                val label = "Indexed ${progress.processedCount} of ${progress.totalCount} documents"
-                val posted = setForegroundSafely(
-                  createForegroundInfo(
-                    progressText = label,
-                    processed = progress.processedCount,
-                    total = progress.totalCount,
-                  ),
-                )
-                if (!posted) break
-              }
-            }
-          }
-        } else {
-          null
+        val progressChannel = Channel<IndexProgress>(Channel.CONFLATED)
+        val progressJob = launch {
+          observeProgressAndPromoteForeground(progressChannel, syncMode)
         }
         try {
           documentIndexer.sync(
             excludedRelativeDirs = excludedDirs,
             nowEpochMillis = now,
+            syncMode = syncMode,
+            onProgress = { progressChannel.trySend(it) },
           )
         } finally {
-          progressJob?.cancel()
+          progressChannel.close()
+          progressJob.join()
         }
       }
 
       val purged = fileStorage.purgeExpiredTrash(nowEpochMillis = now)
-      if (shouldRescheduleObserver && !isStopped) {
-        onRescheduleObserver()
+      if (!isStopped) {
+        when {
+          shouldRescheduleObserver -> onRescheduleObserver()
+          shouldEnsureObserver -> onEnsureObserver()
+        }
       }
       logcat(LogPriority.INFO) {
-        "IndexWorker completed: purged=$purged, rescheduledObserver=${shouldRescheduleObserver && !isStopped}, " +
+        "IndexWorker completed: mode=$syncMode, purged=$purged, " +
+          "rescheduledObserver=${shouldRescheduleObserver && !isStopped}, " +
+          "ensuredObserver=${!shouldRescheduleObserver && shouldEnsureObserver && !isStopped}, " +
           "elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
       }
       return Result.success()
@@ -116,6 +105,52 @@ class IndexWorker(
         "IndexWorker retrying after embedding quota exceeded: retryDelayMs=${e.retryDelayMillis}"
       }
       return Result.retry()
+    } catch (e: EmbedderTransientException) {
+      logcat(LogPriority.WARN) {
+        "IndexWorker retrying after transient embedder error: ${e.message}"
+      }
+      return Result.retry()
+    }
+  }
+
+  private suspend fun observeProgressAndPromoteForeground(
+    progressChannel: Channel<IndexProgress>,
+    syncMode: IndexSyncMode,
+  ) {
+    var channelReady = false
+    var foregroundAllowed = true
+    var lastProcessed = -1
+    var lastPostedAtMs = 0L
+
+    for (progress in progressChannel) {
+      if (foregroundAllowed &&
+        progress is IndexProgress.Indexing &&
+        progress.totalCount > 0 &&
+        progress.processedCount != lastProcessed
+      ) {
+        val nowMs = clockMillis()
+        val isFirstPromotion = !channelReady
+        if (isFirstPromotion || nowMs - lastPostedAtMs >= NOTIFICATION_THROTTLE_MS) {
+          if (!channelReady) {
+            ensureNotificationChannel()
+            channelReady = true
+          }
+          lastProcessed = progress.processedCount
+          lastPostedAtMs = nowMs
+          val fullMedia = syncMode == IndexSyncMode.FULL || progress.isFullMediaPass
+          val title = if (fullMedia) "Scanning photos & documents" else "Indexing local documents"
+          val noun = if (fullMedia) "files" else "documents"
+          val label = "Indexed ${progress.processedCount} of ${progress.totalCount} $noun"
+          foregroundAllowed = setForegroundSafely(
+            createForegroundInfo(
+              title = title,
+              progressText = label,
+              processed = progress.processedCount,
+              total = progress.totalCount,
+            ),
+          )
+        }
+      }
     }
   }
 
@@ -144,6 +179,7 @@ class IndexWorker(
   }
 
   private fun createForegroundInfo(
+    title: String,
     progressText: String,
     processed: Int = 0,
     total: Int = 0,
@@ -151,7 +187,7 @@ class IndexWorker(
     val cancelIntent = WorkManager.getInstance(applicationContext).createCancelPendingIntent(id)
     val builder =
       NotificationCompat.Builder(applicationContext, NOTIFICATION_CHANNEL_ID)
-        .setContentTitle("Indexing local documents")
+        .setContentTitle(title)
         .setContentText(progressText)
         .setSmallIcon(R.drawable.ic_folder)
         .setOngoing(true)
@@ -172,6 +208,8 @@ class IndexWorker(
 
   companion object {
     const val INPUT_RESCHEDULE_OBSERVER = "reschedule_observer"
+    const val INPUT_ENSURE_OBSERVER = "ensure_observer"
+    const val INPUT_SYNC_MODE = "sync_mode"
     const val INPUT_EXCLUDED_DIRS = "excluded_dirs"
     const val NOTIFICATION_CHANNEL_ID = "semantic_index_sync"
     private const val NOTIFICATION_ID = 1001

@@ -36,7 +36,6 @@ class AppShellScreenshotTest {
           AppShell(
             navigationState = rememberAppNavigationState(TopLevelTab.Now),
             indexProgress = IndexProgress.Completed(indexedCount = 128, skippedCount = 42, removedCount = 0),
-            isOfflineVerified = true,
             onOpenCommandSearch = {},
             onInspectPermissions = {},
             filesContent = { _, _, _ -> },

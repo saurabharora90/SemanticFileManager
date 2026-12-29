@@ -3,7 +3,10 @@ package dev.bongballe.semanticfilemanager
 import android.Manifest
 import android.app.Activity
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import androidx.work.ForegroundInfo
+import androidx.work.ForegroundUpdater
 import androidx.work.ListenableWorker
 import androidx.work.WorkManager
 import androidx.work.WorkerFactory
@@ -12,6 +15,8 @@ import androidx.work.testing.TestListenableWorkerBuilder
 import androidx.work.testing.WorkManagerTestInitHelper
 import androidx.work.workDataOf
 import com.google.common.truth.Truth.assertThat
+import com.google.common.util.concurrent.Futures
+import dev.bongballe.data.embedding.EmbedderTransientException
 import dev.bongballe.data.embedding.EmbeddingQuotaExceededException
 import dev.bongballe.data.files.FileStorageRepository
 import dev.bongballe.data.files.ImageFingerprint
@@ -20,10 +25,13 @@ import dev.bongballe.libs.base.AppLifecycleState
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.IndexProgress
+import dev.bongballe.libs.model.IndexSyncMode
 import dev.bongballe.libs.model.TrashedDocument
 import dev.bongballe.semanticfilemanager.work.IndexWorkScheduler
 import dev.bongballe.semanticfilemanager.work.IndexWorker
 import java.io.File
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.runBlocking
@@ -48,14 +56,33 @@ class AppGraphAndWorkTest {
   }
 
   @Test
-  fun mergedManifest_excludesInternetPermissionAndDeclaresDataSyncForegroundService() {
+  fun mergedManifest_configuresPermissionsBackupDisabledAndRtlSupport() {
     @Suppress("DEPRECATION")
-    val pkgInfo = app.packageManager.getPackageInfo(app.packageName, PackageManager.GET_PERMISSIONS)
+    val pkgInfo = app.packageManager.getPackageInfo(
+      app.packageName,
+      PackageManager.GET_PERMISSIONS or PackageManager.GET_SERVICES or PackageManager.GET_RECEIVERS,
+    )
     val permissions = pkgInfo.requestedPermissions?.toSet().orEmpty()
+    val componentNames = buildSet {
+      pkgInfo.services?.forEach { add(it.name) }
+      pkgInfo.receivers?.forEach { add(it.name) }
+    }
+    val flags = app.applicationInfo.flags
 
-    assertThat(permissions).doesNotContain(Manifest.permission.INTERNET)
+    assertThat(permissions).contains(Manifest.permission.INTERNET)
     assertThat(permissions).contains(Manifest.permission.MANAGE_EXTERNAL_STORAGE)
     assertThat(permissions).contains("android.permission.FOREGROUND_SERVICE_DATA_SYNC")
+    assertThat(flags and ApplicationInfo.FLAG_ALLOW_BACKUP).isEqualTo(0)
+    assertThat(flags and ApplicationInfo.FLAG_SUPPORTS_RTL).isNotEqualTo(0)
+    assertThat(componentNames).doesNotContain(
+      "com.google.android.datatransport.runtime.backends.TransportBackendDiscovery",
+    )
+    assertThat(componentNames).doesNotContain(
+      "com.google.android.datatransport.runtime.scheduling.jobscheduling.JobInfoSchedulerService",
+    )
+    assertThat(componentNames).doesNotContain(
+      "com.google.android.datatransport.runtime.scheduling.jobscheduling.AlarmManagerSchedulerBroadcastReceiver",
+    )
   }
 
   @Test
@@ -85,16 +112,23 @@ class AppGraphAndWorkTest {
   class TestActivity : Activity()
 
   @Test
-  fun workScheduler_enqueuesImmediatePeriodicAndObserverWorkWithoutThrowing() {
-    val scheduler = IndexWorkScheduler(app, FakeDocumentIndexer())
-    scheduler.enqueueImmediateSync()
+  fun workScheduler_enqueuesWorkUsesKeepAndUpdatePoliciesAndMarksPendingResync() {
+    val indexer = FakeDocumentIndexer()
+    val scheduler = IndexWorkScheduler(app, indexer)
+    scheduler.requestImmediateSync()
+    scheduler.requestImmediateSync()
+    scheduler.enqueueFullSync()
     scheduler.schedulePeriodicSync()
-    scheduler.scheduleMediaStoreObserver()
+    scheduler.schedulePeriodicSync()
+    scheduler.ensureMediaStoreObserverScheduled()
+    scheduler.ensureMediaStoreObserverScheduled()
 
     val workManager = WorkManager.getInstance(app)
-    assertThat(workManager.getWorkInfosForUniqueWork(IndexWorkScheduler.UNIQUE_IMMEDIATE_SYNC).get()).isNotEmpty()
-    assertThat(workManager.getWorkInfosForUniqueWork(IndexWorkScheduler.UNIQUE_PERIODIC_SYNC).get()).isNotEmpty()
-    assertThat(workManager.getWorkInfosForUniqueWork(IndexWorkScheduler.UNIQUE_MEDIA_OBSERVER).get()).isNotEmpty()
+    assertThat(indexer.pendingResyncCalls).isEqualTo(2)
+    assertThat(workManager.getWorkInfosForUniqueWork(IndexWorkScheduler.UNIQUE_IMMEDIATE_SYNC).get()).hasSize(1)
+    assertThat(workManager.getWorkInfosForUniqueWork(IndexWorkScheduler.UNIQUE_MANUAL_FULL_SYNC).get()).hasSize(1)
+    assertThat(workManager.getWorkInfosForUniqueWork(IndexWorkScheduler.UNIQUE_PERIODIC_SYNC).get()).hasSize(1)
+    assertThat(workManager.getWorkInfosForUniqueWork(IndexWorkScheduler.UNIQUE_MEDIA_OBSERVER).get()).hasSize(1)
   }
 
   @Test
@@ -123,43 +157,118 @@ class AppGraphAndWorkTest {
     val indexer = FakeDocumentIndexer()
     val storage = FakeFileStorageRepository()
     var observerRescheduled = false
+    var observerEnsured = false
 
     val worker = buildWorker(
       indexer = indexer,
       storage = storage,
       hasPermission = true,
       rescheduleObserver = true,
+      ensureObserver = true,
       onReschedule = { observerRescheduled = true },
+      onEnsure = { observerEnsured = true },
     )
 
     val result = worker.doWork()
     assertThat(result).isEqualTo(ListenableWorker.Result.success())
     assertThat(indexer.syncCount).isEqualTo(1)
+    assertThat(indexer.lastSyncMode).isEqualTo(IndexSyncMode.IMMEDIATE)
     assertThat(storage.purgeCount).isEqualTo(1)
     assertThat(observerRescheduled).isTrue()
+    assertThat(observerEnsured).isFalse()
   }
 
   @Test
-  fun indexWorker_retriesOnEmbeddingQuotaExceededWithoutOverwritingRetry(): Unit = runBlocking {
-    val indexer = FakeDocumentIndexer(
-      throwOnSync = EmbeddingQuotaExceededException("Quota hit", retryDelayMillis = 60_000L),
-    )
+  fun indexWorker_periodicSyncCallsEnsureObserverAndNoOpSkipsForeground(): Unit = runBlocking {
+    val indexer = FakeDocumentIndexer()
     val storage = FakeFileStorageRepository()
     var observerRescheduled = false
+    var observerEnsured = false
+    var foregroundCalls = 0
+    val updater = ForegroundUpdater { _: Context, _: UUID, _: ForegroundInfo ->
+      foregroundCalls += 1
+      Futures.immediateFuture(null)
+    }
 
     val worker = buildWorker(
       indexer = indexer,
       storage = storage,
       hasPermission = true,
-      rescheduleObserver = true,
+      rescheduleObserver = false,
+      ensureObserver = true,
+      syncMode = IndexSyncMode.FULL,
       onReschedule = { observerRescheduled = true },
+      onEnsure = { observerEnsured = true },
+      foregroundUpdater = updater,
     )
 
     val result = worker.doWork()
-    assertThat(result).isEqualTo(ListenableWorker.Result.retry())
+    assertThat(result).isEqualTo(ListenableWorker.Result.success())
     assertThat(indexer.syncCount).isEqualTo(1)
-    assertThat(storage.purgeCount).isEqualTo(0)
+    assertThat(indexer.lastSyncMode).isEqualTo(IndexSyncMode.FULL)
     assertThat(observerRescheduled).isFalse()
+    assertThat(observerEnsured).isTrue()
+    assertThat(foregroundCalls).isEqualTo(0)
+  }
+
+  @Test
+  fun indexWorker_promotesForegroundAndThrottlesProgressUpdatesViaCallback(): Unit = runBlocking {
+    val clock = AtomicLong(1_000L)
+    val indexer = FakeDocumentIndexer(
+      progressEvents = listOf(
+        1_000L to IndexProgress.Indexing(1, 3, "a.pdf", isFullMediaPass = true),
+        1_400L to IndexProgress.Indexing(2, 3, "b.pdf", isFullMediaPass = true),
+        2_200L to IndexProgress.Indexing(3, 3, "c.pdf", isFullMediaPass = true),
+      ),
+      clock = clock,
+    )
+    val storage = FakeFileStorageRepository()
+    val postedTitles = mutableListOf<String>()
+    val updater = ForegroundUpdater { _: Context, _: UUID, info: ForegroundInfo ->
+      postedTitles.add(info.notification.extras.getString(android.app.Notification.EXTRA_TITLE).orEmpty())
+      Futures.immediateFuture(null)
+    }
+
+    val worker = buildWorker(
+      indexer = indexer,
+      storage = storage,
+      hasPermission = true,
+      rescheduleObserver = false,
+      syncMode = IndexSyncMode.FULL,
+      onReschedule = {},
+      foregroundUpdater = updater,
+      clockMillis = { clock.get() },
+    )
+
+    val result = worker.doWork()
+    assertThat(result).isEqualTo(ListenableWorker.Result.success())
+    assertThat(postedTitles).containsExactly("Scanning photos & documents", "Scanning photos & documents")
+  }
+
+  @Test
+  fun indexWorker_retriesOnEmbeddingQuotaAndTransientErrorsWithoutPurging(): Unit = runBlocking {
+    for (error in listOf(
+      EmbeddingQuotaExceededException("Quota hit", retryDelayMillis = 60_000L),
+      EmbedderTransientException("AICore busy"),
+    )) {
+      val indexer = FakeDocumentIndexer(throwOnSync = error)
+      val storage = FakeFileStorageRepository()
+      var observerRescheduled = false
+
+      val worker = buildWorker(
+        indexer = indexer,
+        storage = storage,
+        hasPermission = true,
+        rescheduleObserver = true,
+        onReschedule = { observerRescheduled = true },
+      )
+
+      val result = worker.doWork()
+      assertThat(result).isEqualTo(ListenableWorker.Result.retry())
+      assertThat(indexer.syncCount).isEqualTo(1)
+      assertThat(storage.purgeCount).isEqualTo(0)
+      assertThat(observerRescheduled).isFalse()
+    }
   }
 
   private fun buildWorker(
@@ -167,7 +276,12 @@ class AppGraphAndWorkTest {
     storage: FileStorageRepository,
     hasPermission: Boolean,
     rescheduleObserver: Boolean,
+    ensureObserver: Boolean = false,
+    syncMode: IndexSyncMode = IndexSyncMode.IMMEDIATE,
     onReschedule: () -> Unit,
+    onEnsure: () -> Unit = {},
+    foregroundUpdater: ForegroundUpdater? = null,
+    clockMillis: () -> Long = { 1_750_000_000_000L },
   ): IndexWorker {
     val factory = object : WorkerFactory() {
       override fun createWorker(
@@ -181,30 +295,58 @@ class AppGraphAndWorkTest {
           documentIndexer = indexer,
           fileStorage = storage,
           onRescheduleObserver = onReschedule,
+          onEnsureObserver = onEnsure,
           permissionChecker = { hasPermission },
-          clockMillis = { 1_750_000_000_000L },
+          clockMillis = clockMillis,
         )
     }
 
-    return TestListenableWorkerBuilder<IndexWorker>(app)
-      .setInputData(workDataOf(IndexWorker.INPUT_RESCHEDULE_OBSERVER to rescheduleObserver))
+    val builder = TestListenableWorkerBuilder<IndexWorker>(app)
+      .setInputData(
+        workDataOf(
+          IndexWorker.INPUT_RESCHEDULE_OBSERVER to rescheduleObserver,
+          IndexWorker.INPUT_ENSURE_OBSERVER to ensureObserver,
+          IndexWorker.INPUT_SYNC_MODE to syncMode.name,
+        ),
+      )
       .setWorkerFactory(factory)
-      .build()
+    if (foregroundUpdater != null) {
+      builder.setForegroundUpdater(foregroundUpdater)
+    }
+    return builder.build()
   }
 
-  private class FakeDocumentIndexer(private val throwOnSync: Throwable? = null) : DocumentIndexer {
+  private class FakeDocumentIndexer(
+    private val throwOnSync: Throwable? = null,
+    private val progressEvents: List<Pair<Long, IndexProgress>> = emptyList(),
+    private val clock: AtomicLong? = null,
+  ) : DocumentIndexer {
     var syncCount: Int = 0
+      private set
+    var pendingResyncCalls: Int = 0
+      private set
+    var lastSyncMode: IndexSyncMode? = null
       private set
     private val _progress = MutableStateFlow<IndexProgress>(IndexProgress.Idle)
     override val progress: StateFlow<IndexProgress> = _progress
 
+    override fun markPendingResync() {
+      pendingResyncCalls += 1
+    }
+
     override suspend fun sync(
       excludedRelativeDirs: Set<String>,
       nowEpochMillis: Long,
-      syncMode: dev.bongballe.libs.model.IndexSyncMode,
+      syncMode: IndexSyncMode,
       onProgress: (IndexProgress) -> Unit,
     ): IndexProgress.Completed {
       syncCount += 1
+      lastSyncMode = syncMode
+      for ((timestamp, event) in progressEvents) {
+        clock?.set(timestamp)
+        onProgress(event)
+        kotlinx.coroutines.yield()
+      }
       throwOnSync?.let { throw it }
       return IndexProgress.Completed(indexedCount = 2, skippedCount = 0, removedCount = 0)
     }

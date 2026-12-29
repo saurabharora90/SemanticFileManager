@@ -11,8 +11,10 @@ import android.os.Environment
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -27,10 +29,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -88,16 +92,24 @@ class MainActivity(
       var commandSheetContext by remember { mutableStateOf<String?>(null) }
       var shareCleanTarget by remember { mutableStateOf<DocumentId?>(null) }
       var suppressBottomChrome by remember { mutableStateOf(false) }
-      val isOfflineVerified = remember(context) { isInternetPermissionAbsent(context) }
+      var requestedNotifications by rememberSaveable { mutableStateOf(false) }
       val indexProgress by documentIndexer.progress.collectAsStateWithLifecycle()
+      val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+      ) {}
 
       LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        val currentAccess = Environment.isExternalStorageManager()
-        if (currentAccess != hasAllFilesAccess) {
+        val granted = Environment.isExternalStorageManager()
+        if (granted != hasAllFilesAccess) {
           logcat(LogPriority.INFO) {
-            "All files access changed on resume: $hasAllFilesAccess -> $currentAccess"
+            "All files access changed on resume: $hasAllFilesAccess -> $granted"
           }
-          hasAllFilesAccess = currentAccess
+          hasAllFilesAccess = granted
+        }
+        if (granted) {
+          logcat(LogPriority.DEBUG) { "Ensuring periodic and MediaStore observer sync on resume" }
+          workScheduler.schedulePeriodicSync()
+          workScheduler.ensureMediaStoreObserverScheduled()
         }
       }
 
@@ -106,7 +118,18 @@ class MainActivity(
           logcat(LogPriority.INFO) { "Scheduling immediate, periodic, and MediaStore observer sync" }
           workScheduler.enqueueImmediateSync()
           workScheduler.schedulePeriodicSync()
-          workScheduler.scheduleMediaStoreObserver()
+          workScheduler.ensureMediaStoreObserverScheduled()
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !requestedNotifications &&
+            ContextCompat.checkSelfPermission(
+              context,
+              Manifest.permission.POST_NOTIFICATIONS,
+            ) != PackageManager.PERMISSION_GRANTED
+          ) {
+            logcat(LogPriority.INFO) { "Requesting POST_NOTIFICATIONS runtime permission" }
+            requestedNotifications = true
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+          }
         }
       }
 
@@ -131,12 +154,12 @@ class MainActivity(
             AppShell(
               navigationState = navigationState,
               indexProgress = indexProgress,
-              isOfflineVerified = isOfflineVerified,
               onOpenCommandSearch = {
                 commandSheetContext = null
                 showCommandSheet = true
               },
               onInspectPermissions = { openAppDetailsSettings(context) },
+              onScanPhotosNow = { workScheduler.enqueueFullSync() },
               hideBottomChrome = suppressBottomChrome,
               filesContent = { filesPadding, onOpenSettings, filesModifier ->
                 FilesScreen(
@@ -221,20 +244,6 @@ private fun PlaceholderBottomSheet(
       )
     }
   }
-}
-
-private fun isInternetPermissionAbsent(context: Context): Boolean {
-  val packageInfo =
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      context.packageManager.getPackageInfo(
-        context.packageName,
-        PackageManager.PackageInfoFlags.of(PackageManager.GET_PERMISSIONS.toLong()),
-      )
-    } else {
-      @Suppress("DEPRECATION")
-      context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
-    }
-  return Manifest.permission.INTERNET !in packageInfo.requestedPermissions.orEmpty()
 }
 
 private fun openAllFilesAccessSettings(context: Context) {

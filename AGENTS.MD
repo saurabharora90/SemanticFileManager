@@ -23,8 +23,9 @@ Read [docs/README.md](docs/README.md) for full product, design, and technical co
 
 ### Non-Negotiable Constraints
 
-- **100% on-device, zero network:** No `INTERNET` permission, no cloud models, no telemetry dependencies.
-- **SDK floor:** `minSdk 31` (Android 12+), `compileSdk 37`, `targetSdk 37`. Fast deterministic features run broadly across Android 12+ devices; heavier on-device LLMs are gated via Play targeting and runtime capability checks.
+- **Documents never leave the device:** User files, extracted text, OCR text, embeddings, and the local ObjectBox index stay strictly on-device (`android:allowBackup="false"`, exclude-all backup rules, and ML Kit `datatransport` telemetry components stripped in `AndroidManifest.xml`). Network (`INTERNET`) is allowed for analytics, crash reporting, Play Services OCR downloads, and model delivery, never for uploading user documents or logging content/PII.
+- **Global, full-storage, no hardcoded US assumptions:** Scan all primary external storage (excluding `Android/data`, `Android/obb`, dot-prefixed hidden entries, and `.semantic_file_manager_trash`). Keep tokenization, OCR (locale-aware multi-script Play Services ML Kit v2 with Play Services model install and Share Clean Latin fallback on all images), PII detection, PDF page sizing (ISO A4 default), deadlines, and c-TF-IDF dossiers international and data-driven.
+- **SDK floor:** `minSdk 31` (Android 12+), `compileSdk 37`, `targetSdk 37`. Fast deterministic features run broadly across Android 12+ devices; heavier on-device LLMs are gated via Play targeting and runtime capability checks. Light-only theme is intentional; `android:supportsRtl="true"` is enabled.
 
 ### Layering and Dependency Direction
 
