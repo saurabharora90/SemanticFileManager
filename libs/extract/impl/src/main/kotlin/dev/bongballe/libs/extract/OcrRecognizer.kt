@@ -1,16 +1,27 @@
 package dev.bongballe.libs.extract
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Rect
+import android.os.LocaleList
+import com.google.android.gms.common.moduleinstall.ModuleInstall
+import com.google.android.gms.common.moduleinstall.ModuleInstallRequest
 import com.google.android.gms.tasks.Task
+import com.google.mlkit.common.MlKitException
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.TextRecognizer
+import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
+import com.google.mlkit.vision.text.devanagari.DevanagariTextRecognizerOptions
+import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
+import com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import dev.bongballe.libs.model.NormalizedRect
 import dev.bongballe.libs.model.TextBox
 import java.io.Closeable
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -21,6 +32,37 @@ import logcat.LogPriority
 import logcat.asLog
 import logcat.logcat
 
+internal enum class OcrScript {
+  LATIN,
+  DEVANAGARI,
+  CHINESE,
+  JAPANESE,
+  KOREAN,
+}
+
+internal fun resolveOcrScript(locales: List<Locale>): OcrScript {
+  for (locale in locales) {
+    val byScript = when (locale.script) {
+      "Deva" -> OcrScript.DEVANAGARI
+      "Hans", "Hant", "Hani" -> OcrScript.CHINESE
+      "Jpan", "Hira", "Kana" -> OcrScript.JAPANESE
+      "Kore", "Hang" -> OcrScript.KOREAN
+      else -> null
+    }
+    if (byScript != null) return byScript
+
+    val byLanguage = when (locale.language.lowercase(Locale.ROOT)) {
+      "hi", "mr", "ne", "sa" -> OcrScript.DEVANAGARI
+      "zh" -> OcrScript.CHINESE
+      "ja" -> OcrScript.JAPANESE
+      "ko" -> OcrScript.KOREAN
+      else -> null
+    }
+    if (byLanguage != null) return byLanguage
+  }
+  return OcrScript.LATIN
+}
+
 internal data class OcrResult(val text: String, val textBoxes: List<TextBox>) {
   companion object {
     val EMPTY = OcrResult(text = "", textBoxes = emptyList())
@@ -28,49 +70,131 @@ internal data class OcrResult(val text: String, val textBoxes: List<TextBox>) {
 }
 
 internal interface OcrRecognizer {
-  suspend fun recognize(bitmap: Bitmap): OcrResult
+  suspend fun recognize(bitmap: Bitmap, allowScriptFallback: Boolean = false): OcrResult
 }
 
 /**
- * Bundled offline Latin OCR powered by ML Kit Text Recognition (`com.google.mlkit:text-recognition`).
- * Emits word-level `TextBox` coordinates (`line.elements`, falling back to `line` when elements are
- * absent) so Share Clean redacts exact sensitive tokens instead of full lines.
+ * Play Services ML Kit Text Recognition v2 wrapper that resolves the OCR script dynamically from
+ * the device locale list (Latin, Devanagari, Chinese, Japanese, or Korean). Non-Latin models
+ * recognize both Latin and the target script in one pass.
+ *
+ * When a script model throws [MlKitException], this wrapper triggers a deduplicated background
+ * [ModuleInstallClient] download request. Indexing callers (`allowScriptFallback = false`) receive
+ * [OcrUnavailableException] so degraded Latin results are never permanently cached as `INDEXED`;
+ * interactive Share Clean callers (`allowScriptFallback = true`) fall back to Latin best-effort.
+ *
+ * Emits word-level [TextBox] coordinates (`line.elements`, falling back to `line` when elements
+ * are absent) so Share Clean redacts exact sensitive tokens instead of full lines.
  */
-internal class MlKitOcrRecognizer :
-  OcrRecognizer,
+internal class MlKitOcrRecognizer internal constructor(
+  private val localesProvider: () -> List<Locale>,
+  private val clientFactory: (OcrScript) -> TextRecognizer,
+  private val moduleInstallRequester: (OcrScript, TextRecognizer, () -> Unit) -> Unit = { _, _, _ -> },
+) : OcrRecognizer,
   Closeable {
 
-  private val recognizerLazy: Lazy<TextRecognizer> = lazy {
-    logcat(LogPriority.INFO) { "Initializing bundled Latin ML Kit TextRecognizer" }
-    TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-  }
+  constructor(context: Context) : this(
+    localesProvider = ::defaultDeviceLocales,
+    clientFactory = ::createMlKitClient,
+    moduleInstallRequester = { script, recognizer, onFailure ->
+      requestPlayServicesModuleInstall(context.applicationContext, script, recognizer, onFailure)
+    },
+  )
+
+  private val recognizers = ConcurrentHashMap<OcrScript, TextRecognizer>()
+  private val installRequested = ConcurrentHashMap.newKeySet<OcrScript>()
 
   @Suppress("TooGenericExceptionCaught")
-  override suspend fun recognize(bitmap: Bitmap): OcrResult {
+  override suspend fun recognize(bitmap: Bitmap, allowScriptFallback: Boolean): OcrResult {
     if (bitmap.width <= 0 || bitmap.height <= 0) return OcrResult.EMPTY
     val startMark = TimeSource.Monotonic.markNow()
-    return try {
-      val inputImage = InputImage.fromBitmap(bitmap, 0)
-      val result: Text = recognizerLazy.value.process(inputImage).awaitResult()
-      val mapped = mapMlKitResult(result, bitmap.width, bitmap.height)
-      val elapsedMs = startMark.elapsedNow().inWholeMilliseconds
-      logcat(LogPriority.DEBUG) {
-        "OCR complete: ${bitmap.width}x${bitmap.height}, elapsedMs=$elapsedMs, " +
-          "chars=${mapped.text.length}, boxes=${mapped.textBoxes.size}"
-      }
-      mapped
+    val inputImage = InputImage.fromBitmap(bitmap, 0)
+    val desiredScript = resolveOcrScript(localesProvider())
+    var usedScript = desiredScript
+    val primaryRecognizer = getOrCreateRecognizer(desiredScript)
+
+    val result: Text = try {
+      primaryRecognizer.process(inputImage).awaitResult()
     } catch (ce: CancellationException) {
       throw ce
+    } catch (e: MlKitException) {
+      requestModuleInstallOnce(desiredScript, primaryRecognizer)
+      if (desiredScript != OcrScript.LATIN && allowScriptFallback) {
+        logcat(LogPriority.WARN) {
+          "OCR script $desiredScript failed (code=${e.errorCode}); falling back to LATIN: ${e.asLog()}"
+        }
+        usedScript = OcrScript.LATIN
+        recognizeWithLatinFallback(inputImage)
+      } else {
+        logcat(LogPriority.WARN) {
+          "OCR script $desiredScript unavailable (code=${e.errorCode}): ${e.asLog()}"
+        }
+        throw OcrUnavailableException(
+          message = "OCR model unavailable for $desiredScript (code=${e.errorCode})",
+          scriptName = desiredScript.name,
+          cause = e,
+        )
+      }
     } catch (e: Exception) {
-      logcat(LogPriority.ERROR) { "OCR failed for ${bitmap.width}x${bitmap.height}: ${e.asLog()}" }
-      throw e
+      if (desiredScript != OcrScript.LATIN && allowScriptFallback) {
+        logcat(LogPriority.WARN) {
+          "OCR script $desiredScript failed; falling back to LATIN: ${e.asLog()}"
+        }
+        usedScript = OcrScript.LATIN
+        recognizeWithLatinFallback(inputImage)
+      } else {
+        logcat(LogPriority.ERROR) {
+          "OCR failed for script=$desiredScript ${bitmap.width}x${bitmap.height}: ${e.asLog()}"
+        }
+        throw e
+      }
+    }
+
+    val mapped = mapMlKitResult(result, bitmap.width, bitmap.height)
+    val elapsedMs = startMark.elapsedNow().inWholeMilliseconds
+    logcat(LogPriority.DEBUG) {
+      "OCR complete: script=$usedScript, desired=$desiredScript, ${bitmap.width}x${bitmap.height}, " +
+        "elapsedMs=$elapsedMs, chars=${mapped.text.length}, boxes=${mapped.textBoxes.size}"
+    }
+    return mapped
+  }
+
+  private suspend fun recognizeWithLatinFallback(inputImage: InputImage): Text {
+    val latinRecognizer = getOrCreateRecognizer(OcrScript.LATIN)
+    return try {
+      latinRecognizer.process(inputImage).awaitResult()
+    } catch (ce: CancellationException) {
+      throw ce
+    } catch (fallbackError: MlKitException) {
+      requestModuleInstallOnce(OcrScript.LATIN, latinRecognizer)
+      throw OcrUnavailableException(
+        message = "OCR fallback LATIN unavailable (code=${fallbackError.errorCode})",
+        scriptName = OcrScript.LATIN.name,
+        cause = fallbackError,
+      )
+    }
+  }
+
+  private fun getOrCreateRecognizer(script: OcrScript): TextRecognizer =
+    recognizers.computeIfAbsent(script) { target ->
+      logcat(LogPriority.INFO) { "Initializing Play Services ML Kit TextRecognizer for $target" }
+      clientFactory(target)
+    }
+
+  private fun requestModuleInstallOnce(script: OcrScript, recognizer: TextRecognizer) {
+    if (installRequested.add(script)) {
+      moduleInstallRequester(script, recognizer) {
+        installRequested.remove(script)
+      }
     }
   }
 
   override fun close() {
-    if (recognizerLazy.isInitialized()) {
-      recognizerLazy.value.close()
+    val keys = recognizers.keys.toList()
+    for (key in keys) {
+      recognizers.remove(key)?.close()
     }
+    installRequested.clear()
   }
 
   internal companion object {
@@ -113,6 +237,56 @@ internal class MlKitOcrRecognizer :
     }
   }
 }
+
+internal fun defaultDeviceLocales(): List<Locale> {
+  val localeList = LocaleList.getDefault()
+  return List(localeList.size()) { index -> localeList.get(index) }
+}
+
+@Suppress("TooGenericExceptionCaught")
+private fun requestPlayServicesModuleInstall(
+  appContext: Context,
+  script: OcrScript,
+  recognizer: TextRecognizer,
+  onFailure: () -> Unit,
+) {
+  try {
+    val request = ModuleInstallRequest.newBuilder().addApi(recognizer).build()
+    ModuleInstall.getClient(appContext)
+      .installModules(request)
+      .addOnSuccessListener { response ->
+        logcat("MlKitOcrRecognizer", LogPriority.INFO) {
+          "Requested ML Kit OCR module install for $script: alreadyInstalled=${response.areModulesAlreadyInstalled()}"
+        }
+      }
+      .addOnFailureListener { error ->
+        onFailure()
+        logcat("MlKitOcrRecognizer", LogPriority.WARN) {
+          "Failed to request ML Kit OCR module install for $script: ${error.asLog()}"
+        }
+      }
+      .addOnCanceledListener {
+        onFailure()
+        logcat("MlKitOcrRecognizer", LogPriority.WARN) {
+          "ML Kit OCR module install request cancelled for $script"
+        }
+      }
+  } catch (e: Exception) {
+    onFailure()
+    logcat("MlKitOcrRecognizer", LogPriority.WARN) {
+      "ModuleInstallClient unavailable for ML Kit OCR script $script: ${e.asLog()}"
+    }
+  }
+}
+
+internal fun createMlKitClient(script: OcrScript): TextRecognizer =
+  when (script) {
+    OcrScript.LATIN -> TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    OcrScript.DEVANAGARI -> TextRecognition.getClient(DevanagariTextRecognizerOptions.Builder().build())
+    OcrScript.CHINESE -> TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
+    OcrScript.JAPANESE -> TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
+    OcrScript.KOREAN -> TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build())
+  }
 
 private val DIRECT_EXECUTOR = Executor(Runnable::run)
 

@@ -26,9 +26,11 @@ litertlm = "0.20.1"
 logcat = "0.4"
 metro = "1.6.1"
 mlkitGenAiEmbedding = "1.0.0-alpha2"
-mlkitTextRecognition = "16.0.1"
 nav3Core = "1.2.2"
 objectbox = "6.0.0-beta3"
+playServicesBase = "18.5.0"
+playServicesMlkitTextRecognition = "19.0.2"
+playServicesMlkitTextRecognitionScripts = "16.0.2"
 slackFoundry = "0.37.5" # 0.38+ needs Gradle on JDK 25, which detekt 1.x cannot run on
 sortDependencies = "0.21.0"
 spotless = "8.9.0"
@@ -71,10 +73,15 @@ metrox-android = { group = "dev.zacsweers.metro", name = "metrox-android", versi
 metrox-viewmodel = { group = "dev.zacsweers.metro", name = "metrox-viewmodel", version.ref = "metro" }
 metrox-viewmodel-compose = { group = "dev.zacsweers.metro", name = "metrox-viewmodel-compose", version.ref = "metro" }
 mlkit-genai-embedding = { group = "com.google.mlkit", name = "genai-embedding", version.ref = "mlkitGenAiEmbedding" }
-mlkit-text-recognition = { group = "com.google.mlkit", name = "text-recognition", version.ref = "mlkitTextRecognition" }
 objectbox-linux = { group = "io.objectbox", name = "objectbox-linux", version.ref = "objectbox" }
 objectbox-macos = { group = "io.objectbox", name = "objectbox-macos", version.ref = "objectbox" }
 objectbox-windows = { group = "io.objectbox", name = "objectbox-windows", version.ref = "objectbox" }
+play-services-base = { group = "com.google.android.gms", name = "play-services-base", version.ref = "playServicesBase" }
+play-services-mlkit-text-recognition = { group = "com.google.android.gms", name = "play-services-mlkit-text-recognition", version.ref = "playServicesMlkitTextRecognition" }
+play-services-mlkit-text-recognition-chinese = { group = "com.google.android.gms", name = "play-services-mlkit-text-recognition-chinese", version.ref = "playServicesMlkitTextRecognitionScripts" }
+play-services-mlkit-text-recognition-devanagari = { group = "com.google.android.gms", name = "play-services-mlkit-text-recognition-devanagari", version.ref = "playServicesMlkitTextRecognitionScripts" }
+play-services-mlkit-text-recognition-japanese = { group = "com.google.android.gms", name = "play-services-mlkit-text-recognition-japanese", version.ref = "playServicesMlkitTextRecognitionScripts" }
+play-services-mlkit-text-recognition-korean = { group = "com.google.android.gms", name = "play-services-mlkit-text-recognition-korean", version.ref = "playServicesMlkitTextRecognitionScripts" }
 robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
 roborazzi = { group = "io.github.takahirom.roborazzi", name = "roborazzi", version.ref = "roborazzi" }
 roborazzi-rule = { group = "io.github.takahirom.roborazzi", name = "roborazzi-junit-rule", version.ref = "roborazzi" }

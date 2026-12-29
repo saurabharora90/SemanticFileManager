@@ -69,7 +69,7 @@ internal object AndroidPdfDocumentBackend : PdfDocumentBackend {
       PdfRenderer(fd).use { renderer ->
         if (pageNumber !in 1..renderer.pageCount) return@use null
         renderer.openPage(pageNumber - 1).use { page ->
-          ocrPdfPage(pageNumber, page.width, page.height, ocrRecognizer) { bitmap ->
+          ocrPdfPage(pageNumber, page.width, page.height, ocrRecognizer, allowScriptFallback = true) { bitmap ->
             page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
           }
         }
@@ -85,7 +85,7 @@ internal object AndroidPdfDocumentBackend : PdfDocumentBackend {
       val numbers = PdfTextExtractor.clampPageRange(renderer.pageCount, pageRange)
       numbers.map { pageNumber ->
         renderer.openPage(pageNumber - 1).use { page ->
-          ocrPdfPage(pageNumber, page.width, page.height, ocrRecognizer) { bitmap ->
+          ocrPdfPage(pageNumber, page.width, page.height, ocrRecognizer, allowScriptFallback = false) { bitmap ->
             page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
           }
         }
@@ -107,7 +107,7 @@ internal object AndroidPdfDocumentBackend : PdfDocumentBackend {
             DocumentPage(pageNumber = pageNumber, text = nativeText)
           } else {
             logcat(LogPriority.DEBUG) { "PDF page $pageNumber has blank native text; falling back to OCR" }
-            ocrPdfPage(pageNumber, page.width, page.height, ocrRecognizer) { bitmap ->
+            ocrPdfPage(pageNumber, page.width, page.height, ocrRecognizer, allowScriptFallback = false) { bitmap ->
               page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
             }
           }
@@ -131,7 +131,7 @@ internal object AndroidPdfDocumentBackend : PdfDocumentBackend {
           } else {
             logcat(LogPriority.DEBUG) { "PDF page $pageNumber has blank native text; falling back to OCR" }
             val params = RenderParams.Builder(RenderParams.RENDER_MODE_FOR_DISPLAY).build()
-            ocrPdfPage(pageNumber, page.width, page.height, ocrRecognizer) { bitmap ->
+            ocrPdfPage(pageNumber, page.width, page.height, ocrRecognizer, allowScriptFallback = false) { bitmap ->
               page.render(bitmap, null, null, params)
             }
           }
@@ -144,6 +144,7 @@ internal object AndroidPdfDocumentBackend : PdfDocumentBackend {
     pageWidth: Int,
     pageHeight: Int,
     ocrRecognizer: OcrRecognizer,
+    allowScriptFallback: Boolean,
     renderInto: (Bitmap) -> Unit,
   ): DocumentPage {
     val (width, height) = PdfTextExtractor.computeRenderDimensions(pageWidth, pageHeight)
@@ -157,7 +158,7 @@ internal object AndroidPdfDocumentBackend : PdfDocumentBackend {
     return try {
       Canvas(bitmap).drawColor(Color.WHITE)
       renderInto(bitmap)
-      val ocr = ocrRecognizer.recognize(bitmap)
+      val ocr = ocrRecognizer.recognize(bitmap, allowScriptFallback = allowScriptFallback)
       DocumentPage(pageNumber = pageNumber, text = ocr.text, textBoxes = ocr.textBoxes)
     } finally {
       bitmap.recycle()

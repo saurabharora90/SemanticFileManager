@@ -14,8 +14,8 @@ pluginManagement {
                 releasesOnly()
             }
         }
-        mavenCentral()
         gradlePluginPortal()
+        mavenCentral()
     }
 }
 dependencyResolutionManagement {

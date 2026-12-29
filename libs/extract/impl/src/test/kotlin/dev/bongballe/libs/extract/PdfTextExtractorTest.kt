@@ -16,7 +16,8 @@ class PdfTextExtractorTest {
   val tempFolder = TemporaryFolder()
 
   private val noOpOcr = object : OcrRecognizer {
-    override suspend fun recognize(bitmap: android.graphics.Bitmap): OcrResult = OcrResult.EMPTY
+    override suspend fun recognize(bitmap: android.graphics.Bitmap, allowScriptFallback: Boolean): OcrResult =
+      OcrResult.EMPTY
   }
 
   private class FakePdfBackend(private val pages: List<String>) : PdfDocumentBackend {

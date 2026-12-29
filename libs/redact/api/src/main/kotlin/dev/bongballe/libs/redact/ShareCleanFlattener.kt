@@ -33,5 +33,6 @@ interface ShareCleanFlattener {
     regionsByPage: Map<Int, List<NormalizedRect>>,
     outputFile: File,
     watermark: WatermarkConfig? = null,
+    pageSizesPt: Map<Int, Pair<Int, Int>> = emptyMap(),
   )
 }

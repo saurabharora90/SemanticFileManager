@@ -142,6 +142,7 @@ internal constructor(
     regionsByPage: Map<Int, List<NormalizedRect>>,
     outputFile: File,
     watermark: WatermarkConfig?,
+    pageSizesPt: Map<Int, Pair<Int, Int>>,
   ) {
     require(pageCount >= 1) { "exportCleanPdf requires at least one page (got $pageCount)." }
     withContext(ioContext) {
@@ -160,7 +161,9 @@ internal constructor(
               pageBitmap.recycle()
             }
             try {
-              val (pageWidthPt, pageHeightPt) = computePdfPagePoints(flattened.width, flattened.height)
+              val explicitSize = pageSizesPt[pageNumber]?.takeIf { (w, h) -> w > 0 && h > 0 }
+              val (pageWidthPt, pageHeightPt) =
+                explicitSize ?: computePdfPagePoints(flattened.width, flattened.height)
               writer.addPage(pageNumber, pageWidthPt, pageHeightPt, flattened)
             } finally {
               flattened.recycle()
@@ -207,14 +210,16 @@ internal constructor(
   }
 
   internal companion object {
-    const val MAX_PDF_POINTS_LONG_EDGE = 792
+    const val MAX_PDF_POINTS_LONG_EDGE = 842
+    private const val DEFAULT_PAGE_WIDTH_PT = 595
+    private const val DEFAULT_PAGE_HEIGHT_PT = 842
     private const val WATERMARK_TEXT_SCALE = 0.055f
     private const val MIN_WATERMARK_TEXT_PX = 18f
     private const val WATERMARK_ROW_SPACING = 3.2f
     private const val WATERMARK_ANGLE_DEGREES = -35f
 
     fun computePdfPagePoints(bitmapWidth: Int, bitmapHeight: Int): Pair<Int, Int> {
-      if (bitmapWidth <= 0 || bitmapHeight <= 0) return 612 to 792
+      if (bitmapWidth <= 0 || bitmapHeight <= 0) return DEFAULT_PAGE_WIDTH_PT to DEFAULT_PAGE_HEIGHT_PT
       val longest = maxOf(bitmapWidth, bitmapHeight)
       if (longest <= MAX_PDF_POINTS_LONG_EDGE) return bitmapWidth to bitmapHeight
       val scale = MAX_PDF_POINTS_LONG_EDGE.toFloat() / longest.toFloat()

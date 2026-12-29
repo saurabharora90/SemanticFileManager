@@ -28,3 +28,10 @@ interface DocumentExtractor {
     pageNumber: Int,
   ): DocumentPage? = null
 }
+
+/**
+ * Thrown when an on-device ML Kit OCR model is not ready or fails during extraction so background
+ * indexers can leave the document as `PENDING` instead of caching an empty or degraded result.
+ */
+class OcrUnavailableException(message: String, val scriptName: String, cause: Throwable? = null) :
+  RuntimeException(message, cause)

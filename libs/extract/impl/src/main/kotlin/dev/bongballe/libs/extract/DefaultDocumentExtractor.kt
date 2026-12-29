@@ -1,5 +1,7 @@
 package dev.bongballe.libs.extract
 
+import android.content.Context
+import androidx.annotation.VisibleForTesting
 import dev.bongballe.libs.base.DispatcherType
 import dev.bongballe.libs.base.qualifier.WithDispatcherType
 import dev.bongballe.libs.model.DocumentPage
@@ -23,9 +25,19 @@ internal constructor(
 
   @Inject
   constructor(
+    context: Context,
     @WithDispatcherType(DispatcherType.IO) ioContext: CoroutineContext,
   ) : this(
-    ocrRecognizer = MlKitOcrRecognizer(),
+    ocrRecognizer = MlKitOcrRecognizer(context),
+    ioContext = ioContext,
+  )
+
+  @VisibleForTesting
+  constructor(ioContext: CoroutineContext) : this(
+    ocrRecognizer = MlKitOcrRecognizer(
+      localesProvider = ::defaultDeviceLocales,
+      clientFactory = ::createMlKitClient,
+    ),
     ioContext = ioContext,
   )
 
@@ -65,7 +77,7 @@ internal constructor(
         DocumentType.TEXT,
         DocumentType.MARKDOWN,
         -> plainTextExtractor.extractPages(file, pageRange)
-        DocumentType.IMAGE -> imageExtractor.extractPages(file, pageRange)
+        DocumentType.IMAGE -> imageExtractor.extractPages(file, pageRange, allowScriptFallback = false)
         DocumentType.OTHER -> throw UnsupportedOperationException("Unsupported document type: $type")
       }
     }
@@ -81,7 +93,7 @@ internal constructor(
         DocumentType.IMAGE -> imageExtractor.extractPages(
           file,
           pageRange = pageNumber..pageNumber,
-          bypassPhotoFilter = true,
+          allowScriptFallback = true,
         ).firstOrNull()
         else -> extractPages(file, type, pageRange = pageNumber..pageNumber).firstOrNull()
       }
