@@ -7,7 +7,6 @@ import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.DocumentType
 import dev.bongballe.libs.model.DuplicateGroup
 import dev.bongballe.libs.model.DuplicateKind
-import dev.bongballe.libs.model.ScanRoot
 import java.util.Locale
 
 /**
@@ -163,7 +162,7 @@ internal class DuplicateDetector {
 
   private fun pickPreferredKeep(members: List<DocumentMetadata>): DocumentMetadata =
     members.sortedWith(
-      compareBy<DocumentMetadata> { rootPriority(it.scanRoot) }
+      compareBy<DocumentMetadata> { pathPriority(it.id.relativePath) }
         .thenByDescending { it.lastModifiedEpochMillis }
         .thenByDescending { it.sizeBytes },
     ).first()
@@ -172,16 +171,18 @@ internal class DuplicateDetector {
     members.sortedWith(
       compareByDescending<DocumentMetadata> { it.pixelCount ?: 0L }
         .thenByDescending { it.sizeBytes }
-        .thenBy { rootPriority(it.scanRoot) }
+        .thenBy { pathPriority(it.id.relativePath) }
         .thenByDescending { it.lastModifiedEpochMillis },
     ).first()
 
-  private fun rootPriority(root: ScanRoot): Int = when (root) {
-    ScanRoot.DOCUMENTS -> 0
-    ScanRoot.SCREENSHOTS, ScanRoot.DCIM_SCREENSHOTS -> 1
-    ScanRoot.DOWNLOAD -> 2
-    ScanRoot.WHATSAPP_DOCUMENTS, ScanRoot.WHATSAPP_IMAGES -> 3
-    ScanRoot.TELEGRAM_DOCUMENTS, ScanRoot.TELEGRAM_IMAGES -> 4
+  private fun pathPriority(relativePath: String): Int {
+    val lower = relativePath.lowercase(Locale.ROOT)
+    return when {
+      lower.startsWith("android/media/") -> 3
+      lower.startsWith("download/") -> 2
+      "/screenshots/" in lower -> 1
+      else -> 0
+    }
   }
 
   internal companion object {

@@ -132,7 +132,6 @@ internal class ObjectBoxIndexStore private constructor(
       val docEntity = DocumentEntity(
         id = existingDoc?.id ?: 0L,
         relativePath = path,
-        scanRoot = document.metadata.scanRoot.name,
         metadataJson = metadataJson,
         documentVector = document.documentVector?.copyOf(),
         extractedNumbersJson = numbersJson,

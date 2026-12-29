@@ -20,7 +20,6 @@ import dev.bongballe.libs.base.AppLifecycleState
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.IndexProgress
-import dev.bongballe.libs.model.ScanRoot
 import dev.bongballe.libs.model.TrashedDocument
 import dev.bongballe.semanticfilemanager.work.IndexWorkScheduler
 import dev.bongballe.semanticfilemanager.work.IndexWorker
@@ -87,7 +86,7 @@ class AppGraphAndWorkTest {
 
   @Test
   fun workScheduler_enqueuesImmediatePeriodicAndObserverWorkWithoutThrowing() {
-    val scheduler = IndexWorkScheduler(app)
+    val scheduler = IndexWorkScheduler(app, FakeDocumentIndexer())
     scheduler.enqueueImmediateSync()
     scheduler.schedulePeriodicSync()
     scheduler.scheduleMediaStoreObserver()
@@ -200,11 +199,10 @@ class AppGraphAndWorkTest {
     override val progress: StateFlow<IndexProgress> = _progress
 
     override suspend fun sync(
-      roots: Set<ScanRoot>,
       excludedRelativeDirs: Set<String>,
       nowEpochMillis: Long,
-      mediaStoreVersion: String?,
-      mediaStoreGeneration: Long,
+      syncMode: dev.bongballe.libs.model.IndexSyncMode,
+      onProgress: (IndexProgress) -> Unit,
     ): IndexProgress.Completed {
       syncCount += 1
       throwOnSync?.let { throw it }
@@ -218,7 +216,7 @@ class AppGraphAndWorkTest {
     var purgeCount: Int = 0
       private set
 
-    override suspend fun scanDocuments(roots: Set<ScanRoot>): List<DocumentMetadata> = emptyList()
+    override suspend fun scanDocuments(excludedRelativeDirs: Set<String>): List<DocumentMetadata> = emptyList()
     override fun resolveFile(id: DocumentId): File = File(appDir, id.relativePath)
     override suspend fun computeSha256(id: DocumentId): String = "0"
     override suspend fun computeImageFingerprint(id: DocumentId): ImageFingerprint? = null

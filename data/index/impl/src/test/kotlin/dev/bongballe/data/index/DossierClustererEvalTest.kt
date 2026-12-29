@@ -7,7 +7,6 @@ import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.DocumentType
 import dev.bongballe.libs.model.Dossier
-import dev.bongballe.libs.model.ScanRoot
 import java.lang.management.ManagementFactory
 import kotlin.math.cos
 import kotlin.math.sin
@@ -149,7 +148,6 @@ class DossierClustererEvalTest {
       type = DocumentType.PDF,
       sizeBytes = 1024L,
       lastModifiedEpochMillis = 1_700_000_000_000L,
-      scanRoot = ScanRoot.DOWNLOAD,
     )
     return IndexedDocument(metadata = meta, documentVector = vector)
   }

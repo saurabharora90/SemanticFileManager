@@ -14,7 +14,6 @@ internal class FingerprintEntity(@Id var id: Long = 0, var json: String = "")
 internal class DocumentEntity(
   @Id var id: Long = 0,
   @Unique @Index var relativePath: String = "",
-  var scanRoot: String = "",
   var metadataJson: String = "",
   var documentVector: FloatArray? = null,
   var extractedNumbersJson: String = "[]",

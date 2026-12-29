@@ -12,7 +12,6 @@ import dev.bongballe.libs.model.DocumentPage
 import dev.bongballe.libs.model.DocumentType
 import dev.bongballe.libs.model.Dossier
 import dev.bongballe.libs.model.LlmAvailability
-import dev.bongballe.libs.model.ScanRoot
 import dev.bongballe.libs.model.SearchHit
 import dev.bongballe.libs.model.TrashedDocument
 import java.io.File
@@ -237,7 +236,6 @@ class DocumentAskRepositoryTest {
       type = DocumentType.PDF,
       sizeBytes = 2048L,
       lastModifiedEpochMillis = 1_750_000_000_000L,
-      scanRoot = ScanRoot.DOWNLOAD,
     )
 
   private class FakeLlmEngine(private val availability: LlmAvailability, private val onGenerate: (String) -> String) :
@@ -263,7 +261,7 @@ class DocumentAskRepositoryTest {
   }
 
   private class FakeFileStorageRepository : FileStorageRepository {
-    override suspend fun scanDocuments(roots: Set<ScanRoot>): List<DocumentMetadata> = emptyList()
+    override suspend fun scanDocuments(excludedRelativeDirs: Set<String>): List<DocumentMetadata> = emptyList()
     override fun resolveFile(id: DocumentId): File = File("/tmp", id.relativePath)
     override suspend fun computeSha256(id: DocumentId): String = "0"
     override suspend fun computeImageFingerprint(id: DocumentId): ImageFingerprint? = null

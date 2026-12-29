@@ -3,15 +3,16 @@ package dev.bongballe.data.files
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.DocumentType
-import dev.bongballe.libs.model.ScanRoot
 import dev.bongballe.libs.model.TrashedDocument
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 interface FileStorageRepository {
-  /** Fast stat-only scan of supported documents and images under [roots]. */
-  suspend fun scanDocuments(roots: Set<ScanRoot> = ScanRoot.entries.toSet()): List<DocumentMetadata>
+  /** Fast stat-only scan of all readable non-hidden files across primary external storage. */
+  suspend fun scanDocuments(
+    excludedRelativeDirs: Set<String> = DEFAULT_EXCLUDED_RELATIVE_DIRS,
+  ): List<DocumentMetadata>
 
   /** Resolves a [DocumentId] to its [File] on disk, rejecting path traversal attempts. */
   fun resolveFile(id: DocumentId): File
@@ -43,20 +44,34 @@ interface FileStorageRepository {
   ): Int
 
   companion object {
+    val DEFAULT_EXCLUDED_RELATIVE_DIRS: Set<String> = setOf("Android/data", "Android/obb")
     val DEFAULT_TRASH_RETENTION_MILLIS: Long = TimeUnit.DAYS.toMillis(30)
   }
 }
 
 object DocumentTypeResolver {
-  private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp")
+  private val TEXT_EXTENSIONS = setOf(
+    "txt",
+    "csv",
+    "json",
+    "xml",
+    "html",
+    "htm",
+    "log",
+    "yaml",
+    "yml",
+    "ini",
+    "properties",
+  )
+  private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "heic", "heif", "bmp")
 
   fun resolve(fileName: String): DocumentType {
-    val ext = fileName.substringAfterLast('.', missingDelimiterValue = "").lowercase(Locale.US)
+    val ext = fileName.substringAfterLast('.', missingDelimiterValue = "").lowercase(Locale.ROOT)
     return when (ext) {
       "pdf" -> DocumentType.PDF
       "docx" -> DocumentType.DOCX
-      "txt" -> DocumentType.TEXT
       "md", "markdown" -> DocumentType.MARKDOWN
+      in TEXT_EXTENSIONS -> DocumentType.TEXT
       in IMAGE_EXTENSIONS -> DocumentType.IMAGE
       else -> DocumentType.OTHER
     }

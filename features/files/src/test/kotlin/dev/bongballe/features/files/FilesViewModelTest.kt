@@ -10,6 +10,7 @@ import dev.bongballe.data.files.ImageFingerprint
 import dev.bongballe.data.files.StorageRootProvider
 import dev.bongballe.data.index.CleanupRepository
 import dev.bongballe.data.index.DossierRepository
+import dev.bongballe.data.index.IndexSyncTrigger
 import dev.bongballe.data.index.InsightRepository
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
@@ -20,7 +21,6 @@ import dev.bongballe.libs.model.DuplicateKind
 import dev.bongballe.libs.model.Insight
 import dev.bongballe.libs.model.InsightId
 import dev.bongballe.libs.model.InsightStatus
-import dev.bongballe.libs.model.ScanRoot
 import dev.bongballe.libs.model.TrashedDocument
 import java.io.File
 import java.nio.file.Files
@@ -50,6 +50,7 @@ class FilesViewModelTest {
   private lateinit var fakeDossiers: FakeDossierRepository
   private lateinit var testAppScope: CoroutineScope
   private lateinit var fakeCleanup: FakeCleanupRepository
+  private var syncTriggerCount = 0
   private val nowMillis = 1_797_782_400_000L // Dec 20, 2026
 
   @Before
@@ -72,6 +73,7 @@ class FilesViewModelTest {
     fakeDossiers = FakeDossierRepository()
     testAppScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
     fakeCleanup = FakeCleanupRepository(reclaimable = 340L * 1_024L * 1_024L)
+    syncTriggerCount = 0
   }
 
   @After
@@ -96,6 +98,11 @@ class FilesViewModelTest {
     appScope = appScope,
     clockMillis = { nowMillis },
     availableBytesProvider = { 42L * 1_024L * 1_024L * 1_024L },
+    indexSyncTrigger = object : IndexSyncTrigger {
+      override fun requestImmediateSync() {
+        syncTriggerCount++
+      }
+    },
   )
 
   private fun settle() {
@@ -135,17 +142,16 @@ class FilesViewModelTest {
     val leaseId = DocumentId("Download/Lease_2027.pdf")
     val policyOrigId = DocumentId("Documents/Policy_Original.pdf")
     val policyCopyId = DocumentId("Download/Policy_Copy.pdf")
-    val leaseMeta = DocumentMetadata(leaseId, "Lease_2027.pdf", DocumentType.PDF, ScanRoot.DOWNLOAD, 100L, nowMillis)
+    val leaseMeta = DocumentMetadata(leaseId, "Lease_2027.pdf", DocumentType.PDF, 100L, nowMillis)
     val origMeta = DocumentMetadata(
       policyOrigId,
       "Policy_Original.pdf",
       DocumentType.PDF,
-      ScanRoot.DOCUMENTS,
       100L,
       nowMillis,
     )
     val copyMeta =
-      DocumentMetadata(policyCopyId, "Policy_Copy.pdf", DocumentType.PDF, ScanRoot.DOWNLOAD, 100L, nowMillis)
+      DocumentMetadata(policyCopyId, "Policy_Copy.pdf", DocumentType.PDF, 100L, nowMillis)
 
     fakeInsights.insightsFlow.value = listOf(
       Insight.Deadline(
@@ -231,6 +237,7 @@ class FilesViewModelTest {
     settle()
     assertThat(File(taxDir, "Lease_2027.pdf").isFile).isTrue()
     assertThat(File(taxDir, "Notes.txt").isFile).isTrue()
+    assertThat(syncTriggerCount).isEqualTo(3)
   }
 
   @Test
@@ -579,22 +586,21 @@ class FilesViewModelTest {
     var onBeforeTrash: ((DocumentId) -> Unit)? = null
     var onAfterTrash: ((DocumentId) -> Unit)? = null
 
-    override suspend fun scanDocuments(roots: Set<ScanRoot>): List<DocumentMetadata> {
+    override suspend fun scanDocuments(excludedRelativeDirs: Set<String>): List<DocumentMetadata> {
       val rootCanon = root.canonicalFile
       val results = mutableListOf<DocumentMetadata>()
-      for (scanRoot in roots) {
-        val dir = File(rootCanon, scanRoot.relativeDir)
-        if (!dir.isDirectory) continue
-        dir.walkTopDown().filter { it.isFile && !it.name.startsWith(".") }.forEach { file ->
+      rootCanon.walkTopDown()
+        .onEnter { dir -> dir == rootCanon || !dir.name.startsWith(".") }
+        .filter { it.isFile && !it.name.startsWith(".") }
+        .forEach { file ->
           val type = DocumentTypeResolver.resolve(file.name)
-          if (type != DocumentType.OTHER) {
-            val rel = file.canonicalFile.relativeTo(rootCanon).invariantSeparatorsPath
+          val rel = file.canonicalFile.relativeTo(rootCanon).invariantSeparatorsPath
+          if (excludedRelativeDirs.none { rel == it || rel.startsWith("$it/") }) {
             results.add(
-              DocumentMetadata(DocumentId(rel), file.name, type, scanRoot, file.length(), file.lastModified()),
+              DocumentMetadata(DocumentId(rel), file.name, type, file.length(), file.lastModified()),
             )
           }
         }
-      }
       return results
     }
 

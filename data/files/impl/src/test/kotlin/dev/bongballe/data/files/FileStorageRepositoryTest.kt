@@ -2,7 +2,7 @@ package dev.bongballe.data.files
 
 import com.google.common.truth.Truth.assertThat
 import dev.bongballe.libs.model.DocumentId
-import dev.bongballe.libs.model.ScanRoot
+import dev.bongballe.libs.model.DocumentType
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -39,24 +39,43 @@ class FileStorageRepositoryTest {
   }
 
   @Test
-  fun scanDocuments_skipsHiddenDirectoriesAndUnsupportedFiles(): Unit = runBlocking {
+  fun scanDocuments_walksAllPrimaryStorageExcludesHiddenAndExcludedDirsAndIncludesOtherTypes(): Unit = runBlocking {
     val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
+    val customDir = File(storageRoot, "Taxes").apply { mkdirs() }
+    val androidData = File(storageRoot, "Android/data/com.example").apply { mkdirs() }
+    val androidMedia = File(storageRoot, "Android/media/org.thoughtcrime.securesms").apply { mkdirs() }
+
     File(docsDir, "lease.pdf").writeText("pdf bytes")
     File(docsDir, ".hidden.pdf").writeText("hidden file")
     File(docsDir, ".thumbnails").apply { mkdirs() }.let { dir ->
       File(dir, "thumb.png").writeText("ignored thumbnail")
     }
-    File(docsDir, "archive.zip").writeText("ignored zip")
+    File(docsDir, "archive.zip").writeText("kept for metadata index")
+    File(customDir, "return.pdf").writeText("custom folder pdf")
+    File(storageRoot, "notes.csv").writeText("a,b\n1,2")
+    File(androidData, "private.pdf").writeText("excluded")
+    File(androidMedia, "signal_note.txt").writeText("included media")
+    File(trashDir, "trashed.bin").apply { parentFile?.mkdirs() }.writeText("ignored trash")
 
-    val scanned = repository.scanDocuments(setOf(ScanRoot.DOCUMENTS))
-    assertThat(scanned.map { it.id.relativePath }).containsExactly("Documents/lease.pdf")
+    val scanned = repository.scanDocuments()
+    assertThat(scanned.map { it.id.relativePath }).containsExactly(
+      "Documents/lease.pdf",
+      "Documents/archive.zip",
+      "Taxes/return.pdf",
+      "notes.csv",
+      "Android/media/org.thoughtcrime.securesms/signal_note.txt",
+    )
+    assertThat(scanned.first { it.id.relativePath == "Documents/archive.zip" }.type).isEqualTo(DocumentType.OTHER)
+    assertThat(scanned.first { it.id.relativePath == "notes.csv" }.type).isEqualTo(DocumentType.TEXT)
   }
 
   @Test
-  fun resolveFile_rejectsPathTraversal() {
+  fun resolveFile_enforcesStorageContainment() {
     assertThrows(IllegalArgumentException::class.java) {
       repository.resolveFile(DocumentId("Documents/../../etc/passwd"))
     }
+    val inside = File(storageRoot, "Taxes/2026.pdf").canonicalFile
+    assertThat(repository.resolveFile(DocumentId("Taxes/2026.pdf"))).isEqualTo(inside)
   }
 
   @Test
@@ -77,7 +96,7 @@ class FileStorageRepositoryTest {
   }
 
   @Test
-  fun trashRestoreAndPurge_handlesDuplicatePathsAndCorruptMetaIsolation(): Unit = runBlocking {
+  fun trashRestoreAndPurge_handlesFilesDirectoriesDuplicatePathsAndCorruptMetaIsolation(): Unit = runBlocking {
     val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
     val target = File(docsDir, "bill.pdf")
     val docId = DocumentId("Documents/bill.pdf")
@@ -91,16 +110,27 @@ class FileStorageRepositoryTest {
     repository.trashDocument(docId, nowEpochMillis = 2_000L)
     assertThat(target.exists()).isFalse()
 
+    // Trash a directory with nested contents.
+    val folder = File(storageRoot, "OldProject").apply { mkdirs() }
+    File(folder, "readme.txt").writeText("hello folder")
+    val folderEntry = repository.trashDocument(DocumentId("OldProject"), nowEpochMillis = 3_000L)
+    assertThat(folderEntry.isDirectory).isTrue()
+    assertThat(folderEntry.sizeBytes).isEqualTo("hello folder".length.toLong())
+    assertThat(folder.exists()).isFalse()
+
     // Inject a corrupt .meta file to verify isolation.
     File(trashDir, "corrupt.meta").writeText("relativePath=\ntrashedAt=not_a_number\n")
 
     val trashed = repository.listTrashedDocuments()
-    assertThat(trashed).hasSize(2)
-    assertThat(trashed[0].trashedAtEpochMillis).isEqualTo(2_000L)
+    assertThat(trashed).hasSize(3)
+    assertThat(trashed[0].id).isEqualTo(DocumentId("OldProject"))
+    assertThat(trashed[0].isDirectory).isTrue()
 
-    // Restoring recovers the latest version.
+    // Restoring recovers the latest version of the file and the full directory.
     assertThat(repository.restoreDocument(docId)).isTrue()
     assertThat(target.readText()).isEqualTo("second version")
+    assertThat(repository.restoreDocument(DocumentId("OldProject"))).isTrue()
+    assertThat(File(folder, "readme.txt").readText()).isEqualTo("hello folder")
 
     // Purging removes the remaining expired entry.
     val purged = repository.purgeExpiredTrash(nowEpochMillis = 50_000L, retentionMillis = 10_000L)
@@ -115,5 +145,50 @@ class FileStorageRepositoryTest {
 
     val digest = repository.computeSha256(DocumentId("Documents/hello.txt"))
     assertThat(digest).isEqualTo("2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824")
+  }
+
+  @Test
+  fun trashDocument_rejectsTrashDirectoryAndItsContents() {
+    trashDir.mkdirs()
+    File(trashDir, "entry.bin").writeText("data")
+
+    assertThrows(IllegalArgumentException::class.java) {
+      runBlocking { repository.trashDocument(DocumentId(".semantic_file_manager_trash")) }
+    }
+    assertThrows(IllegalArgumentException::class.java) {
+      runBlocking { repository.trashDocument(DocumentId(".semantic_file_manager_trash/entry.bin")) }
+    }
+  }
+
+  @Test
+  fun moveFile_whenDirectorySourceDeleteFailsAfterCopy_keepsCopiedTargetIntact(): Unit = runBlocking {
+    val sourceDir = File(storageRoot, "Photos").apply { mkdirs() }
+    File(sourceDir, "kept.txt").writeText("precious data")
+    val destParent = File(storageRoot, "Archive").apply { mkdirs() }
+
+    val repoWithFailingDelete = DefaultFileStorageRepository(
+      rootProvider = object : StorageRootProvider {
+        override val externalStorageRoot: File = storageRoot
+        override val trashDirectory: File = trashDir
+      },
+      fileHasher = FileHasher(),
+      imageFingerprinter = object : ImageFingerprinter {
+        override fun fingerprint(file: File): ImageFingerprint? = null
+      },
+      ioContext = Dispatchers.Unconfined,
+      directoryDeleter = { false },
+      fileRenamer = { _, _ -> false },
+    )
+
+    val moved = repoWithFailingDelete.moveFile(sourceDir, destParent)
+    assertThat(moved).isNotNull()
+    assertThat(File(destParent, "Photos/kept.txt").readText()).isEqualTo("precious data")
+
+    // Verify trashDocument also keeps metadata and payload intact when source cleanup fails.
+    val trashed = repoWithFailingDelete.trashDocument(DocumentId("Archive/Photos"), nowEpochMillis = 5_000L)
+    assertThat(trashed.isDirectory).isTrue()
+    assertThat(repoWithFailingDelete.listTrashedDocuments()).hasSize(1)
+    assertThat(repoWithFailingDelete.restoreDocument(DocumentId("Archive/Photos"))).isTrue()
+    assertThat(File(destParent, "Photos (1)/kept.txt").readText()).isEqualTo("precious data")
   }
 }

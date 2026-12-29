@@ -7,7 +7,6 @@ import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.DocumentPage
 import dev.bongballe.libs.model.DocumentType
 import dev.bongballe.libs.model.DuplicateKind
-import dev.bongballe.libs.model.ScanRoot
 import org.junit.Test
 
 class DeadlineAndDuplicateTest {
@@ -84,7 +83,6 @@ class DeadlineAndDuplicateTest {
     id = DocumentId(relativePath),
     displayName = relativePath.substringAfterLast('/'),
     type = DocumentType.PDF,
-    scanRoot = ScanRoot.DOCUMENTS,
     sizeBytes = 1024L,
     lastModifiedEpochMillis = modified,
     sha256 = sha256,
