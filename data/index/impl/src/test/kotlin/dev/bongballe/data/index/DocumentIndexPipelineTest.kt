@@ -11,7 +11,6 @@ import dev.bongballe.libs.extract.TextChunker
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.Dossier
 import dev.bongballe.libs.model.Insight
-import dev.bongballe.libs.model.ScanRoot
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -74,32 +73,24 @@ class DocumentIndexPipelineTest {
   }
 
   @Test
-  fun partialRootSync_preservesOtherRootsAndRespectsExcludedFolders(): Unit = runBlocking {
+  fun sync_scansCustomFoldersAndRespectsExcludedDirectories(): Unit = runBlocking {
     val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
     val excludedDir = File(docsDir, "Private").apply { mkdirs() }
     val dlDir = File(storageRoot, "Download").apply { mkdirs() }
+    val customDir = File(storageRoot, "Taxes").apply { mkdirs() }
 
     File(docsDir, "lease.txt").writeText("Apartment lease expires on 2027-06-30. Monthly rent $2,400.")
     File(excludedDir, "secret.txt").writeText("Secret personal diary due 2027-01-01.")
     File(dlDir, "receipt.txt").writeText("Grocery store receipt total $54.10.")
+    File(customDir, "return.txt").writeText("Annual tax return summary.")
 
     indexer.sync(
-      roots = setOf(ScanRoot.DOCUMENTS, ScanRoot.DOWNLOAD),
       excludedRelativeDirs = setOf("Documents/Private"),
       nowEpochMillis = 1_000L,
     )
 
     assertThat(store.getAllDocuments().map { it.metadata.id.relativePath })
-      .containsExactly("Documents/lease.txt", "Download/receipt.txt")
-
-    // Syncing ONLY ScanRoot.DOCUMENTS must NOT delete Download/receipt.txt.
-    indexer.sync(
-      roots = setOf(ScanRoot.DOCUMENTS),
-      excludedRelativeDirs = setOf("Documents/Private"),
-      nowEpochMillis = 2_000L,
-    )
-    assertThat(store.getAllDocuments().map { it.metadata.id.relativePath })
-      .containsExactly("Documents/lease.txt", "Download/receipt.txt")
+      .containsExactly("Documents/lease.txt", "Download/receipt.txt", "Taxes/return.txt")
 
     // Hybrid HNSW search finds lease.txt and deduplicates per document.
     val hits = searchRepo.search("apartment lease monthly rent")
@@ -114,12 +105,12 @@ class DocumentIndexPipelineTest {
       writeText("Electric bill payment due 2027-03-15 for $92.50.")
     }
 
-    indexer.sync(roots = setOf(ScanRoot.DOCUMENTS), nowEpochMillis = 1_000L)
+    indexer.sync(nowEpochMillis = 1_000L)
     val initialDeadlines = insightRepo.observeInsights().first().filterIsInstance<Insight.Deadline>()
     assertThat(initialDeadlines).hasSize(1)
 
     bill.delete()
-    indexer.sync(roots = setOf(ScanRoot.DOCUMENTS), nowEpochMillis = 2_000L)
+    indexer.sync(nowEpochMillis = 2_000L)
     val afterDelete = insightRepo.observeInsights().first().filterIsInstance<Insight.Deadline>()
     assertThat(afterDelete).isEmpty()
   }
@@ -129,7 +120,7 @@ class DocumentIndexPipelineTest {
     val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
     File(docsDir, "w2.txt").writeText("W-2 wage statement")
     File(docsDir, "1099.txt").writeText("1099 interest statement")
-    indexer.sync(roots = setOf(ScanRoot.DOCUMENTS), nowEpochMillis = 1_000L)
+    indexer.sync(nowEpochMillis = 1_000L)
 
     store.replaceDossiers(
       listOf(
@@ -177,7 +168,7 @@ class DocumentIndexPipelineTest {
   fun coldStart_observeInsightsAndDossiersHydrateFromPersistedStoreWithoutSync(): Unit = runBlocking {
     val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
     File(docsDir, "policy.txt").writeText("Insurance policy renewal due 2027-08-20.")
-    indexer.sync(roots = setOf(ScanRoot.DOCUMENTS), nowEpochMillis = 1_000L)
+    indexer.sync(nowEpochMillis = 1_000L)
     store.replaceDossiers(
       listOf(Dossier(id = "d-home", name = "Home", documentIds = listOf(DocumentId("Documents/policy.txt")))),
     )
@@ -238,9 +229,72 @@ class DocumentIndexPipelineTest {
       ioContext = Dispatchers.Unconfined,
     )
 
-    batchIndexer.sync(roots = setOf(ScanRoot.DOCUMENTS), nowEpochMillis = 1_000L)
+    batchIndexer.sync(nowEpochMillis = 1_000L)
     val deadlines = insightRepo.observeInsights().first().filterIsInstance<Insight.Deadline>()
     assertThat(deadlines).hasSize(1)
     assertThat(deadlines.first().dueDateIso).isEqualTo("2027-09-01")
+  }
+
+  @Test
+  fun fullSync_fastPathsRemainingImagesAfterOcrUnavailableException(): Unit = runBlocking {
+    val shotsDir = File(storageRoot, "DCIM/Screenshots").apply { mkdirs() }
+    File(shotsDir, "shot_1.png").writeText("img1")
+    File(shotsDir, "shot_2.png").writeText("img2")
+    File(shotsDir, "shot_3.png").writeText("img3")
+
+    val fingerprintCalls = mutableListOf<String>()
+    val extractCalls = mutableListOf<String>()
+    val trackingStorage = object : dev.bongballe.data.files.FileStorageRepository by fileStorage {
+      override suspend fun computeImageFingerprint(id: DocumentId): dev.bongballe.data.files.ImageFingerprint? {
+        fingerprintCalls.add(id.relativePath)
+        return null
+      }
+    }
+    val failingOcrExtractor = object : dev.bongballe.libs.extract.DocumentExtractor {
+      override suspend fun pageCount(file: File, type: dev.bongballe.libs.model.DocumentType): Int = 1
+
+      override suspend fun extractPages(
+        file: File,
+        type: dev.bongballe.libs.model.DocumentType,
+        pageRange: IntRange?,
+      ): List<dev.bongballe.libs.model.DocumentPage> {
+        extractCalls.add(file.name)
+        throw dev.bongballe.libs.extract.OcrUnavailableException("OCR model missing", "DEVANAGARI")
+      }
+
+      override suspend fun extractPageLayoutForRedaction(
+        file: File,
+        type: dev.bongballe.libs.model.DocumentType,
+        pageNumber: Int,
+      ): dev.bongballe.libs.model.DocumentPage? = null
+    }
+
+    val ocrIndexer = DefaultDocumentIndexer(
+      fileStorage = trackingStorage,
+      extractor = failingOcrExtractor,
+      chunker = TextChunker(),
+      embedder = DeterministicHashEmbedder(),
+      store = store,
+      deadlineExtractor = DeadlineExtractor(),
+      duplicateDetector = DuplicateDetector(),
+      dossierClusterer = EmbeddingDossierClusterer(),
+      ioContext = Dispatchers.Unconfined,
+    )
+
+    val completed = ocrIndexer.sync(
+      nowEpochMillis = 1_000L,
+      syncMode = dev.bongballe.libs.model.IndexSyncMode.FULL,
+    )
+
+    assertThat(fingerprintCalls).hasSize(1)
+    assertThat(extractCalls).hasSize(1)
+    assertThat(completed.pendingOcrModelCount).isEqualTo(3)
+    assertThat(completed.deferredCameraCount).isEqualTo(0)
+    val statuses = store.getAllDocuments().map { it.metadata.extractionStatus }
+    assertThat(statuses).containsExactly(
+      dev.bongballe.libs.model.ExtractionStatus.PENDING,
+      dev.bongballe.libs.model.ExtractionStatus.PENDING,
+      dev.bongballe.libs.model.ExtractionStatus.PENDING,
+    )
   }
 }

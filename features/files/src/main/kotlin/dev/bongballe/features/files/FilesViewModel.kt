@@ -8,6 +8,7 @@ import dev.bongballe.data.files.FileStorageRepository
 import dev.bongballe.data.files.StorageRootProvider
 import dev.bongballe.data.index.CleanupRepository
 import dev.bongballe.data.index.DossierRepository
+import dev.bongballe.data.index.IndexSyncTrigger
 import dev.bongballe.data.index.InsightRepository
 import dev.bongballe.libs.base.DispatcherType
 import dev.bongballe.libs.base.qualifier.WithDispatcherType
@@ -52,6 +53,7 @@ class FilesViewModel internal constructor(
   private val appScope: CoroutineScope,
   private val clockMillis: () -> Long,
   private val availableBytesProvider: (File) -> Long,
+  private val indexSyncTrigger: IndexSyncTrigger = NoOpIndexSyncTrigger,
 ) : ViewModel() {
 
   @Inject
@@ -61,6 +63,7 @@ class FilesViewModel internal constructor(
     insightRepository: InsightRepository,
     dossierRepository: DossierRepository,
     cleanupRepository: CleanupRepository,
+    indexSyncTrigger: IndexSyncTrigger,
     @WithDispatcherType(DispatcherType.IO) ioDispatcher: CoroutineDispatcher,
     @WithScope(AppScope::class) appScope: CoroutineScope,
   ) : this(
@@ -80,6 +83,7 @@ class FilesViewModel internal constructor(
         0L
       }
     },
+    indexSyncTrigger = indexSyncTrigger,
   )
 
   private val snackbarIds = AtomicLong(1L)
@@ -443,6 +447,7 @@ class FilesViewModel internal constructor(
       }.await()
       if (renamed != null) {
         showMessage("Renamed to ${renamed.name}")
+        indexSyncTrigger.requestImmediateSync()
         refresh()
       } else {
         showMessage("Could not rename ${item.name}")
@@ -538,6 +543,9 @@ class FilesViewModel internal constructor(
         else -> "$verb $succeeded items to $targetLabel"
       }
       showMessage(message)
+      if (succeeded > 0) {
+        indexSyncTrigger.requestImmediateSync()
+      }
       refresh()
     }
   }
@@ -596,6 +604,7 @@ class FilesViewModel internal constructor(
             ),
           )
         }
+        indexSyncTrigger.requestImmediateSync()
         refresh()
       } else {
         showMessage("Could not move items to Trash")
@@ -623,6 +632,9 @@ class FilesViewModel internal constructor(
         else -> "Restored $restored items"
       }
       showMessage(message)
+      if (restored > 0) {
+        indexSyncTrigger.requestImmediateSync()
+      }
       refresh()
     }
   }
@@ -909,7 +921,7 @@ class FilesViewModel internal constructor(
 
   private fun DocumentMetadata.toFileEntryItem(): FileEntryItem {
     val resolvedFile = fileStorage.resolveFile(id)
-    val parentLabel = resolvedFile.parentFile?.name ?: scanRoot.relativeDir.substringAfterLast('/')
+    val parentLabel = resolvedFile.parentFile?.name ?: sourceLabel
     return FileEntryItem(
       file = resolvedFile,
       documentId = id,
@@ -1010,5 +1022,8 @@ class FilesViewModel internal constructor(
 
   private companion object {
     const val LOG_TAG = "FilesViewModel"
+    val NoOpIndexSyncTrigger = object : IndexSyncTrigger {
+      override fun requestImmediateSync() = Unit
+    }
   }
 }

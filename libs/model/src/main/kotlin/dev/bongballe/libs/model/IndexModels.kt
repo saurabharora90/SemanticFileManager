@@ -3,6 +3,12 @@ package dev.bongballe.libs.model
 import kotlinx.serialization.Serializable
 
 @Serializable
+enum class IndexSyncMode {
+  IMMEDIATE,
+  FULL,
+}
+
+@Serializable
 sealed interface IndexProgress {
   @Serializable data object Idle : IndexProgress
 
@@ -14,8 +20,12 @@ sealed interface IndexProgress {
   }
 
   @Serializable
-  data class Indexing(val processedCount: Int, val totalCount: Int, val currentDocumentName: String? = null) :
-    IndexProgress {
+  data class Indexing(
+    val processedCount: Int,
+    val totalCount: Int,
+    val currentDocumentName: String? = null,
+    val isFullMediaPass: Boolean = false,
+  ) : IndexProgress {
     init {
       require(processedCount >= 0) { "processedCount must be non-negative." }
       require(totalCount >= 0) { "totalCount must be non-negative." }
@@ -29,11 +39,19 @@ sealed interface IndexProgress {
   }
 
   @Serializable
-  data class Completed(val indexedCount: Int, val skippedCount: Int, val removedCount: Int) : IndexProgress {
+  data class Completed(
+    val indexedCount: Int,
+    val skippedCount: Int,
+    val removedCount: Int,
+    val deferredCameraCount: Int = 0,
+    val pendingOcrModelCount: Int = 0,
+  ) : IndexProgress {
     init {
       require(indexedCount >= 0) { "indexedCount must be non-negative." }
       require(skippedCount >= 0) { "skippedCount must be non-negative." }
       require(removedCount >= 0) { "removedCount must be non-negative." }
+      require(deferredCameraCount >= 0) { "deferredCameraCount must be non-negative." }
+      require(pendingOcrModelCount >= 0) { "pendingOcrModelCount must be non-negative." }
     }
   }
 
@@ -46,27 +64,29 @@ sealed interface IndexProgress {
 }
 
 /**
- * Snapshot of the index configuration and MediaStore watermark used to detect when a full re-index
- * is required (for example, after an embedding model or vector dimension change).
+ * Snapshot of the index configuration used to detect when a full re-index is required (for
+ * example, after an index schema upgrade, embedding model change, or switching between keyword-only
+ * and semantic embedding modes).
  */
 @Serializable
 data class IndexFingerprint(
   val indexVersion: Int,
-  val embedderSignature: String,
-  val embeddingDimension: Int,
-  val mediaStoreVersion: String? = null,
-  val lastMediaStoreGeneration: Long = 0L,
+  val embedderSignature: String? = null,
+  val embeddingDimension: Int = 0,
 ) {
   init {
     require(indexVersion >= 1) { "indexVersion must be >= 1." }
-    require(embedderSignature.isNotBlank()) { "embedderSignature must not be blank." }
-    require(embeddingDimension >= 1) { "embeddingDimension must be >= 1." }
-    require(lastMediaStoreGeneration >= 0L) { "lastMediaStoreGeneration must be non-negative." }
+    require(embeddingDimension >= 0) { "embeddingDimension must be non-negative." }
+    require((embedderSignature == null) == (embeddingDimension == 0)) {
+      "embedderSignature and embeddingDimension must both be unset (keyword-only) or both set."
+    }
+    require(embedderSignature == null || embedderSignature.isNotBlank()) {
+      "embedderSignature must not be blank when set."
+    }
   }
 
   fun requiresReindexComparedTo(other: IndexFingerprint): Boolean =
     indexVersion != other.indexVersion ||
       embedderSignature != other.embedderSignature ||
-      embeddingDimension != other.embeddingDimension ||
-      (mediaStoreVersion != null && other.mediaStoreVersion != null && mediaStoreVersion != other.mediaStoreVersion)
+      embeddingDimension != other.embeddingDimension
 }

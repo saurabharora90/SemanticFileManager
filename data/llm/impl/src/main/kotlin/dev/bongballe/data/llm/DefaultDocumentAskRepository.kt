@@ -282,15 +282,8 @@ class DefaultDocumentAskRepository(
 
   private suspend fun extractBoundedDocumentText(id: DocumentId): String {
     val file = fileStorage.resolveFile(id)
-    val ext = file.extension.lowercase()
-    val type =
-      when (ext) {
-        "pdf" -> DocumentType.PDF
-        "docx" -> DocumentType.DOCX
-        "md", "markdown" -> DocumentType.MARKDOWN
-        "png", "jpg", "jpeg", "webp" -> DocumentType.IMAGE
-        else -> DocumentType.TEXT
-      }
+    val type = dev.bongballe.data.files.DocumentTypeResolver.resolve(file.name)
+    if (type == DocumentType.OTHER) return ""
     val pages = documentExtractor.extractPages(file, type, pageRange = 1..MAX_COMPARE_PAGES)
     return pages.joinToString("\n") { it.text }.trim().take(MAX_COMPARE_DOC_CHARS)
   }

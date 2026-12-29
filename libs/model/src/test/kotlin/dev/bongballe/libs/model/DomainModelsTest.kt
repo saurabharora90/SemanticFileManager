@@ -140,27 +140,50 @@ class DomainModelsTest {
   }
 
   @Test
-  fun indexFingerprint_detectsVectorSpaceAndMediaStoreVersionDrift() {
+  fun indexFingerprint_detectsSchemaAndVectorSpaceDrift() {
     val base = IndexFingerprint(
       indexVersion = 1,
       embedderSignature = "embedding_gemma_v2",
       embeddingDimension = 256,
-      mediaStoreVersion = "v100",
-      lastMediaStoreGeneration = 42L,
     )
 
-    assertThat(base.requiresReindexComparedTo(base.copy(lastMediaStoreGeneration = 99L))).isFalse()
+    assertThat(base.requiresReindexComparedTo(base)).isFalse()
     assertThat(base.requiresReindexComparedTo(base.copy(indexVersion = 2))).isTrue()
     assertThat(base.requiresReindexComparedTo(base.copy(embedderSignature = "embedding_gemma_v3"))).isTrue()
     assertThat(base.requiresReindexComparedTo(base.copy(embeddingDimension = 512))).isTrue()
-    assertThat(base.requiresReindexComparedTo(base.copy(mediaStoreVersion = "v101"))).isTrue()
+
+    val keywordOnly = IndexFingerprint(indexVersion = 1)
+    assertThat(keywordOnly.embedderSignature).isNull()
+    assertThat(keywordOnly.embeddingDimension).isEqualTo(0)
+    assertThat(keywordOnly.requiresReindexComparedTo(base)).isTrue()
+
+    assertThrows(IllegalArgumentException::class.java) {
+      IndexFingerprint(indexVersion = 1, embedderSignature = "sig", embeddingDimension = 0)
+    }
+    assertThrows(IllegalArgumentException::class.java) {
+      IndexFingerprint(indexVersion = 1, embedderSignature = null, embeddingDimension = 256)
+    }
   }
 
   @Test
-  fun documentMetadata_computesPixelCountForResolutionComparison() {
+  fun documentMetadata_derivesSourceLabelParentFolderAndPixelCount() {
     val lowRes = sampleDoc("Pictures/Screenshots/receipt.png", sizeBytes = 180_000L)
-      .copy(type = DocumentType.IMAGE, scanRoot = ScanRoot.SCREENSHOTS, imageWidthPx = 1080, imageHeightPx = 1440)
+      .copy(type = DocumentType.IMAGE, imageWidthPx = 1080, imageHeightPx = 1440)
     val highRes = lowRes.copy(imageWidthPx = 3024, imageHeightPx = 4032)
+
+    assertThat(lowRes.parentFolder).isEqualTo("Pictures/Screenshots")
+    assertThat(lowRes.sourceLabel).isEqualTo("Screenshots")
+    assertThat(sampleDoc("Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents/a.pdf", 10L).sourceLabel)
+      .isEqualTo("WhatsApp")
+    assertThat(sampleDoc("android/media/com.whatsapp/Media/file.pdf", 10L).sourceLabel)
+      .isEqualTo("WhatsApp")
+    assertThat(sampleDoc("Android/media/org.telegram.messenger/Telegram/a.pdf", 10L).sourceLabel)
+      .isEqualTo("Telegram")
+    assertThat(sampleDoc("Android/media/org.thoughtcrime.securesms/a.pdf", 10L).sourceLabel)
+      .isEqualTo("Securesms")
+    assertThat(sampleDoc("Taxes/2026.pdf", 10L).sourceLabel).isEqualTo("Taxes")
+    assertThat(sampleDoc("root.txt", 10L).sourceLabel).isEqualTo("Storage")
+    assertThat(sampleDoc("root.txt", 10L).parentFolder).isEmpty()
 
     assertThat(lowRes.pixelCount).isEqualTo(1_555_200L)
     assertThat(highRes.pixelCount).isGreaterThan(lowRes.pixelCount!!)
@@ -219,7 +242,6 @@ class DomainModelsTest {
     id = DocumentId(relativePath),
     displayName = relativePath.substringAfterLast('/'),
     type = DocumentType.PDF,
-    scanRoot = ScanRoot.DOCUMENTS,
     sizeBytes = sizeBytes,
     lastModifiedEpochMillis = 1_700_000_000_000L,
   )

@@ -7,22 +7,27 @@ import dev.bongballe.data.files.FileStorageRepository
 import dev.bongballe.libs.base.DispatcherType
 import dev.bongballe.libs.base.qualifier.WithDispatcherType
 import dev.bongballe.libs.extract.DocumentExtractor
+import dev.bongballe.libs.extract.OcrUnavailableException
 import dev.bongballe.libs.extract.TextChunker
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.DocumentType
+import dev.bongballe.libs.model.ExtractionStatus
 import dev.bongballe.libs.model.IndexFingerprint
 import dev.bongballe.libs.model.IndexProgress
+import dev.bongballe.libs.model.IndexSyncMode
 import dev.bongballe.libs.model.Insight
 import dev.bongballe.libs.model.InsightId
 import dev.bongballe.libs.model.InsightStatus
-import dev.bongballe.libs.model.ScanRoot
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.ContributesBinding
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import java.io.IOException
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.coroutineContext
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
@@ -72,122 +77,175 @@ internal constructor(
   )
 
   private val syncMutex = Mutex()
+  private val pendingResync = AtomicBoolean(false)
   private val _progress = MutableStateFlow<IndexProgress>(IndexProgress.Idle)
   override val progress: StateFlow<IndexProgress> = _progress.asStateFlow()
 
-  @Suppress("TooGenericExceptionCaught")
+  override fun markPendingResync() {
+    pendingResync.set(true)
+  }
+
   override suspend fun sync(
-    roots: Set<ScanRoot>,
     excludedRelativeDirs: Set<String>,
     nowEpochMillis: Long,
-    mediaStoreVersion: String?,
-    mediaStoreGeneration: Long,
+    syncMode: IndexSyncMode,
+    onProgress: (IndexProgress) -> Unit,
   ): IndexProgress.Completed =
     syncMutex.withLock {
       withContext(ioContext) {
-        val startMark = TimeSource.Monotonic.markNow()
-        logcat(LogPriority.INFO) {
-          "Index sync started: roots=$roots, excludedDirs=${excludedRelativeDirs.size}"
-        }
-        try {
-          // Resolve active embedder backend BEFORE reading/comparing IndexFingerprint.
-          val descriptor = embedder.resolveDescriptor()
-          logcat(LogPriority.INFO) {
-            "Index sync using embedder: signature=${descriptor.modelSignature}, dimension=${descriptor.dimension}"
-          }
-          val targetFingerprint = IndexFingerprint(
-            indexVersion = CURRENT_INDEX_VERSION,
-            embedderSignature = descriptor.modelSignature,
-            embeddingDimension = descriptor.dimension,
-            mediaStoreVersion = mediaStoreVersion,
-            lastMediaStoreGeneration = mediaStoreGeneration,
-          )
-          val existingFingerprint = store.readFingerprint()
-          if (existingFingerprint != null && existingFingerprint.requiresReindexComparedTo(targetFingerprint)) {
-            logcat(LogPriority.WARN) {
-              "Index fingerprint mismatch, clearing index for reindex: " +
-                "old=(v=${existingFingerprint.indexVersion}, sig=${existingFingerprint.embedderSignature}, " +
-                "dim=${existingFingerprint.embeddingDimension}) " +
-                "new=(v=${targetFingerprint.indexVersion}, sig=${targetFingerprint.embedderSignature}, " +
-                "dim=${targetFingerprint.embeddingDimension})"
-            }
-            store.clearAll()
-          }
-
-          val normalizedExclusions = excludedRelativeDirs
-            .map { it.trim().trim('/') }
-            .filter { it.isNotEmpty() }
-          val scanned = fileStorage.scanDocuments(roots).filterNot { doc ->
-            normalizedExclusions.any { excluded ->
-              doc.id.relativePath == excluded || doc.id.relativePath.startsWith("$excluded/")
-            }
-          }
-          val scannedById = scanned.associateBy { it.id }
-
-          // Only prune missing documents belonging to the roots we actually scanned.
-          val existingDocs = store.getAllDocuments()
-          val existingInScannedRoots = existingDocs.filter { it.metadata.scanRoot in roots }
-          val removedIds = existingInScannedRoots.map { it.metadata.id }.filter { it !in scannedById }
-          removedIds.forEach { store.removeDocument(it) }
-
-          val existingById = existingDocs.associateBy { it.metadata.id }
-          val toProcess = scanned.filter { candidate ->
-            val current = existingById[candidate.id]
-            current == null ||
-              current.metadata.sizeBytes != candidate.sizeBytes ||
-              current.metadata.lastModifiedEpochMillis != candidate.lastModifiedEpochMillis
-          }
-          logcat(LogPriority.INFO) {
-            "Index scan diff: scanned=${scanned.size}, toProcess=${toProcess.size}, removed=${removedIds.size}"
-          }
-
-          var processed = 0
-          val newDeadlinesByDoc = mutableMapOf<DocumentId, List<Insight.Deadline>>()
-          _progress.value = IndexProgress.Indexing(processedCount = 0, totalCount = toProcess.size)
-
-          for (candidate in toProcess) {
-            coroutineContext.ensureActive()
-            val deadlines = indexSingleDocument(candidate, nowEpochMillis)
-            if (deadlines != null) {
-              newDeadlinesByDoc[candidate.id] = deadlines
-            }
-            processed++
-            _progress.value = IndexProgress.Indexing(
-              processedCount = processed,
-              totalCount = toProcess.size,
-              currentDocumentName = candidate.displayName,
-            )
-          }
-
-          refreshInsightsAndDossiers(
-            nowEpochMillis = nowEpochMillis,
-            removedIds = removedIds.toSet(),
-            reindexedDeadlines = newDeadlinesByDoc,
-          )
-
-          store.writeFingerprint(targetFingerprint)
-          val completed = IndexProgress.Completed(
-            indexedCount = toProcess.size,
-            skippedCount = (scanned.size - toProcess.size).coerceAtLeast(0),
-            removedCount = removedIds.size,
-          )
-          _progress.value = completed
-          logcat(LogPriority.INFO) {
-            "Index sync completed: indexed=${completed.indexedCount}, skipped=${completed.skippedCount}, " +
-              "removed=${completed.removedCount}, elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
-          }
-          completed
-        } catch (e: CancellationException) {
-          logcat(LogPriority.INFO) { "Index sync cancelled" }
-          _progress.value = IndexProgress.Idle
-          throw e
-        } catch (e: Exception) {
-          logcat(LogPriority.ERROR) { "Index sync failed: ${e.asLog()}" }
-          _progress.value = IndexProgress.Failed(e.message ?: "Indexing failed.")
-          throw e
-        }
+        var passes = 0
+        var lastResult: IndexProgress.Completed
+        do {
+          pendingResync.set(false)
+          passes++
+          lastResult = runSingleSync(excludedRelativeDirs, nowEpochMillis, syncMode, onProgress)
+        } while (pendingResync.getAndSet(false) && passes < MAX_COALESCED_PASSES)
+        lastResult
       }
     }
+
+  @Suppress("TooGenericExceptionCaught")
+  private suspend fun runSingleSync(
+    excludedRelativeDirs: Set<String>,
+    nowEpochMillis: Long,
+    syncMode: IndexSyncMode,
+    onProgress: (IndexProgress) -> Unit,
+  ): IndexProgress.Completed {
+    val startMark = TimeSource.Monotonic.markNow()
+    logcat(LogPriority.INFO) {
+      "Index sync started: mode=$syncMode, excludedDirs=${excludedRelativeDirs.size}"
+    }
+    try {
+      emitProgress(IndexProgress.Scanning(discoveredCount = 0), onProgress)
+      // Resolve active embedder backend BEFORE reading/comparing IndexFingerprint.
+      val descriptor = embedder.resolveDescriptor()
+      logcat(LogPriority.INFO) {
+        "Index sync using embedder: signature=${descriptor.modelSignature}, dimension=${descriptor.dimension}"
+      }
+      val targetFingerprint = IndexFingerprint(
+        indexVersion = CURRENT_INDEX_VERSION,
+        embedderSignature = descriptor.modelSignature,
+        embeddingDimension = descriptor.dimension,
+      )
+      val existingFingerprint = store.readFingerprint()
+      if (existingFingerprint != null && existingFingerprint.requiresReindexComparedTo(targetFingerprint)) {
+        logcat(LogPriority.WARN) {
+          "Index fingerprint mismatch, clearing index for reindex: " +
+            "old=(v=${existingFingerprint.indexVersion}, sig=${existingFingerprint.embedderSignature}, " +
+            "dim=${existingFingerprint.embeddingDimension}) " +
+            "new=(v=${targetFingerprint.indexVersion}, sig=${targetFingerprint.embedderSignature}, " +
+            "dim=${targetFingerprint.embeddingDimension})"
+        }
+        store.clearAll()
+      }
+
+      val allExclusions = FileStorageRepository.DEFAULT_EXCLUDED_RELATIVE_DIRS + excludedRelativeDirs
+      val scanned = fileStorage.scanDocuments(allExclusions)
+      emitProgress(IndexProgress.Scanning(discoveredCount = scanned.size), onProgress)
+      val scannedById = scanned.associateBy { it.id }
+
+      val existingDocs = store.getAllDocuments()
+      val removedIds = existingDocs.map { it.metadata.id }.filter { it !in scannedById }
+      removedIds.forEach { store.removeDocument(it) }
+
+      val existingById = existingDocs.associateBy { it.metadata.id }
+      val toProcess = scanned
+        .filter { candidate ->
+          val current = existingById[candidate.id]
+          current == null ||
+            current.metadata.sizeBytes != candidate.sizeBytes ||
+            current.metadata.lastModifiedEpochMillis != candidate.lastModifiedEpochMillis ||
+            (
+              current.metadata.extractionStatus == ExtractionStatus.PENDING &&
+                (syncMode == IndexSyncMode.FULL || !isDeferredCameraImage(candidate))
+              )
+        }
+        .sortedBy { if (isDeferredCameraImage(it)) 1 else 0 }
+      logcat(LogPriority.INFO) {
+        "Index scan diff: mode=$syncMode, scanned=${scanned.size}, toProcess=${toProcess.size}, " +
+          "removed=${removedIds.size}"
+      }
+
+      var processed = 0
+      var ocrUnavailableInPass = false
+      val newDeadlinesByDoc = mutableMapOf<DocumentId, List<Insight.Deadline>>()
+      val isFullMediaPass = syncMode == IndexSyncMode.FULL
+      emitProgress(
+        IndexProgress.Indexing(
+          processedCount = 0,
+          totalCount = toProcess.size,
+          isFullMediaPass = isFullMediaPass,
+        ),
+        onProgress,
+      )
+
+      for (candidate in toProcess) {
+        coroutineContext.ensureActive()
+        val deadlines = indexSingleDocument(
+          candidate = candidate,
+          nowEpochMillis = nowEpochMillis,
+          syncMode = syncMode,
+          skipImageOcr = ocrUnavailableInPass,
+          onOcrUnavailable = { ocrUnavailableInPass = true },
+        )
+        if (deadlines != null) {
+          newDeadlinesByDoc[candidate.id] = deadlines
+        }
+        processed++
+        emitProgress(
+          IndexProgress.Indexing(
+            processedCount = processed,
+            totalCount = toProcess.size,
+            currentDocumentName = candidate.displayName,
+            isFullMediaPass = isFullMediaPass,
+          ),
+          onProgress,
+        )
+      }
+
+      refreshInsightsAndDossiers(
+        nowEpochMillis = nowEpochMillis,
+        removedIds = removedIds.toSet(),
+        reindexedDeadlines = newDeadlinesByDoc,
+      )
+
+      store.writeFingerprint(targetFingerprint)
+      val allAfterSync = store.getAllDocuments()
+      val deferredCameraCount = allAfterSync.count {
+        it.metadata.extractionStatus == ExtractionStatus.PENDING && isDeferredCameraImage(it.metadata)
+      }
+      val pendingOcrModelCount = allAfterSync.count {
+        it.metadata.extractionStatus == ExtractionStatus.PENDING && !isDeferredCameraImage(it.metadata)
+      }
+      val completed = IndexProgress.Completed(
+        indexedCount = toProcess.size,
+        skippedCount = (scanned.size - toProcess.size).coerceAtLeast(0),
+        removedCount = removedIds.size,
+        deferredCameraCount = deferredCameraCount,
+        pendingOcrModelCount = pendingOcrModelCount,
+      )
+      emitProgress(completed, onProgress)
+      logcat(LogPriority.INFO) {
+        "Index sync completed: mode=$syncMode, indexed=${completed.indexedCount}, skipped=${completed.skippedCount}, " +
+          "removed=${completed.removedCount}, deferredCamera=$deferredCameraCount, " +
+          "pendingOcr=$pendingOcrModelCount, elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
+      }
+      return completed
+    } catch (e: CancellationException) {
+      logcat(LogPriority.INFO) { "Index sync cancelled" }
+      emitProgress(IndexProgress.Idle, onProgress)
+      throw e
+    } catch (e: Exception) {
+      logcat(LogPriority.ERROR) { "Index sync failed: ${e.asLog()}" }
+      emitProgress(IndexProgress.Failed(e.message ?: "Indexing failed."), onProgress)
+      throw e
+    }
+  }
+
+  private fun emitProgress(progress: IndexProgress, onProgress: (IndexProgress) -> Unit) {
+    _progress.value = progress
+    onProgress(progress)
+  }
 
   override suspend fun wipeIndex() {
     syncMutex.withLock {
@@ -202,7 +260,24 @@ internal constructor(
   private suspend fun indexSingleDocument(
     candidate: DocumentMetadata,
     nowEpochMillis: Long,
+    syncMode: IndexSyncMode,
+    skipImageOcr: Boolean,
+    onOcrUnavailable: () -> Unit,
   ): List<Insight.Deadline>? {
+    if ((syncMode == IndexSyncMode.IMMEDIATE && isDeferredCameraImage(candidate)) ||
+      (skipImageOcr && candidate.type == DocumentType.IMAGE)
+    ) {
+      store.upsertDocument(
+        document = IndexedDocument(
+          metadata = candidate.copy(sha256 = null, extractionStatus = ExtractionStatus.PENDING, pageCount = 0),
+          documentVector = null,
+          extractedNumbers = emptySet(),
+        ),
+        chunks = emptyList(),
+      )
+      return emptyList()
+    }
+
     val file = fileStorage.resolveFile(candidate.id)
     val sha256 = fileStorage.computeSha256(candidate.id)
     val imageFingerprint = if (candidate.type == DocumentType.IMAGE) {
@@ -224,7 +299,6 @@ internal constructor(
       logcat(LogPriority.WARN) {
         "Skipping doc after pageCount IOException (${candidate.type}): ${candidate.id.relativePath}: ${e.asLog()}"
       }
-      // Do not permanently cache failed extractions; skip so next sync retries.
       return null
     }
 
@@ -242,6 +316,27 @@ internal constructor(
           extractor.extractPages(file, candidate.type, pageRange = batchStart..batchEnd)
         } catch (e: CancellationException) {
           throw e
+        } catch (e: OcrUnavailableException) {
+          onOcrUnavailable()
+          logcat(LogPriority.WARN) {
+            "Deferring doc as PENDING after OCR unavailable (script=${e.scriptName}): ${candidate.id.relativePath}"
+          }
+          store.upsertDocument(
+            document = IndexedDocument(
+              metadata = candidate.copy(
+                sha256 = sha256,
+                extractionStatus = ExtractionStatus.PENDING,
+                dHash = imageFingerprint?.dHash,
+                imageWidthPx = imageFingerprint?.widthPx,
+                imageHeightPx = imageFingerprint?.heightPx,
+                pageCount = 0,
+              ),
+              documentVector = null,
+              extractedNumbers = emptySet(),
+            ),
+            chunks = emptyList(),
+          )
+          return emptyList()
         } catch (e: UnsupportedOperationException) {
           logcat(LogPriority.WARN) {
             "Unsupported type for extractPages (${candidate.type}): ${candidate.id.relativePath} " +
@@ -290,6 +385,7 @@ internal constructor(
     }
     val enrichedMetadata = candidate.copy(
       sha256 = sha256,
+      extractionStatus = ExtractionStatus.INDEXED,
       dHash = imageFingerprint?.dHash,
       imageWidthPx = imageFingerprint?.widthPx,
       imageHeightPx = imageFingerprint?.heightPx,
@@ -387,8 +483,15 @@ internal constructor(
     }
   }
 
-  private companion object {
-    const val CURRENT_INDEX_VERSION = 2
+  internal companion object {
+    const val CURRENT_INDEX_VERSION = 3
     const val PDF_BATCH_SIZE = 25
+    const val MAX_COALESCED_PASSES = 3
+
+    fun isDeferredCameraImage(metadata: DocumentMetadata): Boolean {
+      if (metadata.type != DocumentType.IMAGE) return false
+      val lower = metadata.id.relativePath.lowercase(Locale.ROOT)
+      return lower.startsWith("dcim/") && !lower.startsWith("dcim/screenshots/")
+    }
   }
 }

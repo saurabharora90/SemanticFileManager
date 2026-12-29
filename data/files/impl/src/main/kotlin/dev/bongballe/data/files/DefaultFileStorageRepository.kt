@@ -4,8 +4,7 @@ import dev.bongballe.libs.base.DispatcherType
 import dev.bongballe.libs.base.qualifier.WithDispatcherType
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
-import dev.bongballe.libs.model.DocumentType
-import dev.bongballe.libs.model.ScanRoot
+import dev.bongballe.libs.model.ExtractionStatus
 import dev.bongballe.libs.model.TrashedDocument
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.ContributesBinding
@@ -29,6 +28,8 @@ internal constructor(
   private val fileHasher: FileHasher,
   private val imageFingerprinter: ImageFingerprinter,
   private val ioContext: CoroutineContext,
+  private val directoryDeleter: (File) -> Boolean = { it.deleteRecursively() },
+  private val fileRenamer: (File, File) -> Boolean = { src, dst -> src.renameTo(dst) },
 ) : FileStorageRepository {
 
   @Inject
@@ -43,42 +44,47 @@ internal constructor(
     ioContext = ioContext,
   )
 
-  override suspend fun scanDocuments(roots: Set<ScanRoot>): List<DocumentMetadata> =
+  override suspend fun scanDocuments(excludedRelativeDirs: Set<String>): List<DocumentMetadata> =
     withContext(ioContext) {
       val startMark = TimeSource.Monotonic.markNow()
       val storageRoot = rootProvider.externalStorageRoot.canonicalFile
+      if (!storageRoot.isDirectory) return@withContext emptyList()
+      val rootPrefix = storageRoot.path + File.separator
+      val normalizedExclusions = excludedRelativeDirs
+        .map { it.trim().trim('/') }
+        .filter { it.isNotEmpty() }
       val results = mutableListOf<DocumentMetadata>()
 
-      for (root in roots) {
-        val dir = File(storageRoot, root.relativeDir)
-        if (!dir.isDirectory) {
-          logcat(LogPriority.DEBUG) { "Scan root missing or not a directory: ${root.name} (${root.relativeDir})" }
-          continue
-        }
-
-        dir.walkTopDown()
-          .onEnter { !it.name.startsWith(".") }
-          .filter { it.isFile && !it.name.startsWith(".") }
-          .forEach { file ->
-            val type = DocumentTypeResolver.resolve(file.name)
-            if (type != DocumentType.OTHER) {
-              val relativePath = file.canonicalFile.relativeTo(storageRoot).invariantSeparatorsPath
-              results.add(
-                DocumentMetadata(
-                  id = DocumentId(relativePath),
-                  displayName = file.name,
-                  type = type,
-                  scanRoot = root,
-                  sizeBytes = file.length().coerceAtLeast(0L),
-                  lastModifiedEpochMillis = file.lastModified(),
-                ),
-              )
-            }
+      storageRoot.walkTopDown()
+        .onEnter { dir ->
+          if (dir == storageRoot) return@onEnter true
+          if (dir.name.startsWith(".")) return@onEnter false
+          val canonical = dir.canonicalFile
+          if (!canonical.path.startsWith(rootPrefix)) return@onEnter false
+          val relativePath = canonical.relativeTo(storageRoot).invariantSeparatorsPath
+          normalizedExclusions.none { excluded ->
+            relativePath == excluded || relativePath.startsWith("$excluded/")
           }
-      }
+        }
+        .filter { it.isFile && !it.name.startsWith(".") && it.canRead() }
+        .forEach { file ->
+          val canonical = file.canonicalFile
+          if (!canonical.path.startsWith(rootPrefix)) return@forEach
+          val relativePath = canonical.relativeTo(storageRoot).invariantSeparatorsPath
+          results.add(
+            DocumentMetadata(
+              id = DocumentId(relativePath),
+              displayName = file.name,
+              type = DocumentTypeResolver.resolve(file.name),
+              sizeBytes = file.length().coerceAtLeast(0L),
+              lastModifiedEpochMillis = file.lastModified(),
+              extractionStatus = ExtractionStatus.PENDING,
+            ),
+          )
+        }
       val sorted = results.sortedByDescending { it.lastModifiedEpochMillis }
       logcat(LogPriority.INFO) {
-        "Scanned documents: roots=${roots.size}, found=${sorted.size}, " +
+        "Scanned documents: excludedDirs=${normalizedExclusions.size}, found=${sorted.size}, " +
           "elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
       }
       sorted
@@ -203,22 +209,29 @@ internal constructor(
   override suspend fun trashDocument(id: DocumentId, nowEpochMillis: Long): TrashedDocument =
     withContext(ioContext) {
       val source = resolveFile(id)
-      if (!source.isFile) {
-        throw FileNotFoundException("Cannot trash missing file: ${id.relativePath}")
+      val trashCanonical = rootProvider.trashDirectory.canonicalFile
+      val trashPrefix = trashCanonical.path + File.separator
+      require(source != trashCanonical && !source.path.startsWith(trashPrefix)) {
+        "Cannot trash the trash directory or its contents: ${id.relativePath}"
+      }
+      if (!source.exists()) {
+        throw FileNotFoundException("Cannot trash missing path: ${id.relativePath}")
       }
       val trashDir = rootProvider.trashDirectory.apply { mkdirs() }
       val entryId = UUID.randomUUID().toString()
       val trashedPayload = File(trashDir, "$entryId$PAYLOAD_SUFFIX")
       val metaFile = File(trashDir, "$entryId$META_SUFFIX")
-      val sizeBytes = source.length().coerceAtLeast(0L)
+      val isDirectory = source.isDirectory
+      val sizeBytes = computeEntrySize(source)
 
-      // Write metadata BEFORE moving payload so a crash/low-disk error can never orphan the file.
+      // Write metadata BEFORE moving payload so a crash/low-disk error can never orphan the entry.
       writeTrashMeta(
         metaFile = metaFile,
         entryId = entryId,
         relativePath = id.relativePath,
         trashedAtEpochMillis = nowEpochMillis,
         sizeBytes = sizeBytes,
+        isDirectory = isDirectory,
       )
       val moved = try {
         moveOrCopyAndDelete(source, trashedPayload)
@@ -240,6 +253,7 @@ internal constructor(
         originalPath = id.relativePath,
         trashedAtEpochMillis = nowEpochMillis,
         sizeBytes = sizeBytes,
+        isDirectory = isDirectory,
       )
     }
 
@@ -250,7 +264,7 @@ internal constructor(
         logcat(LogPriority.WARN) { "Restore failed: trash entry missing for ${id.relativePath}" }
         return@withContext false
       }
-      if (!entry.payloadFile.isFile) {
+      if (!entry.payloadFile.exists()) {
         logcat(LogPriority.WARN) { "Restore failed: trash payload missing for ${id.relativePath}" }
         entry.metaFile.delete()
         return@withContext false
@@ -285,7 +299,7 @@ internal constructor(
       var purged = 0
       for (entry in readAllTrashEntries()) {
         if (nowEpochMillis - entry.document.trashedAtEpochMillis >= retentionMillis) {
-          entry.payloadFile.delete()
+          entry.payloadFile.deleteRecursively()
           entry.metaFile.delete()
           purged++
         }
@@ -296,30 +310,52 @@ internal constructor(
       purged
     }
 
+  private fun computeEntrySize(file: File): Long =
+    if (file.isDirectory) {
+      file.walkTopDown().filter { it.isFile }.sumOf { it.length().coerceAtLeast(0L) }
+    } else {
+      file.length().coerceAtLeast(0L)
+    }
+
   private fun moveOrCopyAndDelete(source: File, target: File): Boolean {
-    if (source.renameTo(target)) return true
-    return try {
-      if (source.isDirectory) {
-        if (!source.copyRecursively(target, overwrite = false)) {
-          logcat(LogPriority.WARN) { "Fallback directory copy failed: ${source.name} -> ${target.name}" }
-          target.deleteRecursively()
-          return false
-        }
-        val deleted = source.deleteRecursively()
-        if (!deleted) {
-          logcat(LogPriority.WARN) { "Failed to delete source dir after copy, rolling back: ${source.name}" }
-          target.deleteRecursively()
-        }
-        deleted
-      } else {
-        source.copyTo(target, overwrite = false)
-        val deleted = source.delete()
-        if (!deleted) {
-          logcat(LogPriority.WARN) { "Failed to delete source file after copy, rolling back: ${source.name}" }
-          target.delete()
-        }
-        deleted
+    if (fileRenamer(source, target)) return true
+    if (source.isDirectory) {
+      val copied = try {
+        source.copyRecursively(target, overwrite = false)
+      } catch (e: IOException) {
+        logcat(LogPriority.WARN) { "Fallback directory copy failed (${source.name} -> ${target.name}): ${e.asLog()}" }
+        target.deleteRecursively()
+        return false
       }
+      if (!copied) {
+        logcat(LogPriority.WARN) { "Fallback directory copy returned false: ${source.name} -> ${target.name}" }
+        target.deleteRecursively()
+        return false
+      }
+      // Copy succeeded; never delete target if source cleanup fails or stops midway.
+      val deleted = try {
+        directoryDeleter(source)
+      } catch (e: IOException) {
+        logcat(LogPriority.WARN) {
+          "Source directory cleanup threw after copy; keeping intact copy at ${target.name}: ${e.asLog()}"
+        }
+        false
+      }
+      if (!deleted) {
+        logcat(LogPriority.WARN) {
+          "Source directory cleanup incomplete after copy; keeping intact copy at ${target.name}"
+        }
+      }
+      return true
+    }
+    return try {
+      source.copyTo(target, overwrite = false)
+      val deleted = source.delete()
+      if (!deleted) {
+        logcat(LogPriority.WARN) { "Failed to delete source file after copy, rolling back: ${source.name}" }
+        target.delete()
+      }
+      deleted
     } catch (e: IOException) {
       logcat(LogPriority.WARN) { "moveOrCopyAndDelete failed (${source.name} -> ${target.name}): ${e.asLog()}" }
       target.deleteRecursively()
@@ -347,12 +383,14 @@ internal constructor(
     relativePath: String,
     trashedAtEpochMillis: Long,
     sizeBytes: Long,
+    isDirectory: Boolean,
   ) {
     val props = Properties().apply {
       setProperty(KEY_ENTRY_ID, entryId)
       setProperty(KEY_RELATIVE_PATH, relativePath)
       setProperty(KEY_TRASHED_AT, trashedAtEpochMillis.toString())
       setProperty(KEY_SIZE_BYTES, sizeBytes.toString())
+      setProperty(KEY_IS_DIRECTORY, isDirectory.toString())
     }
     metaFile.outputStream().use { out ->
       props.store(out, null)
@@ -384,13 +422,14 @@ internal constructor(
       val relativePath = props.getProperty(KEY_RELATIVE_PATH)
       val trashedAt = props.getProperty(KEY_TRASHED_AT)?.toLongOrNull()
       val sizeBytes = props.getProperty(KEY_SIZE_BYTES)?.toLongOrNull()
+      val isDirectory = props.getProperty(KEY_IS_DIRECTORY)?.toBooleanStrictOrNull() ?: false
       if (relativePath.isNullOrBlank() || trashedAt == null || sizeBytes == null) {
         logcat(LogPriority.WARN) { "Incomplete trash metadata entry: ${metaFile.name}" }
         null
       } else {
         val baseId = metaFile.name.removeSuffix(META_SUFFIX)
         val payloadFile = File(trashDir, "$baseId$PAYLOAD_SUFFIX")
-        if (!payloadFile.isFile) {
+        if (!payloadFile.exists()) {
           logcat(LogPriority.WARN) { "Missing trash payload for metadata entry: ${metaFile.name}" }
           null
         } else {
@@ -403,6 +442,7 @@ internal constructor(
               originalPath = relativePath,
               trashedAtEpochMillis = trashedAt,
               sizeBytes = sizeBytes,
+              isDirectory = isDirectory || payloadFile.isDirectory,
             ),
           )
         }
@@ -424,5 +464,6 @@ internal constructor(
     const val KEY_RELATIVE_PATH = "relativePath"
     const val KEY_TRASHED_AT = "trashedAt"
     const val KEY_SIZE_BYTES = "sizeBytes"
+    const val KEY_IS_DIRECTORY = "isDirectory"
   }
 }

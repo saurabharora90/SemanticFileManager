@@ -65,11 +65,6 @@
           "flags": 2080
         },
         {
-          "id": "3:2573248017893147190",
-          "name": "scanRoot",
-          "type": 9
-        },
-        {
           "id": "4:5860264498331839019",
           "name": "metadataJson",
           "type": 9
@@ -167,7 +162,9 @@
   "modelVersionParserMinimum": 5,
   "retiredEntityUids": [],
   "retiredIndexUids": [],
-  "retiredPropertyUids": [],
+  "retiredPropertyUids": [
+    2573248017893147190
+  ],
   "retiredRelationUids": [],
   "version": 1
 }

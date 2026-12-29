@@ -10,18 +10,39 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import dev.bongballe.data.index.DocumentIndexer
+import dev.bongballe.data.index.IndexSyncTrigger
 import dev.zacsweers.metro.AppScope
+import dev.zacsweers.metro.BindingContainer
+import dev.zacsweers.metro.Binds
+import dev.zacsweers.metro.ContributesTo
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import java.util.concurrent.TimeUnit
 import logcat.LogPriority
 import logcat.logcat
 
+@ContributesTo(AppScope::class)
+@BindingContainer
+interface IndexWorkBindings {
+  @Binds
+  fun bindIndexSyncTrigger(scheduler: IndexWorkScheduler): IndexSyncTrigger
+}
+
 @SingleIn(AppScope::class)
 @Inject
-class IndexWorkScheduler(private val context: Context) {
+class IndexWorkScheduler(private val context: Context, private val documentIndexer: DocumentIndexer) :
+  IndexSyncTrigger {
 
-  fun enqueueImmediateSync(excludedRelativeDirs: Set<String> = emptySet()) {
+  override fun requestImmediateSync() {
+    documentIndexer.markPendingResync()
+    enqueueImmediateSync(policy = ExistingWorkPolicy.KEEP)
+  }
+
+  fun enqueueImmediateSync(
+    excludedRelativeDirs: Set<String> = emptySet(),
+    policy: ExistingWorkPolicy = ExistingWorkPolicy.KEEP,
+  ) {
     val input =
       Data.Builder()
         .putBoolean(IndexWorker.INPUT_RESCHEDULE_OBSERVER, false)
@@ -36,7 +57,7 @@ class IndexWorkScheduler(private val context: Context) {
 
     logcat(LogPriority.DEBUG) { "Enqueuing immediate sync (excludedDirs=${excludedRelativeDirs.size})" }
     WorkManager.getInstance(context)
-      .enqueueUniqueWork(UNIQUE_IMMEDIATE_SYNC, ExistingWorkPolicy.KEEP, request)
+      .enqueueUniqueWork(UNIQUE_IMMEDIATE_SYNC, policy, request)
   }
 
   @android.annotation.SuppressLint("IdleBatteryChargingConstraints")

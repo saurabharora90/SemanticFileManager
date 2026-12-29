@@ -1,10 +1,11 @@
 package dev.bongballe.libs.model
 
+import java.util.Locale
 import kotlinx.serialization.Serializable
 
 /**
- * Stable identifier for an indexed document, represented as its path relative to shared external
- * storage (for example, `Documents/lease-2026.pdf`).
+ * Stable identifier for an indexed file or folder, represented as its path relative to primary
+ * shared external storage (for example, `Documents/lease-2026.pdf`).
  */
 @Serializable
 @JvmInline
@@ -18,15 +19,11 @@ value class DocumentId(val relativePath: String) {
 }
 
 @Serializable
-enum class ScanRoot(val relativeDir: String) {
-  DOCUMENTS("Documents"),
-  DOWNLOAD("Download"),
-  SCREENSHOTS("Pictures/Screenshots"),
-  DCIM_SCREENSHOTS("DCIM/Screenshots"),
-  WHATSAPP_DOCUMENTS("Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents"),
-  WHATSAPP_IMAGES("Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images"),
-  TELEGRAM_DOCUMENTS("Android/media/org.telegram.messenger/Telegram/Telegram Documents"),
-  TELEGRAM_IMAGES("Android/media/org.telegram.messenger/Telegram/Telegram Images"),
+enum class ExtractionStatus {
+  PENDING,
+  INDEXED,
+  METADATA_ONLY,
+  FAILED,
 }
 
 @Serializable
@@ -44,15 +41,14 @@ data class DocumentMetadata(
   val id: DocumentId,
   val displayName: String,
   val type: DocumentType,
-  val scanRoot: ScanRoot,
   val sizeBytes: Long,
   val lastModifiedEpochMillis: Long,
+  val extractionStatus: ExtractionStatus = ExtractionStatus.INDEXED,
   val sha256: String? = null,
   val dHash: Long? = null,
   val imageWidthPx: Int? = null,
   val imageHeightPx: Int? = null,
   val pageCount: Int = 0,
-  val mediaStoreGeneration: Long = 0L,
   val trashedAtEpochMillis: Long? = null,
 ) {
   init {
@@ -73,6 +69,28 @@ data class DocumentMetadata(
   val isTrashed: Boolean
     get() = trashedAtEpochMillis != null
 
+  val parentFolder: String
+    get() = id.relativePath.substringBeforeLast('/', missingDelimiterValue = "")
+
+  val sourceLabel: String
+    get() {
+      val path = id.relativePath
+      val lower = path.lowercase(Locale.ROOT)
+      if (lower.startsWith("android/media/")) {
+        val pkg = path.drop("android/media/".length).substringBefore('/')
+        val lowerPkg = pkg.lowercase(Locale.ROOT)
+        return when {
+          "whatsapp" in lowerPkg -> "WhatsApp"
+          "telegram" in lowerPkg -> "Telegram"
+          pkg.isNotBlank() -> pkg.substringAfterLast('.').replaceFirstChar { it.titlecase(Locale.ROOT) }
+          else -> "Media"
+        }
+      }
+      if ("/screenshots/" in lower) return "Screenshots"
+      val topLevel = path.substringBefore('/', missingDelimiterValue = "")
+      return topLevel.ifBlank { "Storage" }
+    }
+
   val pixelCount: Long?
     get() = if (imageWidthPx != null && imageHeightPx != null) {
       imageWidthPx.toLong() * imageHeightPx.toLong()
@@ -88,6 +106,7 @@ data class TrashedDocument(
   val originalPath: String,
   val trashedAtEpochMillis: Long,
   val sizeBytes: Long,
+  val isDirectory: Boolean = false,
 ) {
   init {
     require(displayName.isNotBlank()) { "displayName must not be blank." }

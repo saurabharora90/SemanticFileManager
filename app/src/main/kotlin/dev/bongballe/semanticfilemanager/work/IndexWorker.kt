@@ -15,7 +15,6 @@ import dev.bongballe.data.embedding.EmbeddingQuotaExceededException
 import dev.bongballe.data.files.FileStorageRepository
 import dev.bongballe.data.index.DocumentIndexer
 import dev.bongballe.libs.model.IndexProgress
-import dev.bongballe.libs.model.ScanRoot
 import dev.bongballe.semanticfilemanager.R
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
@@ -52,10 +51,9 @@ class IndexWorker(
 
     val startMark = TimeSource.Monotonic.markNow()
     val shouldRescheduleObserver = inputData.getBoolean(INPUT_RESCHEDULE_OBSERVER, false)
-    val roots = parseRoots(inputData.getStringArray(INPUT_SCAN_ROOTS))
     val excludedDirs = inputData.getStringArray(INPUT_EXCLUDED_DIRS)?.toSet().orEmpty()
     logcat(LogPriority.INFO) {
-      "IndexWorker started: id=$id, attempt=$runAttemptCount, roots=$roots, " +
+      "IndexWorker started: id=$id, attempt=$runAttemptCount, " +
         "excludedDirs=${excludedDirs.size}, rescheduleObserver=$shouldRescheduleObserver"
     }
 
@@ -93,7 +91,6 @@ class IndexWorker(
         }
         try {
           documentIndexer.sync(
-            roots = roots,
             excludedRelativeDirs = excludedDirs,
             nowEpochMillis = now,
           )
@@ -173,15 +170,8 @@ class IndexWorker(
     )
   }
 
-  private fun parseRoots(raw: Array<String>?): Set<ScanRoot> {
-    if (raw.isNullOrEmpty()) return ScanRoot.entries.toSet()
-    val parsed = raw.mapNotNull { name -> ScanRoot.entries.firstOrNull { it.name == name } }.toSet()
-    return parsed.ifEmpty { ScanRoot.entries.toSet() }
-  }
-
   companion object {
     const val INPUT_RESCHEDULE_OBSERVER = "reschedule_observer"
-    const val INPUT_SCAN_ROOTS = "scan_roots"
     const val INPUT_EXCLUDED_DIRS = "excluded_dirs"
     const val NOTIFICATION_CHANNEL_ID = "semantic_index_sync"
     private const val NOTIFICATION_ID = 1001
