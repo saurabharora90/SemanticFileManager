@@ -27,6 +27,7 @@ dependencies {
   implementation(libs.androidx.core.ktx)
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.kotlinx.serialization.json)
+  implementation(libs.logcat)
 
   testImplementation(project(":data:embedding:impl"))
   testImplementation(project(":data:files:impl"))

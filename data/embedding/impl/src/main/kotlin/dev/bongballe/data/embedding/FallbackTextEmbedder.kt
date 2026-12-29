@@ -8,6 +8,9 @@ import dev.zacsweers.metro.binding
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import logcat.LogPriority
+import logcat.asLog
+import logcat.logcat
 
 /**
  * Selects the on-device ML Kit GenAI Embeddings backend when available and locks the active
@@ -40,6 +43,7 @@ class FallbackTextEmbedder internal constructor(
 
   override suspend fun isAvailable(): Boolean = true
 
+  @Suppress("TooGenericExceptionCaught")
   override suspend fun resolveDescriptor(): EmbedderDescriptor {
     cachedDescriptor?.let { return it }
     return selectionMutex.withLock {
@@ -51,16 +55,27 @@ class FallbackTextEmbedder internal constructor(
         throw ce
       } catch (qe: EmbeddingQuotaExceededException) {
         throw qe
-      } catch (_: Throwable) {
+      } catch (t: Throwable) {
+        logcat(LogPriority.WARN) {
+          "Primary embedder unavailable, falling back to DeterministicHashEmbedder: ${t.asLog()}"
+        }
         null
       }
 
       if (primaryDescriptor != null) {
+        logcat(LogPriority.INFO) {
+          "Selected primary embedder: signature=${primaryDescriptor.modelSignature}, " +
+            "dimension=${primaryDescriptor.dimension}"
+        }
         selectedDelegate = primary
         cachedDescriptor = primaryDescriptor
         primaryDescriptor
       } else {
         val fallbackDescriptor = fallback.resolveDescriptor()
+        logcat(LogPriority.INFO) {
+          "Selected fallback embedder: signature=${fallbackDescriptor.modelSignature}, " +
+            "dimension=${fallbackDescriptor.dimension}"
+        }
         selectedDelegate = fallback
         cachedDescriptor = fallbackDescriptor
         fallbackDescriptor

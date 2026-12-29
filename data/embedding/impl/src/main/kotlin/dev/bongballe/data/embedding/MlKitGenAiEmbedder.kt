@@ -14,6 +14,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import logcat.LogPriority
+import logcat.asLog
+import logcat.logcat
 
 /**
  * On-device ML Kit GenAI Embeddings backend (AICore / EmbeddingGemma).
@@ -40,12 +43,21 @@ internal class MlKitGenAiEmbedder(
 
   @Volatile private var requestedOutputDimension: Int? = null
 
+  @Suppress("TooGenericExceptionCaught")
   override suspend fun isAvailable(): Boolean {
     return try {
       val models = EmbeddingGeneration.getEmbeddingModels()
       try {
-        val selected = selectPreferredModel(models) ?: return false
+        val selected = selectPreferredModel(models)
+        if (selected == null) {
+          logcat(LogPriority.DEBUG) { "ML Kit GenAI embeddings: 0 models available" }
+          return false
+        }
         val status = selected.checkStatus()
+        logcat(LogPriority.DEBUG) {
+          "ML Kit GenAI embeddings: models=${models.size}, " +
+            "selected=${selected.getModelSignature()}, status=$status"
+        }
         status == FeatureStatus.AVAILABLE ||
           status == FeatureStatus.DOWNLOADABLE ||
           status == FeatureStatus.DOWNLOADING
@@ -54,7 +66,8 @@ internal class MlKitGenAiEmbedder(
       }
     } catch (ce: CancellationException) {
       throw ce
-    } catch (_: Throwable) {
+    } catch (t: Throwable) {
+      logcat(LogPriority.WARN) { "ML Kit GenAI embedding availability check failed: ${t.asLog()}" }
       false
     }
   }
@@ -148,15 +161,28 @@ internal class MlKitGenAiEmbedder(
 
     var retained = false
     try {
-      when (selected.checkStatus()) {
-        FeatureStatus.AVAILABLE -> selected.warmup()
+      val initialStatus = selected.checkStatus()
+      when (initialStatus) {
+        FeatureStatus.AVAILABLE -> {
+          logcat(LogPriority.INFO) { "Warming up ML Kit GenAI model: ${selected.getModelSignature()}" }
+          selected.warmup()
+        }
         FeatureStatus.DOWNLOADABLE,
         FeatureStatus.DOWNLOADING,
         -> {
+          logcat(LogPriority.INFO) {
+            "Downloading ML Kit GenAI model (${selected.getModelSignature()}), status=$initialStatus"
+          }
           selected.download().collect()
+          logcat(LogPriority.INFO) { "Download complete; warming up ${selected.getModelSignature()}" }
           selected.warmup()
         }
-        else -> return null
+        else -> {
+          logcat(LogPriority.WARN) {
+            "ML Kit GenAI model ${selected.getModelSignature()} unusable: status=$initialStatus"
+          }
+          return null
+        }
       }
 
       val supportedDimensions = selected.getMetadata()?.supportedOutputDimensions.orEmpty()
@@ -164,6 +190,10 @@ internal class MlKitGenAiEmbedder(
         targetDimension.takeIf { supportedDimensions.size > 1 && it in supportedDimensions }
       val actualDimension = resolveActualDimension(selected, supportedDimensions, requestedDim)
       val modelSignature = selected.getModelSignature()
+      logcat(LogPriority.INFO) {
+        "Acquired ML Kit GenAI model: signature=$modelSignature, supportedDims=$supportedDimensions, " +
+          "requestedDim=$requestedDim, actualDim=$actualDimension"
+      }
 
       synchronized(closeLock) {
         activeModel = selected
@@ -177,6 +207,9 @@ internal class MlKitGenAiEmbedder(
       retained = true
       return selected
     } catch (e: GenAiException) {
+      logcat(LogPriority.WARN) {
+        "ML Kit GenAI model acquisition failed (errorCode=${e.errorCode}): ${e.asLog()}"
+      }
       throw translateGenAiException(e)
     } finally {
       if (!retained) {
@@ -221,13 +254,21 @@ internal class MlKitGenAiEmbedder(
         if (e.errorCode == GenAiException.ErrorCode.BUSY && busyAttempts < MAX_BUSY_RETRIES) {
           val retryMs = extractRetryDelayMillis(e) ?: (BASE_BUSY_DELAY_MS shl busyAttempts)
           busyAttempts += 1
+          logcat(LogPriority.WARN) {
+            "ML Kit embedding BUSY, retry attempt=$busyAttempts delayMs=$retryMs"
+          }
           sleep(retryMs)
         } else if (
           e.errorCode == GenAiException.ErrorCode.REQUEST_TOO_LARGE &&
           canShrinkAfterOverflow(budgetConfirmed, candidate.length, overflowAttempts)
         ) {
           overflowAttempts += 1
-          candidate = truncateSurrogateSafe(candidate, (candidate.length * 3) / 4)
+          val nextLength = (candidate.length * 3) / 4
+          logcat(LogPriority.WARN) {
+            "ML Kit embedding REQUEST_TOO_LARGE, shrink attempt=$overflowAttempts " +
+              "fromChars=${candidate.length} toChars=$nextLength"
+          }
+          candidate = truncateSurrogateSafe(candidate, nextLength)
         } else {
           throw translateGenAiException(e)
         }
@@ -299,6 +340,9 @@ internal class MlKitGenAiEmbedder(
   private fun translateGenAiException(exception: GenAiException): Throwable {
     if (exception.errorCode == GenAiException.ErrorCode.PER_APP_BATTERY_USE_QUOTA_EXCEEDED) {
       val retryMs = extractRetryDelayMillis(exception) ?: DEFAULT_QUOTA_RETRY_MS
+      logcat(LogPriority.WARN) {
+        "ML Kit GenAI embedding quota exceeded (PER_APP_BATTERY_USE_QUOTA_EXCEEDED), retryMs=$retryMs"
+      }
       return EmbeddingQuotaExceededException(
         message = "ML Kit GenAI embedding quota exceeded (retry in ${retryMs}ms).",
         retryDelayMillis = retryMs,
@@ -321,7 +365,8 @@ internal class MlKitGenAiEmbedder(
       model.isDeprecated()
     } catch (ce: CancellationException) {
       throw ce
-    } catch (_: GenAiException) {
+    } catch (e: GenAiException) {
+      logcat(LogPriority.WARN) { "ML Kit deprecation check failed: ${e.asLog()}" }
       false
     }
 

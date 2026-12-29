@@ -16,7 +16,11 @@ import java.io.IOException
 import java.util.Properties
 import java.util.UUID
 import kotlin.coroutines.CoroutineContext
+import kotlin.time.TimeSource
 import kotlinx.coroutines.withContext
+import logcat.LogPriority
+import logcat.asLog
+import logcat.logcat
 
 @ContributesBinding(AppScope::class)
 class DefaultFileStorageRepository
@@ -41,12 +45,16 @@ internal constructor(
 
   override suspend fun scanDocuments(roots: Set<ScanRoot>): List<DocumentMetadata> =
     withContext(ioContext) {
+      val startMark = TimeSource.Monotonic.markNow()
       val storageRoot = rootProvider.externalStorageRoot.canonicalFile
       val results = mutableListOf<DocumentMetadata>()
 
       for (root in roots) {
         val dir = File(storageRoot, root.relativeDir)
-        if (!dir.isDirectory) continue
+        if (!dir.isDirectory) {
+          logcat(LogPriority.DEBUG) { "Scan root missing or not a directory: ${root.name} (${root.relativeDir})" }
+          continue
+        }
 
         dir.walkTopDown()
           .onEnter { !it.name.startsWith(".") }
@@ -68,7 +76,12 @@ internal constructor(
             }
           }
       }
-      results.sortedByDescending { it.lastModifiedEpochMillis }
+      val sorted = results.sortedByDescending { it.lastModifiedEpochMillis }
+      logcat(LogPriority.INFO) {
+        "Scanned documents: roots=${roots.size}, found=${sorted.size}, " +
+          "elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
+      }
+      sorted
     }
 
   override fun resolveFile(id: DocumentId): File {
@@ -103,18 +116,37 @@ internal constructor(
     withContext(ioContext) {
       val sanitized = newName.trim()
       if (sanitized.isEmpty() || sanitized.contains('/') || sanitized.contains('\\')) {
+        logcat(LogPriority.WARN) { "Rejected invalid rename target for ${file.name}" }
         return@withContext null
       }
-      val parent = file.parentFile ?: return@withContext null
+      val parent = file.parentFile
+      if (parent == null) {
+        logcat(LogPriority.WARN) { "Cannot rename file without parent: ${file.name}" }
+        return@withContext null
+      }
       val target = File(parent, sanitized)
       if (target == file) return@withContext file
-      if (target.exists()) return@withContext null
-      if (file.renameTo(target)) target else null
+      if (target.exists()) {
+        logcat(LogPriority.WARN) { "Rename collision: ${file.name} -> ${target.name}" }
+        return@withContext null
+      }
+      if (file.renameTo(target)) {
+        logcat(LogPriority.INFO) { "Renamed file: ${file.name} -> ${target.name}" }
+        target
+      } else {
+        logcat(LogPriority.WARN) { "Rename failed: ${file.name} -> ${target.name}" }
+        null
+      }
     }
 
   override suspend fun moveFile(file: File, targetDirectory: File): File? =
     withContext(ioContext) {
-      if (!file.exists() || !targetDirectory.isDirectory) return@withContext null
+      if (!file.exists() || !targetDirectory.isDirectory) {
+        logcat(LogPriority.WARN) {
+          "Move rejected: sourceExists=${file.exists()}, destIsDir=${targetDirectory.isDirectory}"
+        }
+        return@withContext null
+      }
       val canonicalSource = file.canonicalFile
       val canonicalDestDir = targetDirectory.canonicalFile
       // Moving into its own parent directory is a no-op.
@@ -127,12 +159,23 @@ internal constructor(
         }
       }
       val target = uniqueDestination(canonicalDestDir, file.name)
-      if (moveOrCopyAndDelete(canonicalSource, target)) target else null
+      if (moveOrCopyAndDelete(canonicalSource, target)) {
+        logcat(LogPriority.INFO) { "Moved file: ${file.name} -> ${target.name}" }
+        target
+      } else {
+        logcat(LogPriority.WARN) { "Move failed: ${file.name} -> ${target.name}" }
+        null
+      }
     }
 
   override suspend fun copyFile(file: File, targetDirectory: File): File? =
     withContext(ioContext) {
-      if (!file.exists() || !targetDirectory.isDirectory) return@withContext null
+      if (!file.exists() || !targetDirectory.isDirectory) {
+        logcat(LogPriority.WARN) {
+          "Copy rejected: sourceExists=${file.exists()}, destIsDir=${targetDirectory.isDirectory}"
+        }
+        return@withContext null
+      }
       val canonicalSource = file.canonicalFile
       val canonicalDestDir = targetDirectory.canonicalFile
       if (canonicalSource.isDirectory) {
@@ -148,8 +191,10 @@ internal constructor(
         } else {
           canonicalSource.copyTo(target, overwrite = false)
         }
+        logcat(LogPriority.INFO) { "Copied file: ${file.name} -> ${target.name}" }
         target
-      } catch (_: IOException) {
+      } catch (e: IOException) {
+        logcat(LogPriority.WARN) { "Copy failed (${file.name} -> ${target.name}): ${e.asLog()}" }
         target.deleteRecursively()
         null
       }
@@ -178,14 +223,17 @@ internal constructor(
       val moved = try {
         moveOrCopyAndDelete(source, trashedPayload)
       } catch (e: IOException) {
+        logcat(LogPriority.ERROR) { "Trash move failed for ${id.relativePath}, rolling back meta: ${e.asLog()}" }
         metaFile.delete()
         throw e
       }
       if (!moved) {
+        logcat(LogPriority.ERROR) { "Trash move returned false for ${id.relativePath}, rolling back meta" }
         metaFile.delete()
         throw IOException("Failed to move ${source.path} to trash.")
       }
 
+      logcat(LogPriority.INFO) { "Trashed document: path=${id.relativePath}, bytes=$sizeBytes" }
       TrashedDocument(
         id = id,
         displayName = source.name,
@@ -197,8 +245,13 @@ internal constructor(
 
   override suspend fun restoreDocument(id: DocumentId): Boolean =
     withContext(ioContext) {
-      val entry = findLatestTrashEntry(id) ?: return@withContext false
+      val entry = findLatestTrashEntry(id)
+      if (entry == null) {
+        logcat(LogPriority.WARN) { "Restore failed: trash entry missing for ${id.relativePath}" }
+        return@withContext false
+      }
       if (!entry.payloadFile.isFile) {
+        logcat(LogPriority.WARN) { "Restore failed: trash payload missing for ${id.relativePath}" }
         entry.metaFile.delete()
         return@withContext false
       }
@@ -212,6 +265,9 @@ internal constructor(
       val restored = moveOrCopyAndDelete(entry.payloadFile, destination)
       if (restored) {
         entry.metaFile.delete()
+        logcat(LogPriority.INFO) { "Restored document: path=${id.relativePath}, dest=${destination.name}" }
+      } else {
+        logcat(LogPriority.WARN) { "Restore move failed for ${id.relativePath}" }
       }
       restored
     }
@@ -234,6 +290,9 @@ internal constructor(
           purged++
         }
       }
+      if (purged > 0) {
+        logcat(LogPriority.INFO) { "Purged expired trash entries: count=$purged" }
+      }
       purged
     }
 
@@ -242,11 +301,13 @@ internal constructor(
     return try {
       if (source.isDirectory) {
         if (!source.copyRecursively(target, overwrite = false)) {
+          logcat(LogPriority.WARN) { "Fallback directory copy failed: ${source.name} -> ${target.name}" }
           target.deleteRecursively()
           return false
         }
         val deleted = source.deleteRecursively()
         if (!deleted) {
+          logcat(LogPriority.WARN) { "Failed to delete source dir after copy, rolling back: ${source.name}" }
           target.deleteRecursively()
         }
         deleted
@@ -254,11 +315,13 @@ internal constructor(
         source.copyTo(target, overwrite = false)
         val deleted = source.delete()
         if (!deleted) {
+          logcat(LogPriority.WARN) { "Failed to delete source file after copy, rolling back: ${source.name}" }
           target.delete()
         }
         deleted
       }
-    } catch (_: IOException) {
+    } catch (e: IOException) {
+      logcat(LogPriority.WARN) { "moveOrCopyAndDelete failed (${source.name} -> ${target.name}): ${e.asLog()}" }
       target.deleteRecursively()
       false
     }
@@ -322,11 +385,13 @@ internal constructor(
       val trashedAt = props.getProperty(KEY_TRASHED_AT)?.toLongOrNull()
       val sizeBytes = props.getProperty(KEY_SIZE_BYTES)?.toLongOrNull()
       if (relativePath.isNullOrBlank() || trashedAt == null || sizeBytes == null) {
+        logcat(LogPriority.WARN) { "Incomplete trash metadata entry: ${metaFile.name}" }
         null
       } else {
         val baseId = metaFile.name.removeSuffix(META_SUFFIX)
         val payloadFile = File(trashDir, "$baseId$PAYLOAD_SUFFIX")
         if (!payloadFile.isFile) {
+          logcat(LogPriority.WARN) { "Missing trash payload for metadata entry: ${metaFile.name}" }
           null
         } else {
           TrashEntry(
@@ -342,9 +407,11 @@ internal constructor(
           )
         }
       }
-    } catch (_: IOException) {
+    } catch (e: IOException) {
+      logcat(LogPriority.WARN) { "Failed to read trash metadata ${metaFile.name}: ${e.asLog()}" }
       null
-    } catch (_: IllegalArgumentException) {
+    } catch (e: IllegalArgumentException) {
+      logcat(LogPriority.WARN) { "Invalid trash metadata ${metaFile.name}: ${e.asLog()}" }
       null
     }
 

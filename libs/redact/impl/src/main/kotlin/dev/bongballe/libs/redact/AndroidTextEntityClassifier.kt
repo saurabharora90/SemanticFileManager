@@ -4,6 +4,9 @@ import android.content.Context
 import android.view.textclassifier.TextClassificationManager
 import android.view.textclassifier.TextClassifier
 import android.view.textclassifier.TextLinks
+import logcat.LogPriority
+import logcat.asLog
+import logcat.logcat
 
 internal data class DetectedEntitySpan(
   val kind: PiiKind,
@@ -30,9 +33,16 @@ internal class AndroidTextEntityClassifier(private val context: Context) : Syste
   @Suppress("TooGenericExceptionCaught")
   override fun classify(text: String): List<DetectedEntitySpan> {
     if (text.isBlank()) return emptyList()
-    val manager = context.getSystemService(TextClassificationManager::class.java) ?: return emptyList()
+    val manager = context.getSystemService(TextClassificationManager::class.java)
+    if (manager == null) {
+      logcat(LogPriority.DEBUG) { "TextClassificationManager unavailable on this device" }
+      return emptyList()
+    }
     val classifier = manager.textClassifier
-    if (classifier === TextClassifier.NO_OP) return emptyList()
+    if (classifier === TextClassifier.NO_OP) {
+      logcat(LogPriority.DEBUG) { "System TextClassifier is NO_OP" }
+      return emptyList()
+    }
 
     val entityConfig = TextClassifier.EntityConfig.Builder()
       .setIncludedTypes(SUPPORTED_TYPES)
@@ -44,7 +54,8 @@ internal class AndroidTextEntityClassifier(private val context: Context) : Syste
 
     val links = try {
       classifier.generateLinks(request)
-    } catch (_: RuntimeException) {
+    } catch (e: RuntimeException) {
+      logcat(LogPriority.WARN) { "System TextClassifier failed: ${e.asLog()}" }
       return emptyList()
     }
 

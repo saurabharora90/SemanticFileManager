@@ -14,7 +14,12 @@ import java.io.Closeable
 import java.util.concurrent.Executor
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlin.time.TimeSource
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
+import logcat.LogPriority
+import logcat.asLog
+import logcat.logcat
 
 internal data class OcrResult(val text: String, val textBoxes: List<TextBox>) {
   companion object {
@@ -36,14 +41,30 @@ internal class MlKitOcrRecognizer :
   Closeable {
 
   private val recognizerLazy: Lazy<TextRecognizer> = lazy {
+    logcat(LogPriority.INFO) { "Initializing bundled Latin ML Kit TextRecognizer" }
     TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
   }
 
+  @Suppress("TooGenericExceptionCaught")
   override suspend fun recognize(bitmap: Bitmap): OcrResult {
     if (bitmap.width <= 0 || bitmap.height <= 0) return OcrResult.EMPTY
-    val inputImage = InputImage.fromBitmap(bitmap, 0)
-    val result: Text = recognizerLazy.value.process(inputImage).awaitResult()
-    return mapMlKitResult(result, bitmap.width, bitmap.height)
+    val startMark = TimeSource.Monotonic.markNow()
+    return try {
+      val inputImage = InputImage.fromBitmap(bitmap, 0)
+      val result: Text = recognizerLazy.value.process(inputImage).awaitResult()
+      val mapped = mapMlKitResult(result, bitmap.width, bitmap.height)
+      val elapsedMs = startMark.elapsedNow().inWholeMilliseconds
+      logcat(LogPriority.DEBUG) {
+        "OCR complete: ${bitmap.width}x${bitmap.height}, elapsedMs=$elapsedMs, " +
+          "chars=${mapped.text.length}, boxes=${mapped.textBoxes.size}"
+      }
+      mapped
+    } catch (ce: CancellationException) {
+      throw ce
+    } catch (e: Exception) {
+      logcat(LogPriority.ERROR) { "OCR failed for ${bitmap.width}x${bitmap.height}: ${e.asLog()}" }
+      throw e
+    }
   }
 
   override fun close() {

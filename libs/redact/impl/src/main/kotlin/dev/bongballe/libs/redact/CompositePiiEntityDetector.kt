@@ -10,6 +10,8 @@ import dev.zacsweers.metro.ContributesBinding
 import dev.zacsweers.metro.Inject
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.withContext
+import logcat.LogPriority
+import logcat.logcat
 
 /**
  * Combines deterministic regex/Luhn PII detection with a single batched page-level
@@ -75,6 +77,11 @@ internal constructor(
 
       appendMappedSpans(regexSpans)
       appendMappedSpans(systemSpans)
+      logcat(LogPriority.DEBUG) {
+        val byKind = regions.groupingBy { it.kind }.eachCount()
+        "PII detection page=${page.pageNumber}: boxes=${page.textBoxes.size}, " +
+          "regex=${regexSpans.size}, system=${systemSpans.size}, regions=${regions.size}, kinds=$byKind"
+      }
       regions
     }
 

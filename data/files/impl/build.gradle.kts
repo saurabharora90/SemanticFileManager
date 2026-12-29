@@ -22,6 +22,7 @@ dependencies {
   implementation(libs.androidx.core.ktx)
   implementation(libs.androidx.exifinterface)
   implementation(libs.kotlinx.coroutines.core)
+  implementation(libs.logcat)
 
   testImplementation(libs.bundles.common.test)
   testImplementation(libs.robolectric)

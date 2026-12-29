@@ -17,11 +17,15 @@ import dev.bongballe.data.index.DocumentIndexer
 import dev.bongballe.libs.model.IndexProgress
 import dev.bongballe.libs.model.ScanRoot
 import dev.bongballe.semanticfilemanager.R
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import logcat.LogPriority
+import logcat.asLog
+import logcat.logcat
 
 /**
  * Background indexing worker that syncs supported document roots into ObjectBox, purges expired
@@ -42,12 +46,18 @@ class IndexWorker(
     // Guard against revoked MANAGE_EXTERNAL_STORAGE so a permission revocation never looks like
     // an empty disk and wipes the user's index.
     if (!permissionChecker()) {
+      logcat(LogPriority.WARN) { "IndexWorker aborted: MANAGE_EXTERNAL_STORAGE not granted" }
       return Result.failure()
     }
 
+    val startMark = TimeSource.Monotonic.markNow()
     val shouldRescheduleObserver = inputData.getBoolean(INPUT_RESCHEDULE_OBSERVER, false)
     val roots = parseRoots(inputData.getStringArray(INPUT_SCAN_ROOTS))
     val excludedDirs = inputData.getStringArray(INPUT_EXCLUDED_DIRS)?.toSet().orEmpty()
+    logcat(LogPriority.INFO) {
+      "IndexWorker started: id=$id, attempt=$runAttemptCount, roots=$roots, " +
+        "excludedDirs=${excludedDirs.size}, rescheduleObserver=$shouldRescheduleObserver"
+    }
 
     try {
       ensureNotificationChannel()
@@ -92,14 +102,22 @@ class IndexWorker(
         }
       }
 
-      fileStorage.purgeExpiredTrash(nowEpochMillis = now)
+      val purged = fileStorage.purgeExpiredTrash(nowEpochMillis = now)
       if (shouldRescheduleObserver && !isStopped) {
         onRescheduleObserver()
       }
+      logcat(LogPriority.INFO) {
+        "IndexWorker completed: purged=$purged, rescheduledObserver=${shouldRescheduleObserver && !isStopped}, " +
+          "elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
+      }
       return Result.success()
     } catch (ce: CancellationException) {
+      logcat(LogPriority.INFO) { "IndexWorker cancelled: id=$id" }
       throw ce
-    } catch (_: EmbeddingQuotaExceededException) {
+    } catch (e: EmbeddingQuotaExceededException) {
+      logcat(LogPriority.WARN) {
+        "IndexWorker retrying after embedding quota exceeded: retryDelayMs=${e.retryDelayMillis}"
+      }
       return Result.retry()
     }
   }
@@ -109,8 +127,9 @@ class IndexWorker(
     true
   } catch (ce: CancellationException) {
     throw ce
-  } catch (_: IllegalStateException) {
+  } catch (e: IllegalStateException) {
     // Allowed when foreground service start is restricted by OS background launch rules.
+    logcat(LogPriority.WARN) { "Foreground service promotion unavailable: ${e.asLog()}" }
     false
   }
 

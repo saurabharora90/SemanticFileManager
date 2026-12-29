@@ -20,7 +20,11 @@ import java.io.IOException
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.hypot
+import kotlin.time.TimeSource
 import kotlinx.coroutines.withContext
+import logcat.LogPriority
+import logcat.asLog
+import logcat.logcat
 
 internal interface PdfDocumentWriter : AutoCloseable {
   fun addPage(pageNumber: Int, widthPt: Int, heightPt: Int, bitmap: Bitmap)
@@ -102,6 +106,7 @@ internal constructor(
     watermark: WatermarkConfig?,
   ) {
     withContext(ioContext) {
+      val startMark = TimeSource.Monotonic.markNow()
       outputFile.parentFile?.mkdirs()
       val flattened = flattenBitmap(source, regions, watermark)
       try {
@@ -109,13 +114,20 @@ internal constructor(
           flattened.compress(Bitmap.CompressFormat.PNG, 100, out)
         }
         if (!ok) {
+          logcat(LogPriority.ERROR) { "Failed to compress flattened PNG: ${outputFile.name}" }
           outputFile.delete()
           throw IOException("Failed to compress flattened PNG to ${outputFile.path}")
+        }
+        logcat(LogPriority.INFO) {
+          "Exported clean PNG: ${source.width}x${source.height}, regions=${regions.size}, " +
+            "watermark=${watermark != null}, bytes=${outputFile.length()}, " +
+            "elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
         }
       } catch (e: CancellationException) {
         outputFile.delete()
         throw e
       } catch (e: IOException) {
+        logcat(LogPriority.ERROR) { "Export clean PNG failed (${outputFile.name}): ${e.asLog()}" }
         outputFile.delete()
         throw e
       } finally {
@@ -133,13 +145,17 @@ internal constructor(
   ) {
     require(pageCount >= 1) { "exportCleanPdf requires at least one page (got $pageCount)." }
     withContext(ioContext) {
+      val startMark = TimeSource.Monotonic.markNow()
       outputFile.parentFile?.mkdirs()
+      var totalRegions = 0
       pdfWriterFactory().use { writer ->
         try {
           for (pageNumber in 1..pageCount) {
+            val pageRegions = regionsByPage[pageNumber].orEmpty()
+            totalRegions += pageRegions.size
             val pageBitmap = renderPage(pageNumber)
             val flattened = try {
-              flattenBitmap(pageBitmap, regionsByPage[pageNumber].orEmpty(), watermark)
+              flattenBitmap(pageBitmap, pageRegions, watermark)
             } finally {
               pageBitmap.recycle()
             }
@@ -151,10 +167,16 @@ internal constructor(
             }
           }
           writer.writeTo(outputFile)
+          logcat(LogPriority.INFO) {
+            "Exported clean PDF: pages=$pageCount, regions=$totalRegions, " +
+              "watermark=${watermark != null}, bytes=${outputFile.length()}, " +
+              "elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
+          }
         } catch (e: CancellationException) {
           outputFile.delete()
           throw e
         } catch (e: IOException) {
+          logcat(LogPriority.ERROR) { "Export clean PDF failed (${outputFile.name}): ${e.asLog()}" }
           outputFile.delete()
           throw e
         }

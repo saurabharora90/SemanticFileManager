@@ -9,6 +9,8 @@ import dev.bongballe.data.index.DocumentIndexer
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
+import logcat.LogPriority
+import logcat.logcat
 
 @SingleIn(AppScope::class)
 @Inject
@@ -24,7 +26,8 @@ class SemanticFileManagerWorkerFactory(
     workerParameters: WorkerParameters,
   ): ListenableWorker? =
     when (workerClassName) {
-      IndexWorker::class.java.name ->
+      IndexWorker::class.java.name -> {
+        logcat(LogPriority.DEBUG) { "Creating IndexWorker: id=${workerParameters.id}" }
         IndexWorker(
           appContext = appContext,
           workerParams = workerParameters,
@@ -32,6 +35,10 @@ class SemanticFileManagerWorkerFactory(
           fileStorage = fileStorage,
           onRescheduleObserver = { workScheduler.scheduleMediaStoreObserver() },
         )
-      else -> null
+      }
+      else -> {
+        logcat(LogPriority.WARN) { "Unknown worker class requested: $workerClassName" }
+        null
+      }
     }
 }
