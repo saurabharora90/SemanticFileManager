@@ -69,12 +69,6 @@ internal constructor(
     file: File,
     type: DocumentType,
     pageRange: IntRange?,
-  ): List<DocumentPage> = extractPages(file = file, type = type, pageRange = pageRange, ocrEnabled = true)
-
-  override suspend fun extractPages(
-    file: File,
-    type: DocumentType,
-    pageRange: IntRange?,
     ocrEnabled: Boolean,
   ): List<DocumentPage> =
     withContext(ioContext) {

@@ -4,6 +4,8 @@ import kotlinx.serialization.Serializable
 
 /**
  * Persisted user preferences for indexing, on-device intelligence, and proactive notifications.
+ * Note: `deadlineRemindersEnabled`, `duplicateAlertsEnabled`, and `weeklyStorageDigestEnabled`
+ * are persisted here ahead of the upcoming proactive notification publisher PR.
  */
 @Serializable
 data class UserPreferences(

@@ -67,4 +67,5 @@ interface DossierRepository {
     maxCharsPerDoc: Int = 300,
   ): DossierLabelContext
   suspend fun applyEnrichedLabel(id: String, suggestedName: String): Boolean
+  suspend fun markEnrichmentAttempted(id: String)
 }

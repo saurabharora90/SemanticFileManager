@@ -7,10 +7,8 @@ import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import kotlin.time.TimeSource
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import logcat.LogPriority
-import logcat.asLog
 import logcat.logcat
 
 /**
@@ -24,17 +22,9 @@ class OvernightDossierEnricher(
   private val documentAskRepository: DocumentAskRepository,
 ) {
 
-  @Suppress("TooGenericExceptionCaught")
   suspend fun enrichAutoDossiers(maxDossiersPerRun: Int = DEFAULT_MAX_DOSSIERS_PER_RUN): Int {
     val startMark = TimeSource.Monotonic.markNow()
-    val availability = try {
-      documentAskRepository.checkAvailability()
-    } catch (ce: CancellationException) {
-      throw ce
-    } catch (e: RuntimeException) {
-      logcat(LogPriority.WARN) { "Skipping overnight enrichment; LLM availability check failed: ${e.asLog()}" }
-      return 0
-    }
+    val availability = documentAskRepository.checkAvailability()
     if (availability !is LlmAvailability.Ready) {
       logcat(LogPriority.DEBUG) { "Skipping overnight enrichment; LLM not ready ($availability)" }
       return 0
@@ -42,7 +32,7 @@ class OvernightDossierEnricher(
 
     val candidates = dossierRepository.observeDossiers()
       .first()
-      .filter { !it.isUserRenamed && !it.isLlmLabeled }
+      .filter { !it.isUserRenamed && !it.isLlmLabeled && !it.enrichmentAttempted }
       .take(maxDossiersPerRun.coerceAtLeast(0))
     if (candidates.isEmpty()) {
       logcat(LogPriority.DEBUG) { "Overnight enrichment: no unlabeled auto dossiers" }
@@ -51,19 +41,15 @@ class OvernightDossierEnricher(
 
     var enriched = 0
     for (dossier in candidates) {
-      try {
-        val context = dossierRepository.getLabelContext(dossier.documentIds)
-        val suggested = documentAskRepository.suggestDossierLabel(
-          documentTitles = context.documentTitles,
-          excerpts = context.excerpts,
-        )
-        if (!suggested.isNullOrBlank() && dossierRepository.applyEnrichedLabel(dossier.id, suggested)) {
-          enriched++
-        }
-      } catch (ce: CancellationException) {
-        throw ce
-      } catch (e: RuntimeException) {
-        logcat(LogPriority.WARN) { "Overnight enrichment failed for dossier id=${dossier.id}: ${e.asLog()}" }
+      val context = dossierRepository.getLabelContext(dossier.documentIds)
+      val suggested = documentAskRepository.suggestDossierLabel(
+        documentTitles = context.documentTitles,
+        excerpts = context.excerpts,
+      )
+      if (!suggested.isNullOrBlank() && dossierRepository.applyEnrichedLabel(dossier.id, suggested)) {
+        enriched++
+      } else {
+        dossierRepository.markEnrichmentAttempted(dossier.id)
       }
     }
 

@@ -42,6 +42,7 @@ class IndexWorkScheduler(private val context: Context, private val documentIndex
   }
 
   override fun requestFullSync() {
+    documentIndexer.markPendingResync(IndexSyncMode.FULL)
     enqueueFullSync()
   }
 

@@ -47,7 +47,6 @@ class IndexWorker(
   private val clockMillis: () -> Long = { System.currentTimeMillis() },
 ) : CoroutineWorker(appContext, workerParams) {
 
-  @Suppress("TooGenericExceptionCaught")
   override suspend fun doWork(): Result {
     // Guard against revoked MANAGE_EXTERNAL_STORAGE so a permission revocation never looks like
     // an empty disk and wipes the user's index.
@@ -84,6 +83,8 @@ class IndexWorker(
             nowEpochMillis = now,
             syncMode = syncMode,
             ocrEnabled = prefs.ocrEnabled,
+            preferencesProvider = { userPreferences.getPreferences() },
+            clockMillis = clockMillis,
             onProgress = { progressChannel.trySend(it) },
           )
         } finally {
@@ -92,17 +93,11 @@ class IndexWorker(
         }
       }
 
-      val purged = fileStorage.purgeExpiredTrash(nowEpochMillis = now)
+      val purged = fileStorage.purgeExpiredTrash(nowEpochMillis = clockMillis())
+      val latestPrefs = userPreferences.getPreferences()
       var enrichedCount = 0
-      if (shouldRunEnrichment && prefs.overnightEnrichmentEnabled && !isStopped && overnightEnricher != null) {
-        enrichedCount = try {
-          overnightEnricher.enrichAutoDossiers()
-        } catch (ce: CancellationException) {
-          throw ce
-        } catch (e: RuntimeException) {
-          logcat(LogPriority.WARN) { "Overnight dossier enrichment failed: ${e.asLog()}" }
-          0
-        }
+      if (shouldRunEnrichment && latestPrefs.overnightEnrichmentEnabled && !isStopped && overnightEnricher != null) {
+        enrichedCount = overnightEnricher.enrichAutoDossiers()
       }
       if (!isStopped) {
         when {

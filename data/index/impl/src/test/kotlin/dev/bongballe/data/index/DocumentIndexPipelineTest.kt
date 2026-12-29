@@ -204,6 +204,7 @@ class DocumentIndexPipelineTest {
         file: File,
         type: dev.bongballe.libs.model.DocumentType,
         pageRange: IntRange?,
+        ocrEnabled: Boolean,
       ): List<dev.bongballe.libs.model.DocumentPage> {
         val range = pageRange ?: 1..30
         return range.map { pageNum ->
@@ -263,6 +264,7 @@ class DocumentIndexPipelineTest {
         file: File,
         type: dev.bongballe.libs.model.DocumentType,
         pageRange: IntRange?,
+        ocrEnabled: Boolean,
       ): List<dev.bongballe.libs.model.DocumentPage> {
         extractCalls.add(file.name)
         throw dev.bongballe.libs.extract.OcrUnavailableException("OCR model missing", "DEVANAGARI")
@@ -326,6 +328,7 @@ class DocumentIndexPipelineTest {
         file: File,
         type: dev.bongballe.libs.model.DocumentType,
         pageRange: IntRange?,
+        ocrEnabled: Boolean,
       ): List<dev.bongballe.libs.model.DocumentPage> =
         if (file.name == "huge_old.txt") {
           listOf(dev.bongballe.libs.model.DocumentPage(1, "Quarterly archive summary"))
@@ -491,6 +494,7 @@ class DocumentIndexPipelineTest {
         file: File,
         type: dev.bongballe.libs.model.DocumentType,
         pageRange: IntRange?,
+        ocrEnabled: Boolean,
       ): List<dev.bongballe.libs.model.DocumentPage> = when (file.name) {
         "shot.png" -> throw dev.bongballe.libs.extract.OcrUnavailableException("Not ready", "DEVANAGARI")
         else -> listOf(dev.bongballe.libs.model.DocumentPage(1, "Camera photo receipt"))
@@ -669,12 +673,6 @@ class DocumentIndexPipelineTest {
         file: File,
         type: dev.bongballe.libs.model.DocumentType,
         pageRange: IntRange?,
-      ): List<dev.bongballe.libs.model.DocumentPage> = extractPages(file, type, pageRange, ocrEnabled = true)
-
-      override suspend fun extractPages(
-        file: File,
-        type: dev.bongballe.libs.model.DocumentType,
-        pageRange: IntRange?,
         ocrEnabled: Boolean,
       ): List<dev.bongballe.libs.model.DocumentPage> =
         if (type == dev.bongballe.libs.model.DocumentType.IMAGE) {
@@ -790,5 +788,178 @@ class DocumentIndexPipelineTest {
     val renamed = store.getAllDossiers().first { it.id == "dos-auto" }
     assertThat(renamed.isUserRenamed).isTrue()
     assertThat(renamed.isLlmLabeled).isFalse()
+    assertThat(renamed.enrichmentAttempted).isFalse()
+  }
+
+  @Test
+  fun coalescedResync_rereadsLivePreferencesAndClockMidSync(): Unit = runBlocking {
+    val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
+    val secretDir = File(storageRoot, "Secret").apply { mkdirs() }
+    File(docsDir, "public.txt").writeText("Public notes")
+    File(secretDir, "private.txt").writeText("Private notes")
+
+    var livePrefs = dev.bongballe.libs.model.UserPreferences(excludedRelativeDirs = emptySet(), ocrEnabled = false)
+    var clockValue = 1_000L
+    var queuedMidSync = false
+    lateinit var coalescedIndexer: DefaultDocumentIndexer
+    val trackingExtractor = object : dev.bongballe.libs.extract.DocumentExtractor {
+      override suspend fun pageCount(file: File, type: dev.bongballe.libs.model.DocumentType): Int = 1
+
+      override suspend fun extractPages(
+        file: File,
+        type: dev.bongballe.libs.model.DocumentType,
+        pageRange: IntRange?,
+        ocrEnabled: Boolean,
+      ): List<dev.bongballe.libs.model.DocumentPage> {
+        if (!queuedMidSync && file.name == "public.txt") {
+          queuedMidSync = true
+          livePrefs =
+            dev.bongballe.libs.model.UserPreferences(excludedRelativeDirs = setOf("Secret"), ocrEnabled = true)
+          clockValue = 2_000L
+          coalescedIndexer.markPendingResync(dev.bongballe.libs.model.IndexSyncMode.FULL)
+        }
+        return listOf(dev.bongballe.libs.model.DocumentPage(1, file.readText()))
+      }
+    }
+    coalescedIndexer = DefaultDocumentIndexer(
+      fileStorage = fileStorage,
+      extractor = trackingExtractor,
+      chunker = TextChunker(),
+      embedder = DeterministicHashEmbedder(),
+      store = store,
+      deadlineExtractor = DeadlineExtractor(),
+      duplicateDetector = DuplicateDetector(),
+      dossierClusterer = EmbeddingDossierClusterer(),
+      ioContext = Dispatchers.Unconfined,
+    )
+
+    coalescedIndexer.sync(
+      excludedRelativeDirs = emptySet(),
+      nowEpochMillis = 500L,
+      syncMode = dev.bongballe.libs.model.IndexSyncMode.IMMEDIATE,
+      ocrEnabled = false,
+      preferencesProvider = { livePrefs },
+      clockMillis = { clockValue },
+    )
+
+    assertThat(queuedMidSync).isTrue()
+    assertThat(store.getDocument(DocumentId("Documents/public.txt"))).isNotNull()
+    assertThat(store.getDocument(DocumentId("Secret/private.txt"))).isNull()
+  }
+
+  @Test
+  fun mixedPdf_reOcrsOnceWhenOcrIsReEnabled(): Unit = runBlocking {
+    val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
+    File(docsDir, "mixed.pdf").writeText("mixed pdf placeholder")
+    var ocrPasses = 0
+    val mixedExtractor = object : dev.bongballe.libs.extract.DocumentExtractor {
+      override suspend fun pageCount(file: File, type: dev.bongballe.libs.model.DocumentType): Int = 2
+
+      override suspend fun extractPages(
+        file: File,
+        type: dev.bongballe.libs.model.DocumentType,
+        pageRange: IntRange?,
+        ocrEnabled: Boolean,
+      ): List<dev.bongballe.libs.model.DocumentPage> = if (ocrEnabled) {
+        ocrPasses++
+        listOf(
+          dev.bongballe.libs.model.DocumentPage(1, "Digital page one"),
+          dev.bongballe.libs.model.DocumentPage(2, "Scanned page two"),
+        )
+      } else {
+        listOf(dev.bongballe.libs.model.DocumentPage(1, "Digital page one"))
+      }
+    }
+    val mixedIndexer = DefaultDocumentIndexer(
+      fileStorage = fileStorage,
+      extractor = mixedExtractor,
+      chunker = TextChunker(),
+      embedder = DeterministicHashEmbedder(),
+      store = store,
+      deadlineExtractor = DeadlineExtractor(),
+      duplicateDetector = DuplicateDetector(),
+      dossierClusterer = EmbeddingDossierClusterer(),
+      ioContext = Dispatchers.Unconfined,
+    )
+
+    mixedIndexer.sync(nowEpochMillis = 1_000L, ocrEnabled = false)
+    val first = checkNotNull(store.getDocument(DocumentId("Documents/mixed.pdf"))?.metadata)
+    assertThat(first.extractionStatus).isEqualTo(dev.bongballe.libs.model.ExtractionStatus.INDEXED)
+    assertThat(first.hasUnocredPages).isTrue()
+    assertThat(ocrPasses).isEqualTo(0)
+
+    mixedIndexer.sync(nowEpochMillis = 2_000L, ocrEnabled = true)
+    val second = checkNotNull(store.getDocument(DocumentId("Documents/mixed.pdf"))?.metadata)
+    assertThat(second.hasUnocredPages).isFalse()
+    assertThat(ocrPasses).isEqualTo(1)
+
+    // Subsequent sync skips already-OCRed mixed PDF.
+    mixedIndexer.sync(nowEpochMillis = 3_000L, ocrEnabled = true)
+    assertThat(ocrPasses).isEqualTo(1)
+  }
+
+  @Test
+  fun clusterer_preservesLlmLabelWhenExistingMembershipIsUnsorted(): Unit = runBlocking {
+    val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
+    File(docsDir, "a_file.txt").writeText("Shared lease terms and conditions.")
+    File(docsDir, "z_file.txt").writeText("Shared lease terms and conditions.")
+    indexer.sync(nowEpochMillis = 1_000L)
+
+    val aId = DocumentId("Documents/a_file.txt")
+    val zId = DocumentId("Documents/z_file.txt")
+    val aDoc = checkNotNull(store.getDocument(aId))
+    val zDoc = checkNotNull(store.getDocument(zId))
+    val unsortedExisting = dev.bongballe.libs.model.Dossier(
+      id = "dos-unsorted",
+      name = "Lease Pack",
+      documentIds = listOf(zId, aId),
+      isLlmLabeled = true,
+      enrichmentAttempted = true,
+    )
+
+    val reconciled = EmbeddingDossierClusterer().buildDossiers(
+      documents = listOf(aDoc, zDoc),
+      chunkTextsByDoc = mapOf(
+        aId to listOf("Shared lease terms and conditions."),
+        zId to listOf("Shared lease terms and conditions."),
+      ),
+      existingDossiers = listOf(unsortedExisting),
+      allActiveDocIds = setOf(aId, zId),
+    )
+
+    assertThat(reconciled.single().name).isEqualTo("Lease Pack")
+    assertThat(reconciled.single().isLlmLabeled).isTrue()
+    assertThat(reconciled.single().enrichmentAttempted).isTrue()
+  }
+
+  @Test
+  fun getIndexStats_readsProjectedMetadataAndActiveInsights(): Unit = runBlocking {
+    val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
+    File(docsDir, "active.txt").writeText("Active contract renewal due 2027-08-01.")
+    File(docsDir, "archive.bin").writeText("binary")
+    indexer.sync(nowEpochMillis = 1_000L)
+
+    val activeId = DocumentId("Documents/active.txt")
+    val activeInsight = Insight.Deadline(
+      id = dev.bongballe.libs.model.InsightId("ins-active"),
+      status = dev.bongballe.libs.model.InsightStatus.NEW,
+      documentIds = listOf(activeId),
+      createdAtEpochMillis = 1_000L,
+      title = "Renewal",
+      dueDateIso = "2027-08-01",
+      contextSnippet = "Renewal due",
+    )
+    val dismissedInsight = activeInsight.copy(
+      id = dev.bongballe.libs.model.InsightId("ins-dismissed"),
+      status = dev.bongballe.libs.model.InsightStatus.DISMISSED,
+    )
+    store.replaceInsights(listOf(activeInsight, dismissedInsight))
+
+    val stats = store.getIndexStats()
+    assertThat(stats.totalDocumentCount).isEqualTo(2)
+    assertThat(stats.indexedDocumentCount).isEqualTo(1)
+    assertThat(stats.metadataOnlyCount).isEqualTo(1)
+    assertThat(stats.activeInsightCount).isEqualTo(1)
+    assertThat(stats.totalChunkCount).isAtLeast(1L)
   }
 }

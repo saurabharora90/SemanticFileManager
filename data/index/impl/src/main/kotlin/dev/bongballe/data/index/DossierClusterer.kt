@@ -394,8 +394,11 @@ internal class EmbeddingDossierClusterer(
             .distinct()
             .filter { it in activeDocIds }
             .sortedBy { it.relativePath }
+        val sameMembership =
+          mergedDocs.size == matched.documentIds.size &&
+            mergedDocs.toSet() == matched.documentIds.toSet()
         val keepExistingName =
-          matched.isUserRenamed || (matched.isLlmLabeled && mergedDocs == matched.documentIds)
+          matched.isUserRenamed || (matched.isLlmLabeled && sameMembership)
         val resolvedName =
           if (keepExistingName) {
             matched.name
@@ -406,7 +409,8 @@ internal class EmbeddingDossierClusterer(
           matched.copy(
             name = resolvedName,
             documentIds = mergedDocs,
-            isLlmLabeled = matched.isLlmLabeled && keepExistingName && !matched.isUserRenamed,
+            isLlmLabeled = matched.isLlmLabeled && sameMembership && !matched.isUserRenamed,
+            enrichmentAttempted = matched.enrichmentAttempted && sameMembership && !matched.isUserRenamed,
           ),
         )
       } else {

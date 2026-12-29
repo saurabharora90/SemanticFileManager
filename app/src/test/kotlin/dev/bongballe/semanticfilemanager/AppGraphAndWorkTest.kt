@@ -360,6 +360,33 @@ class AppGraphAndWorkTest {
     assertThat(unavailableEnricher.enrichAutoDossiers()).isEqualTo(0)
   }
 
+  @Test
+  fun overnightEnricher_marksNullSuggestionsAttemptedSoLaterDossiersRun(): Unit = runBlocking {
+    val dossiers = (1..12).map { idx ->
+      Dossier(
+        id = "dos-$idx",
+        name = "Auto $idx",
+        documentIds = listOf(DocumentId("Documents/doc-$idx.txt")),
+      )
+    }
+    val dossierRepo = FakeDossierRepository(dossiers)
+    val labels = (1..10).associate { "doc-$it.txt" to null } +
+      mapOf("doc-11.txt" to "Eleven", "doc-12.txt" to "Twelve")
+    val askRepo = FakeDocumentAskRepository(
+      availability = LlmAvailability.Ready("Gemma 4 E2B", "GPU"),
+      suggestedLabel = null,
+      labelByTitle = labels,
+    )
+    val enricher = OvernightDossierEnricher(dossierRepo, askRepo)
+
+    assertThat(enricher.enrichAutoDossiers(maxDossiersPerRun = 10)).isEqualTo(0)
+    assertThat(dossierRepo.dossiersFlow.value.take(10).all { it.enrichmentAttempted }).isTrue()
+
+    assertThat(enricher.enrichAutoDossiers(maxDossiersPerRun = 10)).isEqualTo(2)
+    assertThat(dossierRepo.dossiersFlow.value.first { it.id == "dos-11" }.name).isEqualTo("Eleven")
+    assertThat(dossierRepo.dossiersFlow.value.first { it.id == "dos-12" }.name).isEqualTo("Twelve")
+  }
+
   private fun buildWorker(
     indexer: DocumentIndexer,
     storage: FileStorageRepository,
@@ -461,18 +488,28 @@ class AppGraphAndWorkTest {
       dossiersFlow.value = dossiersFlow.value.map { dossier ->
         if (dossier.id == id && !dossier.isUserRenamed) {
           updated = true
-          dossier.copy(name = suggestedName, isLlmLabeled = true)
+          dossier.copy(name = suggestedName, isLlmLabeled = true, enrichmentAttempted = true)
         } else {
           dossier
         }
       }
       return updated
     }
+    override suspend fun markEnrichmentAttempted(id: String) {
+      dossiersFlow.value = dossiersFlow.value.map { dossier ->
+        if (dossier.id == id && !dossier.isUserRenamed && !dossier.isLlmLabeled) {
+          dossier.copy(enrichmentAttempted = true)
+        } else {
+          dossier
+        }
+      }
+    }
   }
 
   private class FakeDocumentAskRepository(
     private val availability: LlmAvailability,
     private val suggestedLabel: String?,
+    private val labelByTitle: Map<String, String?> = emptyMap(),
   ) : DocumentAskRepository {
     var labelCalls: Int = 0
     override suspend fun checkAvailability(): LlmAvailability = availability
@@ -488,7 +525,8 @@ class AppGraphAndWorkTest {
       excerpts: List<String>,
     ): String? {
       labelCalls += 1
-      return suggestedLabel
+      val firstTitle = documentTitles.firstOrNull()
+      return if (firstTitle != null && firstTitle in labelByTitle) labelByTitle[firstTitle] else suggestedLabel
     }
   }
 
@@ -510,7 +548,7 @@ class AppGraphAndWorkTest {
     private val _progress = MutableStateFlow<IndexProgress>(IndexProgress.Idle)
     override val progress: StateFlow<IndexProgress> = _progress
 
-    override fun markPendingResync() {
+    override fun markPendingResync(mode: IndexSyncMode) {
       pendingResyncCalls += 1
     }
 
@@ -519,12 +557,15 @@ class AppGraphAndWorkTest {
       nowEpochMillis: Long,
       syncMode: IndexSyncMode,
       ocrEnabled: Boolean,
+      preferencesProvider: (suspend () -> UserPreferences)?,
+      clockMillis: (() -> Long)?,
       onProgress: (IndexProgress) -> Unit,
     ): IndexProgress.Completed {
       syncCount += 1
       lastSyncMode = syncMode
-      lastExcludedDirs = excludedRelativeDirs
-      lastOcrEnabled = ocrEnabled
+      val live = preferencesProvider?.invoke()
+      lastExcludedDirs = live?.excludedRelativeDirs ?: excludedRelativeDirs
+      lastOcrEnabled = live?.ocrEnabled ?: ocrEnabled
       for ((timestamp, event) in progressEvents) {
         clock?.set(timestamp)
         onProgress(event)

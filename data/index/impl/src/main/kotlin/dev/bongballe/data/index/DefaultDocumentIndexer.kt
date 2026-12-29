@@ -22,13 +22,14 @@ import dev.bongballe.libs.model.IndexSyncMode
 import dev.bongballe.libs.model.Insight
 import dev.bongballe.libs.model.InsightId
 import dev.bongballe.libs.model.InsightStatus
+import dev.bongballe.libs.model.UserPreferences
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.ContributesBinding
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import java.io.IOException
 import java.util.Locale
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.coroutineContext
 import kotlin.time.TimeSource
@@ -80,12 +81,17 @@ internal constructor(
   )
 
   private val syncMutex = Mutex()
-  private val pendingResync = AtomicBoolean(false)
+  private val pendingResyncMode = AtomicReference<IndexSyncMode?>(null)
   private val _progress = MutableStateFlow<IndexProgress>(IndexProgress.Idle)
   override val progress: StateFlow<IndexProgress> = _progress.asStateFlow()
 
-  override fun markPendingResync() {
-    pendingResync.set(true)
+  override fun markPendingResync(mode: IndexSyncMode) {
+    pendingResyncMode.updateAndGet { current ->
+      when {
+        current == IndexSyncMode.FULL || mode == IndexSyncMode.FULL -> IndexSyncMode.FULL
+        else -> IndexSyncMode.IMMEDIATE
+      }
+    }
   }
 
   override suspend fun sync(
@@ -93,17 +99,33 @@ internal constructor(
     nowEpochMillis: Long,
     syncMode: IndexSyncMode,
     ocrEnabled: Boolean,
+    preferencesProvider: (suspend () -> UserPreferences)?,
+    clockMillis: (() -> Long)?,
     onProgress: (IndexProgress) -> Unit,
   ): IndexProgress.Completed =
     syncMutex.withLock {
       withContext(ioContext) {
         var passes = 0
+        var passSyncMode = syncMode
         var lastResult: IndexProgress.Completed
-        do {
-          pendingResync.set(false)
+        while (true) {
+          pendingResyncMode.set(null)
           passes++
-          lastResult = runSingleSync(excludedRelativeDirs, nowEpochMillis, syncMode, ocrEnabled, onProgress)
-        } while (pendingResync.getAndSet(false) && passes < MAX_COALESCED_PASSES)
+          val livePrefs = preferencesProvider?.invoke()
+          val passExcludedDirs = livePrefs?.excludedRelativeDirs ?: excludedRelativeDirs
+          val passOcrEnabled = livePrefs?.ocrEnabled ?: ocrEnabled
+          val passNow = clockMillis?.invoke() ?: nowEpochMillis
+          lastResult = runSingleSync(
+            excludedRelativeDirs = passExcludedDirs,
+            nowEpochMillis = passNow,
+            syncMode = passSyncMode,
+            ocrEnabled = passOcrEnabled,
+            onProgress = onProgress,
+          )
+          val queuedMode = pendingResyncMode.getAndSet(null)
+          if (queuedMode == null || passes >= MAX_COALESCED_PASSES) break
+          passSyncMode = if (queuedMode == IndexSyncMode.FULL) IndexSyncMode.FULL else syncMode
+        }
         lastResult
       }
     }
@@ -178,6 +200,11 @@ internal constructor(
                 current.metadata.extractionStatus == ExtractionStatus.METADATA_ONLY &&
                 (candidate.type == DocumentType.IMAGE || candidate.type == DocumentType.PDF) &&
                 (syncMode == IndexSyncMode.FULL || !isDeferredCameraImage(candidate))
+              ) ||
+            (
+              ocrEnabled &&
+                current.metadata.hasUnocredPages &&
+                candidate.type == DocumentType.PDF
               )
         }
         .sortedBy { if (isDeferredCameraImage(it)) 1 else 0 }
@@ -422,6 +449,7 @@ internal constructor(
     val extractedNumbers = LinkedHashSet<String>()
     val deadlines = mutableListOf<Insight.Deadline>()
     var chunkOffset = 0
+    var extractedPageCount = 0
 
     // Process PDF pages in bounded 25-page batches so large PDFs never accumulate all pages in RAM.
     if (pageCount > 0) {
@@ -467,6 +495,7 @@ internal constructor(
         }
 
         if (batchPages.isNotEmpty()) {
+          extractedPageCount += batchPages.size
           deadlines.addAll(
             deadlineExtractor.extract(
               documentId = candidate.id,
@@ -497,6 +526,7 @@ internal constructor(
       }
     }
 
+    val hasUnocredPages = !ocrEnabled && candidate.type == DocumentType.PDF && extractedPageCount < pageCount
     val status = if (!ocrEnabled && candidate.type == DocumentType.PDF && indexedChunks.isEmpty()) {
       ExtractionStatus.METADATA_ONLY
     } else {
@@ -515,6 +545,7 @@ internal constructor(
       imageWidthPx = imageFingerprint?.widthPx,
       imageHeightPx = imageFingerprint?.heightPx,
       pageCount = pageCount,
+      hasUnocredPages = hasUnocredPages,
     )
     store.upsertDocument(
       document = IndexedDocument(

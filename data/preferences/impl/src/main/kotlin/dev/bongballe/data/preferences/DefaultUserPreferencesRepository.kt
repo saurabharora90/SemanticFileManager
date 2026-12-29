@@ -6,7 +6,6 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStoreFile
 import dev.bongballe.libs.base.DispatcherType
@@ -16,17 +15,14 @@ import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.ContributesBinding
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
-import java.io.IOException
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import logcat.LogPriority
-import logcat.asLog
 import logcat.logcat
 
 @SingleIn(AppScope::class)
@@ -50,16 +46,7 @@ internal constructor(
   )
 
   override val preferences: Flow<UserPreferences> =
-    dataStore.data
-      .catch { error ->
-        if (error is IOException) {
-          logcat(LogPriority.WARN) { "Failed to read UserPreferences DataStore; using defaults: ${error.asLog()}" }
-          emit(emptyPreferences())
-        } else {
-          throw error
-        }
-      }
-      .map { prefs -> prefs.toUserPreferences() }
+    dataStore.data.map { prefs -> prefs.toUserPreferences() }
 
   override suspend fun getPreferences(): UserPreferences =
     withContext(ioContext) {

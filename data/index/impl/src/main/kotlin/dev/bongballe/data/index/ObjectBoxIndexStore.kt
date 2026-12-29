@@ -410,19 +410,22 @@ internal class ObjectBoxIndexStore private constructor(
       next
     }
 
-  override fun getIndexStats(): IndexStats {
-    val allDocs = getAllDocuments()
+  override fun getIndexStats(): IndexStats = boxStore.callInReadTx {
+    val metadataJsons = documentBox.query().build().use { query ->
+      query.property(DocumentEntity_.metadataJson).findStrings()
+    }
     var indexed = 0
     var metadataOnly = 0
     var pendingCamera = 0
     var pendingOcr = 0
     var failed = 0
-    for (doc in allDocs) {
-      when (doc.metadata.extractionStatus) {
+    for (raw in metadataJsons) {
+      val metadata = json.decodeFromString<DocumentMetadata>(raw)
+      when (metadata.extractionStatus) {
         ExtractionStatus.INDEXED -> indexed++
         ExtractionStatus.METADATA_ONLY -> metadataOnly++
         ExtractionStatus.PENDING -> {
-          if (DefaultDocumentIndexer.isDeferredCameraImage(doc.metadata)) {
+          if (DefaultDocumentIndexer.isDeferredCameraImage(metadata)) {
             pendingCamera++
           } else {
             pendingOcr++
@@ -431,11 +434,15 @@ internal class ObjectBoxIndexStore private constructor(
         ExtractionStatus.FAILED -> failed++
       }
     }
-    val activeInsights = getAllInsights().count {
-      it.status != InsightStatus.DISMISSED && it.status != InsightStatus.DONE
+    val insightJsons = insightBox.query().build().use { query ->
+      query.property(InsightEntity_.json).findStrings()
     }
-    return IndexStats(
-      totalDocumentCount = allDocs.size,
+    val activeInsights = insightJsons.count { raw ->
+      val insight = json.decodeFromString(Insight.serializer(), raw)
+      insight.status != InsightStatus.DISMISSED && insight.status != InsightStatus.DONE
+    }
+    IndexStats(
+      totalDocumentCount = metadataJsons.size,
       indexedDocumentCount = indexed,
       metadataOnlyCount = metadataOnly,
       pendingCameraCount = pendingCamera,

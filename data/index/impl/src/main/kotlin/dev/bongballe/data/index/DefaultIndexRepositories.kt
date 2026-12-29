@@ -398,7 +398,12 @@ internal constructor(
       store.updateDossiers { existing ->
         existing.map { dossier ->
           if (dossier.id == id) {
-            dossier.copy(name = newName.trim(), isUserRenamed = true, isLlmLabeled = false)
+            dossier.copy(
+              name = newName.trim(),
+              isUserRenamed = true,
+              isLlmLabeled = false,
+              enrichmentAttempted = false,
+            )
           } else {
             dossier
           }
@@ -542,7 +547,7 @@ internal constructor(
         existing.map { dossier ->
           if (dossier.id == id && !dossier.isUserRenamed) {
             updated = true
-            dossier.copy(name = trimmed, isLlmLabeled = true)
+            dossier.copy(name = trimmed, isLlmLabeled = true, enrichmentAttempted = true)
           } else {
             dossier
           }
@@ -550,6 +555,21 @@ internal constructor(
       }
       logcat(LogPriority.INFO) { "Applied enriched dossier label: id=$id, updated=$updated" }
       updated
+    }
+  }
+
+  override suspend fun markEnrichmentAttempted(id: String) {
+    withContext(ioContext) {
+      store.updateDossiers { existing ->
+        existing.map { dossier ->
+          if (dossier.id == id && !dossier.isUserRenamed && !dossier.isLlmLabeled) {
+            dossier.copy(enrichmentAttempted = true)
+          } else {
+            dossier
+          }
+        }
+      }
+      logcat(LogPriority.DEBUG) { "Marked dossier enrichment attempted: id=$id" }
     }
   }
 }
