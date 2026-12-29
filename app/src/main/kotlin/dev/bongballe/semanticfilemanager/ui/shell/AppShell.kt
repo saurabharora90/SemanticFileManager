@@ -1,20 +1,15 @@
 package dev.bongballe.semanticfilemanager.ui.shell
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -25,7 +20,6 @@ import androidx.compose.material3.ShortNavigationBarItemDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
@@ -34,8 +28,6 @@ import androidx.navigation3.ui.NavDisplay
 import dev.bongballe.libs.design.SfmCommandBar
 import dev.bongballe.libs.design.SfmCommandBarDefaults
 import dev.bongballe.libs.design.SfmOutlinedButton
-import dev.bongballe.libs.design.SfmSectionHeader
-import dev.bongballe.libs.design.SfmSectionHeaderDefaults
 import dev.bongballe.libs.design.SfmTopBar
 import dev.bongballe.libs.design.SfmTopBarDefaults
 import dev.bongballe.libs.model.IndexProgress
@@ -49,8 +41,8 @@ fun AppShell(
   navigationState: AppNavigationState,
   indexProgress: IndexProgress,
   onOpenCommandSearch: () -> Unit,
-  onInspectPermissions: () -> Unit,
   filesContent: @Composable (PaddingValues, () -> Unit, Modifier) -> Unit,
+  settingsContent: @Composable (PaddingValues, () -> Unit, Modifier) -> Unit,
   modifier: Modifier = Modifier,
   onScanPhotosNow: () -> Unit = {},
   hideBottomChrome: Boolean = false,
@@ -100,12 +92,11 @@ fun AppShell(
         )
       }
       entry<AppRoute.Settings> {
-        SettingsScreen(
-          onBack = { navigationState.goBack() },
-          onInspectPermissions = onInspectPermissions,
-          modifier = Modifier
+        settingsContent(
+          innerPadding,
+          { navigationState.goBack() },
+          Modifier
             .fillMaxSize()
-            .padding(innerPadding)
             .consumeWindowInsets(innerPadding),
         )
       }
@@ -377,106 +368,6 @@ private fun IndexStatusCard(
         is IndexProgress.Failed -> {
           Text(text = "Indexing paused", style = typography.titleLargeEmphasized)
           Text(text = indexProgress.message, style = typography.bodyMedium)
-        }
-      }
-    }
-  }
-}
-
-@Composable
-internal fun SettingsScreen(
-  onBack: () -> Unit,
-  onInspectPermissions: () -> Unit,
-  modifier: Modifier = Modifier,
-) {
-  val colors = MaterialTheme.colorScheme
-  val typography = MaterialTheme.typography
-
-  val heroContainer = colors.primaryContainer
-  val heroContent = colors.onPrimaryContainer
-
-  Column(
-    modifier = modifier
-      .fillMaxSize()
-      .verticalScroll(rememberScrollState())
-      .padding(horizontal = 16.dp, vertical = 12.dp),
-    verticalArrangement = Arrangement.spacedBy(20.dp),
-  ) {
-    SfmTopBar(
-      navigationIcon = { SfmTopBarDefaults.BackButton(onClick = onBack) },
-      title = { SfmTopBarDefaults.CompactTitle("Settings") },
-    )
-
-    Surface(
-      modifier = Modifier.fillMaxWidth(),
-      shape = MaterialTheme.shapes.extraLarge,
-      color = heroContainer,
-      contentColor = heroContent,
-    ) {
-      Column(
-        modifier = Modifier.padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-      ) {
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-          Box(
-            modifier = Modifier.size(32.dp),
-            contentAlignment = Alignment.Center,
-          ) {
-            Icon(
-              painter = painterResource(id = R.drawable.ic_shield_check),
-              contentDescription = null,
-              modifier = Modifier.size(28.dp),
-            )
-          }
-          Text(
-            text = "On-device privacy",
-            style = typography.titleLargeEmphasized,
-          )
-        }
-        Text(
-          text = "Your files, OCR text, and local index stay on this device. " +
-            "Cloud backup is disabled and documents are never uploaded.",
-          style = typography.bodyMedium,
-        )
-        Spacer(modifier = Modifier.height(2.dp))
-        SfmOutlinedButton(
-          onClick = onInspectPermissions,
-          contentColor = heroContent,
-        ) {
-          Text(
-            text = "Inspect permissions",
-            style = typography.labelLargeEmphasized,
-          )
-        }
-      }
-    }
-
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-      SfmSectionHeader(title = { SfmSectionHeaderDefaults.Title("Privacy & index") })
-      Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.extraLarge,
-        color = colors.surfaceContainerLow,
-        contentColor = colors.onSurface,
-      ) {
-        Column(
-          modifier = Modifier.padding(20.dp),
-          verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-          Text(
-            text = "Index controls coming soon",
-            style = typography.titleMediumEmphasized,
-          )
-          Text(
-            text = "Documents and screenshots index right away; camera photos scan while charging " +
-              "and idle. Per-folder AI exclusions, multi-script on-device OCR " +
-              "(Latin, Devanagari, Chinese, Japanese, Korean), and local index controls will live here.",
-            style = typography.bodyMedium,
-            color = colors.onSurfaceVariant,
-          )
         }
       }
     }

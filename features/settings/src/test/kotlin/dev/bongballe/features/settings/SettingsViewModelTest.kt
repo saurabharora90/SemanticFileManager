@@ -1,0 +1,366 @@
+package dev.bongballe.features.settings
+
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.google.common.truth.Truth.assertThat
+import dev.bongballe.data.embedding.EmbedderResolution
+import dev.bongballe.data.embedding.EmbeddingTask
+import dev.bongballe.data.embedding.TextEmbedder
+import dev.bongballe.data.files.FileStorageRepository
+import dev.bongballe.data.files.ImageFingerprint
+import dev.bongballe.data.files.StorageRootProvider
+import dev.bongballe.data.index.DocumentIndexer
+import dev.bongballe.data.index.IndexSyncTrigger
+import dev.bongballe.data.llm.LlmEngine
+import dev.bongballe.data.preferences.UserPreferencesRepository
+import dev.bongballe.libs.model.DocumentId
+import dev.bongballe.libs.model.DocumentMetadata
+import dev.bongballe.libs.model.IndexProgress
+import dev.bongballe.libs.model.IndexStats
+import dev.bongballe.libs.model.IndexSyncMode
+import dev.bongballe.libs.model.LlmAvailability
+import dev.bongballe.libs.model.TrashedDocument
+import dev.bongballe.libs.model.UserPreferences
+import java.io.File
+import java.nio.file.Files
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class SettingsViewModelTest {
+
+  private val testDispatcher = StandardTestDispatcher()
+  private lateinit var tempRoot: File
+  private lateinit var appScope: CoroutineScope
+
+  @Before
+  fun setUp() {
+    Dispatchers.setMain(testDispatcher)
+    tempRoot = Files.createTempDirectory("sfm_settings_vm").toFile()
+    appScope = CoroutineScope(SupervisorJob() + testDispatcher)
+  }
+
+  @After
+  fun tearDown() {
+    appScope.cancel()
+    Dispatchers.resetMain()
+    tempRoot.deleteRecursively()
+  }
+
+  @Test
+  fun formatLocalModelSummary_usesRealBackendAndNeverHardcodesNpu() {
+    val gpuSummary = formatLocalModelSummary(
+      LlmAvailability.Ready(modelName = "Gemma 4 E2B", backend = "GPU"),
+    )
+    assertThat(gpuSummary.headline).isEqualTo("Gemma 4 E2B · Ready on GPU")
+    assertThat(gpuSummary.headline).doesNotContain("NPU")
+    assertThat(gpuSummary.detail).doesNotContain("NPU")
+  }
+
+  @Test
+  fun togglesAndFolderExclusions_triggerExpectedSyncs() = runTest(testDispatcher) {
+    val prefs = FakeUserPreferencesRepository(UserPreferences(ocrEnabled = false))
+    val syncTrigger = RecordingIndexSyncTrigger()
+    val indexer = FakeDocumentIndexer(stats = SettingsTestFixtures.sampleStats)
+    val vm = createViewModel(prefs = prefs, indexer = indexer, syncTrigger = syncTrigger)
+
+    advanceUntilIdle()
+    assertThat(vm.uiState.value.statsLoaded).isTrue()
+    assertThat(vm.uiState.value.indexStats.totalDocumentCount).isEqualTo(1_482)
+    assertThat(vm.uiState.value.localModel.headline).contains("GPU")
+    assertThat(vm.uiState.value.embedderAvailable).isTrue()
+
+    vm.setOcrEnabled(true)
+    advanceUntilIdle()
+    assertThat(prefs.state.value.ocrEnabled).isTrue()
+    assertThat(syncTrigger.immediateSyncCount).isEqualTo(1)
+
+    vm.setOcrEnabled(false)
+    advanceUntilIdle()
+    assertThat(prefs.state.value.ocrEnabled).isFalse()
+    assertThat(syncTrigger.immediateSyncCount).isEqualTo(1)
+
+    vm.setOvernightEnrichmentEnabled(false)
+    vm.setDeadlineRemindersEnabled(false)
+    vm.setDuplicateAlertsEnabled(false)
+    vm.setWeeklyStorageDigestEnabled(false)
+    advanceUntilIdle()
+    assertThat(prefs.state.value.overnightEnrichmentEnabled).isFalse()
+    assertThat(prefs.state.value.deadlineRemindersEnabled).isFalse()
+    assertThat(prefs.state.value.duplicateAlertsEnabled).isFalse()
+    assertThat(prefs.state.value.weeklyStorageDigestEnabled).isFalse()
+
+    vm.addExcludedFolder("DCIM/Private")
+    advanceUntilIdle()
+    assertThat(prefs.state.value.excludedRelativeDirs).containsExactly("DCIM/Private")
+    assertThat(syncTrigger.immediateSyncCount).isEqualTo(2)
+
+    vm.removeExcludedFolder("DCIM/Private")
+    advanceUntilIdle()
+    assertThat(prefs.state.value.excludedRelativeDirs).isEmpty()
+    assertThat(syncTrigger.immediateSyncCount).isEqualTo(3)
+
+    vm.scanAllFilesNow()
+    assertThat(syncTrigger.fullSyncCount).isEqualTo(1)
+  }
+
+  @Test
+  fun folderPicker_filtersSystemDirsAndPreventsRootOrDuplicateExclusion() = runTest(testDispatcher) {
+    val androidDir = File(tempRoot, "Android").apply { mkdirs() }
+    File(androidDir, "data").mkdirs()
+    File(androidDir, "obb").mkdirs()
+    File(androidDir, "media").mkdirs()
+    File(tempRoot, ".semantic_file_manager_trash").mkdirs()
+    File(tempRoot, ".hidden").mkdirs()
+    val dcim = File(tempRoot, "DCIM").apply { mkdirs() }
+    val work = File(dcim, "Work").apply { mkdirs() }
+    File(tempRoot, "Documents").apply { mkdirs() }
+
+    val prefs = FakeUserPreferencesRepository(UserPreferences(excludedRelativeDirs = setOf("DCIM/Work")))
+    val vm = createViewModel(prefs = prefs)
+    advanceUntilIdle()
+
+    vm.openExcludeFolderPicker()
+    advanceUntilIdle()
+    val rootPicker = checkNotNull(vm.uiState.value.folderPicker)
+    assertThat(rootPicker.canExcludeHere).isFalse()
+    assertThat(rootPicker.subdirectories.map { it.name }).containsExactly("Android", "DCIM", "Documents")
+
+    vm.openFolderInPicker(androidDir)
+    advanceUntilIdle()
+    val androidPicker = checkNotNull(vm.uiState.value.folderPicker)
+    assertThat(androidPicker.subdirectories.map { it.name }).containsExactly("media")
+
+    vm.openFolderInPicker(dcim)
+    advanceUntilIdle()
+    val dcimPicker = checkNotNull(vm.uiState.value.folderPicker)
+    assertThat(dcimPicker.currentRelativeDir).isEqualTo("DCIM")
+    assertThat(dcimPicker.canExcludeHere).isTrue()
+    assertThat(dcimPicker.alreadyExcluded).isFalse()
+
+    vm.openFolderInPicker(work)
+    advanceUntilIdle()
+    val workPicker = checkNotNull(vm.uiState.value.folderPicker)
+    assertThat(workPicker.currentRelativeDir).isEqualTo("DCIM/Work")
+    assertThat(workPicker.canExcludeHere).isFalse()
+    assertThat(workPicker.alreadyExcluded).isTrue()
+
+    vm.navigatePickerUp()
+    advanceUntilIdle()
+    vm.confirmExcludeCurrentFolder()
+    advanceUntilIdle()
+    assertThat(prefs.state.value.excludedRelativeDirs).containsExactly("DCIM", "DCIM/Work")
+  }
+
+  @Test
+  fun addExcludedFolder_survivesViewModelStoreClear() {
+    runBlocking {
+      val gate = CompletableDeferred<Unit>()
+      val started = CompletableDeferred<Unit>()
+      val prefs = FakeUserPreferencesRepository(
+        writeStarted = started,
+        writeGate = gate,
+      )
+      val store = ViewModelStore()
+      val factory = viewModelFactory {
+        initializer { createViewModel(prefs = prefs) }
+      }
+      val vm = ViewModelProvider(store, factory)[SettingsViewModel::class.java]
+      testScheduler.advanceUntilIdle()
+
+      vm.addExcludedFolder("Documents/Private")
+      testScheduler.runCurrent()
+      assertThat(started.isCompleted).isTrue()
+
+      store.clear()
+      gate.complete(Unit)
+      testScheduler.advanceUntilIdle()
+
+      assertThat(prefs.state.value.excludedRelativeDirs).containsExactly("Documents/Private")
+    }
+  }
+
+  @Test
+  fun confirmWipeIndex_survivesViewModelStoreClear() {
+    runBlocking {
+      val gate = CompletableDeferred<Unit>()
+      val started = CompletableDeferred<Unit>()
+      val indexer = FakeDocumentIndexer(
+        wipeStarted = started,
+        wipeGate = gate,
+      )
+      val store = ViewModelStore()
+      val factory = viewModelFactory {
+        initializer { createViewModel(indexer = indexer) }
+      }
+      val vm = ViewModelProvider(store, factory)[SettingsViewModel::class.java]
+      testScheduler.advanceUntilIdle()
+
+      vm.confirmWipeIndex()
+      testScheduler.runCurrent()
+      assertThat(started.isCompleted).isTrue()
+
+      store.clear()
+      gate.complete(Unit)
+      testScheduler.advanceUntilIdle()
+
+      assertThat(indexer.wipeCount).isEqualTo(1)
+    }
+  }
+
+  private val testScheduler
+    get() = testDispatcher.scheduler
+
+  private fun createViewModel(
+    prefs: FakeUserPreferencesRepository = FakeUserPreferencesRepository(),
+    indexer: FakeDocumentIndexer = FakeDocumentIndexer(),
+    syncTrigger: RecordingIndexSyncTrigger = RecordingIndexSyncTrigger(),
+  ): SettingsViewModel = SettingsViewModel(
+    userPreferencesRepository = prefs,
+    documentIndexer = indexer,
+    indexSyncTrigger = syncTrigger,
+    llmEngine = FakeLlmEngine(),
+    textEmbedder = FakeTextEmbedder(),
+    fileStorage = FakeFileStorageRepository(),
+    storageRootProvider = object : StorageRootProvider {
+      override val externalStorageRoot: File get() = tempRoot
+      override val trashDirectory: File get() = File(tempRoot, ".semantic_file_manager_trash")
+    },
+    ioDispatcher = testDispatcher,
+    appScope = appScope,
+    autoLoad = true,
+  )
+
+  private class FakeUserPreferencesRepository(
+    initial: UserPreferences = UserPreferences(),
+    private val writeStarted: CompletableDeferred<Unit>? = null,
+    private val writeGate: CompletableDeferred<Unit>? = null,
+  ) : UserPreferencesRepository {
+    val state = MutableStateFlow(initial)
+    override val preferences: Flow<UserPreferences> = state
+
+    override suspend fun getPreferences(): UserPreferences = state.value
+
+    override suspend fun addExcludedDir(relativeDir: String) {
+      writeStarted?.complete(Unit)
+      writeGate?.await()
+      state.update { it.copy(excludedRelativeDirs = it.excludedRelativeDirs + relativeDir) }
+    }
+
+    override suspend fun removeExcludedDir(relativeDir: String) {
+      state.update { it.copy(excludedRelativeDirs = it.excludedRelativeDirs - relativeDir) }
+    }
+
+    override suspend fun setOcrEnabled(enabled: Boolean) {
+      state.update { it.copy(ocrEnabled = enabled) }
+    }
+
+    override suspend fun setOvernightEnrichmentEnabled(enabled: Boolean) {
+      state.update { it.copy(overnightEnrichmentEnabled = enabled) }
+    }
+
+    override suspend fun setDeadlineRemindersEnabled(enabled: Boolean) {
+      state.update { it.copy(deadlineRemindersEnabled = enabled) }
+    }
+
+    override suspend fun setDuplicateAlertsEnabled(enabled: Boolean) {
+      state.update { it.copy(duplicateAlertsEnabled = enabled) }
+    }
+
+    override suspend fun setWeeklyStorageDigestEnabled(enabled: Boolean) {
+      state.update { it.copy(weeklyStorageDigestEnabled = enabled) }
+    }
+  }
+
+  private class FakeDocumentIndexer(
+    private val stats: IndexStats = IndexStats(),
+    private val wipeStarted: CompletableDeferred<Unit>? = null,
+    private val wipeGate: CompletableDeferred<Unit>? = null,
+  ) : DocumentIndexer {
+    var wipeCount = 0
+    override val progress: StateFlow<IndexProgress> = MutableStateFlow(IndexProgress.Idle)
+
+    override suspend fun sync(
+      excludedRelativeDirs: Set<String>,
+      nowEpochMillis: Long,
+      syncMode: IndexSyncMode,
+      ocrEnabled: Boolean,
+      onProgress: (IndexProgress) -> Unit,
+    ): IndexProgress.Completed = IndexProgress.Completed(0, 0, 0)
+
+    override suspend fun getStats(): IndexStats = stats
+
+    override suspend fun wipeIndex() {
+      wipeStarted?.complete(Unit)
+      wipeGate?.await()
+      wipeCount++
+    }
+  }
+
+  private class RecordingIndexSyncTrigger : IndexSyncTrigger {
+    var immediateSyncCount = 0
+    var fullSyncCount = 0
+
+    override fun requestImmediateSync() {
+      immediateSyncCount++
+    }
+
+    override fun requestFullSync() {
+      fullSyncCount++
+    }
+  }
+
+  private class FakeLlmEngine : LlmEngine {
+    override suspend fun checkAvailability(): LlmAvailability =
+      LlmAvailability.Ready(modelName = "Gemma 4 E2B", backend = "GPU")
+
+    override suspend fun generate(prompt: String, maxOutputTokens: Int): String = ""
+
+    override fun close() = Unit
+  }
+
+  private class FakeTextEmbedder : TextEmbedder {
+    override suspend fun resolveDescriptor(allowDownload: Boolean): EmbedderResolution =
+      EmbedderResolution.Unavailable
+
+    override suspend fun isAvailable(): Boolean = true
+
+    override suspend fun embed(text: String, task: EmbeddingTask, title: String?): FloatArray = FloatArray(0)
+  }
+
+  private class FakeFileStorageRepository : FileStorageRepository {
+    override suspend fun scanDocuments(excludedRelativeDirs: Set<String>): List<DocumentMetadata> = emptyList()
+    override fun resolveFile(id: DocumentId): File = error("Unused in test")
+    override suspend fun computeSha256(id: DocumentId): String = error("Unused in test")
+    override suspend fun computeImageFingerprint(id: DocumentId): ImageFingerprint? = null
+    override suspend fun listDirectory(directory: File): List<File> =
+      directory.listFiles()?.toList().orEmpty()
+    override suspend fun renameFile(file: File, newName: String): File? = null
+    override suspend fun moveFile(file: File, targetDirectory: File): File? = null
+    override suspend fun copyFile(file: File, targetDirectory: File): File? = null
+    override suspend fun trashDocument(id: DocumentId, nowEpochMillis: Long): TrashedDocument =
+      error("Unused in test")
+    override suspend fun restoreDocument(id: DocumentId): Boolean = false
+    override suspend fun listTrashedDocuments(): List<TrashedDocument> = emptyList()
+    override suspend fun purgeExpiredTrash(nowEpochMillis: Long, retentionMillis: Long): Int = 0
+  }
+}

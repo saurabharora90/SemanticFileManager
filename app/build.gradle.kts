@@ -70,6 +70,7 @@ dependencies {
   implementation(project(":data:preferences:api"))
   implementation(project(":data:preferences:impl"))
   implementation(project(":features:files"))
+  implementation(project(":features:settings"))
   implementation(project(":libs:base"))
   implementation(project(":libs:design"))
   implementation(project(":libs:extract:api"))

@@ -121,9 +121,9 @@ Tapping the floating pill expands a focused bottom-sheet / overlay that responds
   - **"Files on your device":** full shared storage, skipping `Android/data`, `Android/obb`, and hidden system folders.
   - **"Documents stay on device":** local indexing, OCR, search, and redaction; cloud backup disabled.
   - **"Safe by default":** zero-move virtual Dossiers and 30-day undoable Trash.
-- **Settings -> Privacy & index:**
-  - Hero card: **"On-device privacy"** (*"Your files, OCR text, and local index stay on this device. Cloud backup is disabled and documents are never uploaded."*) with `"Inspect permissions"` button.
-  - Notes per-folder AI exclusions, on-device multi-script OCR (Latin, Devanagari, Chinese, Japanese, Korean) plus full-language digital documents, and local index controls.
+- **Settings (`:features:settings`):**
+  - Hero card: **"On-device privacy"** (*"Your files, OCR text, and local index stay on this device. Cloud backup is disabled and documents are never uploaded."*) with no internet permission copy or permissions button.
+  - Grouped sections for **On-device intelligence** (Local AI model status, OCR toggle, Overnight enrichment toggle for charging+idle LLM dossier label refinement), **Index & folders** (Index inspector with live counts and full-scan trigger, Excluded folders picker, Wipe AI index), and **Proactive insights** (Deadline reminders, Duplicate alerts, Weekly storage digest toggles, plus an Android 13+ notification-off banner).
 
 ---
 
