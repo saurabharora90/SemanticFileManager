@@ -75,7 +75,6 @@ header:
   - `Folders` — Raw storage hierarchy (`Internal Storage`, `Download`, `Documents`, `Pictures/Screenshots`, `Android/media/...`).
   - `Dossiers` — **Living Dossiers** (zero-move virtual life binders). Tapping a Dossier opens its
     header (active deadlines + duplicate count) and all member files across folders.
-  - `Sources` — Grouped by origin app (`WhatsApp`, `Telegram`, `Downloads`, `Screenshots`, `Documents`).
   - `Types` — `PDFs`, `Screenshots`, `Word Docs`, `Text`, `Large Files`.
   - `Trash` — Undoable soft-deleted files with retention countdown and 1-tap Restore.
 - **V4 addition:** Adds a single biometric-locked `Vault` chip to the lens bar.

@@ -1,0 +1,431 @@
+package dev.bongballe.features.files
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import com.google.common.truth.Truth.assertThat
+import dev.bongballe.data.files.DocumentTypeResolver
+import dev.bongballe.data.files.FileStorageRepository
+import dev.bongballe.data.files.ImageFingerprint
+import dev.bongballe.data.files.StorageRootProvider
+import dev.bongballe.data.index.DossierRepository
+import dev.bongballe.data.index.InsightRepository
+import dev.bongballe.libs.model.DocumentId
+import dev.bongballe.libs.model.DocumentMetadata
+import dev.bongballe.libs.model.DocumentType
+import dev.bongballe.libs.model.Dossier
+import dev.bongballe.libs.model.DuplicateGroup
+import dev.bongballe.libs.model.DuplicateKind
+import dev.bongballe.libs.model.Insight
+import dev.bongballe.libs.model.InsightId
+import dev.bongballe.libs.model.InsightStatus
+import dev.bongballe.libs.model.ScanRoot
+import dev.bongballe.libs.model.TrashedDocument
+import java.io.File
+import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.shadows.ShadowLooper
+
+@RunWith(RobolectricTestRunner::class)
+class FilesViewModelTest {
+
+  private lateinit var tempRoot: File
+  private lateinit var storageRoot: File
+  private lateinit var trashDir: File
+  private lateinit var fakeStorage: TempDirFileStorageRepository
+  private lateinit var fakeInsights: FakeInsightRepository
+  private lateinit var fakeDossiers: FakeDossierRepository
+  private lateinit var testAppScope: CoroutineScope
+  private val nowMillis = 1_797_782_400_000L // Dec 20, 2026
+
+  @Before
+  fun setUp() {
+    tempRoot = Files.createTempDirectory("sfm_files_test").toFile()
+    storageRoot = File(tempRoot, "storage").apply { mkdirs() }
+    trashDir = File(storageRoot, ".semantic_file_manager_trash").apply { mkdirs() }
+
+    File(storageRoot, "Download/Tax Returns").mkdirs()
+    File(storageRoot, "Download/Lease_2027.pdf").writeText("lease content")
+    File(storageRoot, "Download/Policy_Copy.pdf").writeText("policy copy")
+    File(storageRoot, "Download/Notes.txt").writeText("notes")
+    File(storageRoot, "Documents").mkdirs()
+    File(storageRoot, "Documents/Policy_Original.pdf").writeText("policy original")
+    File(storageRoot, "Pictures/Screenshots").mkdirs()
+    File(storageRoot, "Pictures/Screenshots/Ticket.png").writeText("png bytes")
+
+    fakeStorage = TempDirFileStorageRepository(storageRoot, trashDir)
+    fakeInsights = FakeInsightRepository()
+    fakeDossiers = FakeDossierRepository()
+    testAppScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+  }
+
+  @After
+  fun tearDown() {
+    testAppScope.cancel()
+    tempRoot.deleteRecursively()
+  }
+
+  private fun createViewModel(
+    fileStorage: FileStorageRepository = fakeStorage,
+    appScope: CoroutineScope = testAppScope,
+  ): FilesViewModel = FilesViewModel(
+    fileStorage = fileStorage,
+    storageRootProvider = object : StorageRootProvider {
+      override val externalStorageRoot: File = storageRoot
+      override val trashDirectory: File = trashDir
+    },
+    insightRepository = fakeInsights,
+    dossierRepository = fakeDossiers,
+    ioDispatcher = Dispatchers.Unconfined,
+    appScope = appScope,
+    clockMillis = { nowMillis },
+    availableBytesProvider = { 42L * 1_024L * 1_024L * 1_024L },
+  )
+
+  private fun settle() {
+    ShadowLooper.idleMainLooper()
+  }
+
+  @Test
+  fun foldersNavigation_hidesDotfilesBuildsBreadcrumbsAndNavigatesUp() {
+    val vm = createViewModel()
+    settle()
+
+    val rootState = vm.uiState.value
+    assertThat(rootState.isAtStorageRoot).isTrue()
+    assertThat(rootState.folders.map { it.name }).doesNotContain(".semantic_file_manager_trash")
+    assertThat(rootState.folders.map { it.name }).containsExactly("Documents", "Download", "Pictures")
+    assertThat(rootState.freeSpaceLabel).isEqualTo("42.0 GB free")
+
+    val downloadDir = File(storageRoot, "Download")
+    vm.navigateToDirectory(downloadDir)
+    settle()
+
+    val downloadState = vm.uiState.value
+    assertThat(downloadState.isAtStorageRoot).isFalse()
+    assertThat(downloadState.breadcrumbs.map { it.label }).containsExactly("Internal storage", "Download").inOrder()
+    assertThat(downloadState.folders.map { it.name }).containsExactly("Tax Returns")
+    assertThat(downloadState.files.map { it.name })
+      .containsExactly("Lease_2027.pdf", "Notes.txt", "Policy_Copy.pdf")
+      .inOrder()
+
+    assertThat(vm.navigateUp()).isTrue()
+    settle()
+    assertThat(vm.uiState.value.isAtStorageRoot).isTrue()
+    assertThat(vm.navigateUp()).isFalse()
+  }
+
+  @Test
+  fun semanticDecorations_applyDeadlineDuplicateAndDossierBadges() {
+    val leaseId = DocumentId("Download/Lease_2027.pdf")
+    val policyOrigId = DocumentId("Documents/Policy_Original.pdf")
+    val policyCopyId = DocumentId("Download/Policy_Copy.pdf")
+    val leaseMeta = DocumentMetadata(leaseId, "Lease_2027.pdf", DocumentType.PDF, ScanRoot.DOWNLOAD, 100L, nowMillis)
+    val origMeta = DocumentMetadata(
+      policyOrigId,
+      "Policy_Original.pdf",
+      DocumentType.PDF,
+      ScanRoot.DOCUMENTS,
+      100L,
+      nowMillis,
+    )
+    val copyMeta =
+      DocumentMetadata(policyCopyId, "Policy_Copy.pdf", DocumentType.PDF, ScanRoot.DOWNLOAD, 100L, nowMillis)
+
+    fakeInsights.insightsFlow.value = listOf(
+      Insight.Deadline(
+        id = InsightId("dl-1"),
+        status = InsightStatus.NEW,
+        documentIds = listOf(leaseMeta.id),
+        createdAtEpochMillis = nowMillis,
+        title = "Lease renewal",
+        dueDateIso = "2027-01-01",
+        contextSnippet = "Renews Jan 1",
+      ),
+      Insight.Duplicate(
+        id = InsightId("dup-1"),
+        status = InsightStatus.NEW,
+        createdAtEpochMillis = nowMillis,
+        group = DuplicateGroup(
+          kind = DuplicateKind.EXACT,
+          suggestedKeepId = origMeta.id,
+          members = listOf(origMeta, copyMeta),
+        ),
+      ),
+    )
+    fakeDossiers.dossiersFlow.value = listOf(
+      Dossier(id = "dos-1", name = "Apartment", documentIds = listOf(leaseId)),
+    )
+
+    val vm = createViewModel()
+    vm.navigateToDirectory(File(storageRoot, "Download"))
+    settle()
+
+    val leaseItem = vm.uiState.value.files.first { it.name == "Lease_2027.pdf" }
+    val copyItem = vm.uiState.value.files.first { it.name == "Policy_Copy.pdf" }
+    assertThat(leaseItem.badge).isEqualTo(FileBadge("Due in 12d", FileBadgeKind.DEADLINE))
+    assertThat(leaseItem.dossierName).isEqualTo("Apartment")
+    assertThat(copyItem.badge).isEqualTo(FileBadge("Duplicate", FileBadgeKind.DUPLICATE))
+  }
+
+  @Test
+  fun renameMoveCopy_updatesFilesystemAndPickerGuards() {
+    val vm = createViewModel()
+    vm.navigateToDirectory(File(storageRoot, "Download"))
+    settle()
+
+    val notes = vm.uiState.value.files.first { it.name == "Notes.txt" }
+    vm.confirmRename(notes, "Notes_Renamed.txt")
+    settle()
+    val renamed = vm.uiState.value.files.first { it.name == "Notes_Renamed.txt" }
+
+    // Move picker starts in Download -> cannot confirm moving into same parent.
+    vm.openFolderPicker(renamed, FolderPickerMode.MOVE)
+    settle()
+    assertThat(vm.uiState.value.folderPicker?.canConfirmHere).isFalse()
+
+    // Navigate into Tax Returns -> can confirm move.
+    val taxDir = File(storageRoot, "Download/Tax Returns")
+    vm.navigateFolderPicker(taxDir)
+    settle()
+    assertThat(vm.uiState.value.folderPicker?.canConfirmHere).isTrue()
+    vm.confirmFolderPicker()
+    settle()
+    assertThat(File(taxDir, "Notes_Renamed.txt").isFile).isTrue()
+    assertThat(File(storageRoot, "Download/Notes_Renamed.txt").exists()).isFalse()
+
+    // Copy picker allows confirming in same folder (creates unique copy).
+    val lease = vm.uiState.value.files.first { it.name == "Lease_2027.pdf" }
+    vm.openFolderPicker(lease, FolderPickerMode.COPY)
+    settle()
+    assertThat(vm.uiState.value.folderPicker?.canConfirmHere).isTrue()
+    vm.confirmFolderPicker()
+    settle()
+    assertThat(File(storageRoot, "Download/Lease_2027 (1).pdf").isFile).isTrue()
+  }
+
+  @Test
+  fun trashUndoRestoreAndEmptyTrash_workEndToEnd() {
+    val vm = createViewModel()
+    vm.navigateToDirectory(File(storageRoot, "Download"))
+    settle()
+
+    val lease = vm.uiState.value.files.first { it.name == "Lease_2027.pdf" }
+    vm.trashFile(lease)
+    settle()
+
+    val snackbar = vm.uiState.value.snackbarEvent as FilesSnackbarEvent.UndoTrash
+    assertThat(snackbar.displayName).isEqualTo("Lease_2027.pdf")
+    assertThat(File(storageRoot, "Download/Lease_2027.pdf").exists()).isFalse()
+    assertThat(vm.uiState.value.trashedItems).hasSize(1)
+    assertThat(vm.uiState.value.trashedItems.first().daysRemaining).isEqualTo(30)
+
+    vm.undoTrash(snackbar.documentId, snackbar.displayName)
+    settle()
+    assertThat(File(storageRoot, "Download/Lease_2027.pdf").isFile).isTrue()
+    assertThat(vm.uiState.value.trashedItems).isEmpty()
+
+    // Trash again and empty trash.
+    vm.trashFile(lease)
+    settle()
+    vm.selectLens(FilesLens.TRASH)
+    settle()
+    vm.requestEmptyTrash()
+    assertThat(vm.uiState.value.showEmptyTrashDialog).isTrue()
+    vm.confirmEmptyTrash()
+    settle()
+    assertThat(vm.uiState.value.showEmptyTrashDialog).isFalse()
+    assertThat(vm.uiState.value.trashedItems).isEmpty()
+    assertThat(trashDir.listFiles().orEmpty()).isEmpty()
+  }
+
+  @Test
+  fun typesLens_groupsFilesAndSupportsDrilldownAndBack() {
+    val vm = createViewModel()
+    settle()
+
+    vm.selectLens(FilesLens.TYPES)
+    settle()
+    val pdfSummary = vm.uiState.value.typeSummaries.first { it.bucket == TypeBucket.PDFS }
+    assertThat(pdfSummary.fileCount).isEqualTo(3)
+    vm.selectType(TypeBucket.IMAGES)
+    settle()
+    assertThat(vm.uiState.value.typeFiles.map { it.name }).containsExactly("Ticket.png")
+    assertThat(vm.navigateUp()).isTrue()
+    assertThat(vm.uiState.value.selectedType).isNull()
+  }
+
+  @Test
+  fun formatters_formatSizesDatesAndTrashCountdown() {
+    assertThat(formatByteSize(512L)).isEqualTo("512 B")
+    assertThat(formatByteSize(840L * 1_024L)).isEqualTo("840 KB")
+    assertThat(formatByteSize((2.4 * 1_024 * 1_024).toLong())).isEqualTo("2.4 MB")
+    assertThat(formatTrashDeletedAgo(nowMillis, nowMillis)).isEqualTo("Deleted today")
+    assertThat(formatTrashDeletedAgo(nowMillis - TimeUnit.DAYS.toMillis(14), nowMillis)).isEqualTo("Deleted 14d ago")
+    assertThat(computeTrashDaysRemaining(nowMillis - TimeUnit.DAYS.toMillis(14), nowMillis)).isEqualTo(16)
+  }
+
+  @Test
+  fun trashFile_continuesOnAppScopeWhenViewModelClearsMidWrite() {
+    val writeStarted = CountDownLatch(1)
+    val allowWriteToFinish = CountDownLatch(1)
+    val writeFinished = CountDownLatch(1)
+    fakeStorage.onBeforeTrash = {
+      writeStarted.countDown()
+      check(allowWriteToFinish.await(5, TimeUnit.SECONDS)) { "Timed out waiting to finish trash write" }
+    }
+    fakeStorage.onAfterTrash = { writeFinished.countDown() }
+
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val store = ViewModelStore()
+    try {
+      val created = createViewModel(fileStorage = fakeStorage, appScope = appScope)
+      val factory = object : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T = created as T
+      }
+      val vm = ViewModelProvider(store, factory)[FilesViewModel::class.java]
+      vm.navigateToDirectory(File(storageRoot, "Download"))
+      settle()
+
+      val lease = vm.uiState.value.files.first { it.name == "Lease_2027.pdf" }
+      vm.trashFile(lease)
+
+      assertThat(writeStarted.await(5, TimeUnit.SECONDS)).isTrue()
+      // Clearing the ViewModelStore cancels viewModelScope while the trash write is in flight.
+      store.clear()
+
+      allowWriteToFinish.countDown()
+      assertThat(writeFinished.await(5, TimeUnit.SECONDS)).isTrue()
+      assertThat(File(storageRoot, "Download/Lease_2027.pdf").exists()).isFalse()
+      assertThat(File(trashDir, "Lease_2027.pdf").isFile).isTrue()
+      assertThat(vm.uiState.value.snackbarEvent).isNull()
+    } finally {
+      allowWriteToFinish.countDown()
+      store.clear()
+      appScope.cancel()
+    }
+  }
+
+  private class FakeInsightRepository : InsightRepository {
+    val insightsFlow = MutableStateFlow<List<Insight>>(emptyList())
+    override fun observeInsights(includeDismissed: Boolean): Flow<List<Insight>> = insightsFlow
+    override suspend fun updateStatus(id: InsightId, status: InsightStatus) = Unit
+    override suspend fun markNotified(id: InsightId, notifiedAtEpochMillis: Long) = Unit
+  }
+
+  private class FakeDossierRepository : DossierRepository {
+    val dossiersFlow = MutableStateFlow<List<Dossier>>(emptyList())
+    override fun observeDossiers(): Flow<List<Dossier>> = dossiersFlow
+    override suspend fun renameDossier(id: String, newName: String) = Unit
+    override suspend fun setPinned(id: String, pinned: Boolean) = Unit
+    override suspend fun mergeDossiers(sourceIds: List<String>, targetName: String): Dossier =
+      error("Not used in test")
+  }
+
+  private class TempDirFileStorageRepository(private val root: File, private val trashDir: File) :
+    FileStorageRepository {
+    private val trashed = LinkedHashMap<DocumentId, Pair<TrashedDocument, File>>()
+    var onBeforeTrash: ((DocumentId) -> Unit)? = null
+    var onAfterTrash: ((DocumentId) -> Unit)? = null
+
+    override suspend fun scanDocuments(roots: Set<ScanRoot>): List<DocumentMetadata> {
+      val rootCanon = root.canonicalFile
+      val results = mutableListOf<DocumentMetadata>()
+      for (scanRoot in roots) {
+        val dir = File(rootCanon, scanRoot.relativeDir)
+        if (!dir.isDirectory) continue
+        dir.walkTopDown().filter { it.isFile && !it.name.startsWith(".") }.forEach { file ->
+          val type = DocumentTypeResolver.resolve(file.name)
+          if (type != DocumentType.OTHER) {
+            val rel = file.canonicalFile.relativeTo(rootCanon).invariantSeparatorsPath
+            results.add(
+              DocumentMetadata(DocumentId(rel), file.name, type, scanRoot, file.length(), file.lastModified()),
+            )
+          }
+        }
+      }
+      return results
+    }
+
+    override fun resolveFile(id: DocumentId): File = File(root.canonicalFile, id.relativePath).canonicalFile
+
+    override suspend fun computeSha256(id: DocumentId): String = "0"
+
+    override suspend fun computeImageFingerprint(id: DocumentId): ImageFingerprint? = null
+
+    override suspend fun listDirectory(directory: File): List<File> =
+      directory.listFiles()?.toList().orEmpty()
+        .sortedWith(compareByDescending<File> { it.isDirectory }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+
+    override suspend fun renameFile(file: File, newName: String): File? {
+      val target = File(file.parentFile ?: return null, newName.trim())
+      return if (file.renameTo(target)) target else null
+    }
+
+    override suspend fun moveFile(file: File, targetDirectory: File): File? {
+      val target = uniqueFile(targetDirectory, file.name)
+      return if (file.renameTo(target)) target else null
+    }
+
+    override suspend fun copyFile(file: File, targetDirectory: File): File? {
+      val target = uniqueFile(targetDirectory, file.name)
+      file.copyTo(target)
+      return target
+    }
+
+    override suspend fun trashDocument(id: DocumentId, nowEpochMillis: Long): TrashedDocument {
+      onBeforeTrash?.invoke(id)
+      val source = resolveFile(id)
+      val payload = File(trashDir, source.name)
+      val size = source.length()
+      source.renameTo(payload)
+      val doc = TrashedDocument(id, source.name, id.relativePath, nowEpochMillis, size)
+      trashed[id] = doc to payload
+      onAfterTrash?.invoke(id)
+      return doc
+    }
+
+    override suspend fun restoreDocument(id: DocumentId): Boolean {
+      val entry = trashed.remove(id) ?: return false
+      val target = resolveFile(id)
+      target.parentFile?.mkdirs()
+      return entry.second.renameTo(target)
+    }
+
+    override suspend fun listTrashedDocuments(): List<TrashedDocument> = trashed.values.map { it.first }
+
+    override suspend fun purgeExpiredTrash(nowEpochMillis: Long, retentionMillis: Long): Int {
+      val count = trashed.size
+      trashed.values.forEach { it.second.delete() }
+      trashed.clear()
+      return count
+    }
+
+    private fun uniqueFile(dir: File, name: String): File {
+      val initial = File(dir, name)
+      if (!initial.exists()) return initial
+      val dot = name.lastIndexOf('.')
+      val base = if (dot > 0) name.substring(0, dot) else name
+      val ext = if (dot > 0) name.substring(dot) else ""
+      var i = 1
+      while (true) {
+        val candidate = File(dir, "$base ($i)$ext")
+        if (!candidate.exists()) return candidate
+        i++
+      }
+    }
+  }
+}

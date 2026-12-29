@@ -39,7 +39,7 @@ class AppShellScreenshotTest {
             isOfflineVerified = true,
             onOpenCommandSearch = {},
             onInspectPermissions = {},
-            filesContent = {},
+            filesContent = { _, _, _ -> },
           )
         }
       }

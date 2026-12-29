@@ -51,7 +51,7 @@ fun AppShell(
   isOfflineVerified: Boolean,
   onOpenCommandSearch: () -> Unit,
   onInspectPermissions: () -> Unit,
-  filesContent: @Composable (Modifier) -> Unit,
+  filesContent: @Composable (PaddingValues, () -> Unit, Modifier) -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val colors = MaterialTheme.colorScheme
@@ -89,19 +89,13 @@ fun AppShell(
         )
       }
       entry<AppRoute.Files> {
-        Column(
-          modifier = Modifier
+        filesContent(
+          innerPadding,
+          { navigationState.navigate(AppRoute.Settings) },
+          Modifier
             .fillMaxSize()
-            .padding(innerPadding)
             .consumeWindowInsets(innerPadding),
-        ) {
-          TopLevelHeader(
-            title = "Files",
-            onOpenSettings = { navigationState.navigate(AppRoute.Settings) },
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-          )
-          filesContent(Modifier.weight(1f).fillMaxWidth())
-        }
+        )
       }
       entry<AppRoute.Settings> {
         SettingsScreen(
