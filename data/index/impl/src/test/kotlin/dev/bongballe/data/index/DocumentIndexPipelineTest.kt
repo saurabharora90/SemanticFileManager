@@ -149,6 +149,31 @@ class DocumentIndexPipelineTest {
   }
 
   @Test
+  fun dossierCrud_createAddAndRemoveDocumentDropsEmptyDossier(): Unit = runBlocking {
+    val first = DocumentId("Documents/a.pdf")
+    val second = DocumentId("Download/b.pdf")
+
+    val created = dossierRepo.createDossier("Apartment", listOf(first))
+    assertThat(created.name).isEqualTo("Apartment")
+    assertThat(created.isUserRenamed).isTrue()
+    assertThat(created.documentIds).containsExactly(first)
+
+    dossierRepo.addDocumentToDossier(created.id, second)
+    // Re-adding the same document is a no-op.
+    dossierRepo.addDocumentToDossier(created.id, second)
+    assertThat(dossierRepo.observeDossiers().first().single().documentIds)
+      .containsExactly(first, second)
+
+    dossierRepo.removeDocumentFromDossier(created.id, first)
+    assertThat(dossierRepo.observeDossiers().first().single().documentIds)
+      .containsExactly(second)
+
+    // Removing the last document removes the empty dossier.
+    dossierRepo.removeDocumentFromDossier(created.id, second)
+    assertThat(dossierRepo.observeDossiers().first()).isEmpty()
+  }
+
+  @Test
   fun coldStart_observeInsightsAndDossiersHydrateFromPersistedStoreWithoutSync(): Unit = runBlocking {
     val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
     File(docsDir, "policy.txt").writeText("Insurance policy renewal due 2027-08-20.")

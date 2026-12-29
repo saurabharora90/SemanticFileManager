@@ -53,6 +53,7 @@ fun AppShell(
   onInspectPermissions: () -> Unit,
   filesContent: @Composable (PaddingValues, () -> Unit, Modifier) -> Unit,
   modifier: Modifier = Modifier,
+  hideBottomChrome: Boolean = false,
 ) {
   val colors = MaterialTheme.colorScheme
 
@@ -61,7 +62,7 @@ fun AppShell(
     containerColor = colors.surface,
     contentColor = colors.onSurface,
     bottomBar = {
-      if (navigationState.isTopLevelRoute) {
+      if (navigationState.isTopLevelRoute && !hideBottomChrome) {
         Column(modifier = Modifier.fillMaxWidth()) {
           FloatingCommandBar(
             onClick = onOpenCommandSearch,

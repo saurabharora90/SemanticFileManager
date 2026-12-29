@@ -5,7 +5,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -54,6 +53,7 @@ internal fun FileActionSheetContent(
   onDetailsClick: () -> Unit,
   onTrashClick: () -> Unit,
   modifier: Modifier = Modifier,
+  onRemoveFromDossierClick: (() -> Unit)? = null,
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
@@ -73,8 +73,8 @@ internal fun FileActionSheetContent(
     modifier = modifier
       .fillMaxWidth()
       .padding(horizontal = 20.dp)
-      .padding(bottom = 28.dp),
-    verticalArrangement = Arrangement.spacedBy(12.dp),
+      .padding(bottom = 24.dp),
+    verticalArrangement = Arrangement.spacedBy(10.dp),
   ) {
     Row(
       modifier = Modifier.fillMaxWidth(),
@@ -181,6 +181,13 @@ internal fun FileActionSheetContent(
           label = "Add to Dossier",
           onClick = onAddToDossierClick,
         )
+        onRemoveFromDossierClick?.let { onRemove ->
+          SheetListActionRow(
+            iconRes = R.drawable.ic_files_remove_circle,
+            label = "Remove from Dossier",
+            onClick = onRemove,
+          )
+        }
       }
       SheetListActionRow(
         iconRes = R.drawable.ic_files_info,
@@ -190,7 +197,6 @@ internal fun FileActionSheetContent(
     }
 
     if (!item.isDirectory) {
-      Spacer(modifier = Modifier.height(2.dp))
       Surface(
         onClick = onTrashClick,
         modifier = Modifier.fillMaxWidth(),
@@ -199,7 +205,7 @@ internal fun FileActionSheetContent(
         contentColor = colors.onErrorContainer,
       ) {
         Row(
-          modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+          modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -226,15 +232,15 @@ private fun SheetQuickActionTile(
 ) {
   Surface(
     onClick = onClick,
-    modifier = modifier.height(74.dp),
+    modifier = modifier.height(68.dp),
     shape = MaterialTheme.shapes.large,
     color = containerColor,
     contentColor = contentColor,
   ) {
     Column(
-      modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp),
+      modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
       horizontalAlignment = Alignment.CenterHorizontally,
-      verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+      verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically),
     ) {
       Icon(
         painter = painterResource(id = iconRes),
@@ -266,7 +272,7 @@ private fun SheetListActionRow(
     contentColor = colors.onSurface,
   ) {
     Row(
-      modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp),
+      modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -303,7 +309,13 @@ internal fun FolderPickerSheetContent(
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
   val isMove = picker.mode == FolderPickerMode.MOVE
-  val headerTitle = if (isMove) "Move to folder" else "Copy to folder"
+  val count = picker.sources.size
+  val headerTitle = when {
+    isMove && count > 1 -> "Move $count items"
+    !isMove && count > 1 -> "Copy $count items"
+    isMove -> "Move to folder"
+    else -> "Copy to folder"
+  }
   val confirmLabel = if (isMove) "Move here" else "Copy here"
 
   Column(

@@ -1,8 +1,12 @@
 package dev.bongballe.features.files
 
 import androidx.annotation.DrawableRes
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -124,10 +128,13 @@ internal fun FoldersLensList(
   files: List<FileEntryItem>,
   viewMode: FilesViewMode,
   sortOrder: FilesSortOrder,
+  selectedPaths: Set<String>,
+  isSelectionMode: Boolean,
   nowEpochMillis: Long,
   bottomContentPadding: PaddingValues,
   onFolderClick: (FileEntryItem) -> Unit,
   onFileClick: (FileEntryItem) -> Unit,
+  onItemLongClick: (FileEntryItem) -> Unit,
   onMoreClick: (FileEntryItem) -> Unit,
   onSortSelect: (FilesSortOrder) -> Unit,
   modifier: Modifier = Modifier,
@@ -143,14 +150,15 @@ internal fun FoldersLensList(
     verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {
     if (folders.isNotEmpty()) {
-      item(key = "header_folders") {
-        SectionHeaderRow(title = "Folders")
-      }
+      item(key = "header_folders") { SectionHeaderRow(title = "Folders") }
       items(folders, key = { "dir:${it.relativePath}" }) { folder ->
         FolderListRow(
           item = folder,
           nowEpochMillis = nowEpochMillis,
+          isSelectionMode = isSelectionMode,
+          isSelected = folder.relativePath in selectedPaths,
           onClick = { onFolderClick(folder) },
+          onLongClick = { onItemLongClick(folder) },
           onMoreClick = { onMoreClick(folder) },
         )
       }
@@ -168,7 +176,10 @@ internal fun FoldersLensList(
           FileListRow(
             item = file,
             nowEpochMillis = nowEpochMillis,
+            isSelectionMode = isSelectionMode,
+            isSelected = file.relativePath in selectedPaths,
             onClick = { onFileClick(file) },
+            onLongClick = { onItemLongClick(file) },
             onMoreClick = { onMoreClick(file) },
           )
         }
@@ -185,16 +196,17 @@ internal fun FoldersLensList(
               FileGridCard(
                 item = file,
                 nowEpochMillis = nowEpochMillis,
+                isSelectionMode = isSelectionMode,
+                isSelected = file.relativePath in selectedPaths,
                 onClick = { onFileClick(file) },
+                onLongClick = { onItemLongClick(file) },
                 onMoreClick = { onMoreClick(file) },
                 modifier = Modifier
                   .weight(1f)
                   .fillMaxHeight(),
               )
             }
-            if (pair.size == 1) {
-              Spacer(modifier = Modifier.weight(1f))
-            }
+            if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
           }
         }
       }
@@ -288,37 +300,78 @@ private fun FilesSectionHeaderWithSort(
 }
 
 @Composable
+private fun SelectionCheckIndicator(isSelected: Boolean) {
+  val colors = MaterialTheme.colorScheme
+  Box(
+    modifier = Modifier
+      .size(24.dp)
+      .clip(CircleShape)
+      .then(
+        if (isSelected) {
+          Modifier.background(colors.primary)
+        } else {
+          Modifier.border(width = 2.dp, color = colors.outline, shape = CircleShape)
+        },
+      ),
+    contentAlignment = Alignment.Center,
+  ) {
+    if (isSelected) {
+      Icon(
+        painter = painterResource(id = R.drawable.ic_files_check),
+        contentDescription = "Selected",
+        tint = colors.onPrimary,
+        modifier = Modifier.size(16.dp),
+      )
+    }
+  }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
 internal fun FolderListRow(
   item: FileEntryItem,
   nowEpochMillis: Long,
   onClick: () -> Unit,
   onMoreClick: () -> Unit,
   modifier: Modifier = Modifier,
+  isSelectionMode: Boolean = false,
+  isSelected: Boolean = false,
+  onLongClick: () -> Unit = {},
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
-  val countLabel = item.childCount?.let { count ->
-    if (count == 1) "1 item" else "$count items"
-  }
+  val countLabel = item.childCount?.let { count -> if (count == 1) "1 item" else "$count items" }
   val dateLabel = formatRelativeDate(item.lastModifiedEpochMillis, nowEpochMillis)
   val subtitle = listOfNotNull(countLabel, dateLabel).joinToString(" · ")
+  val containerColor = if (isSelected) colors.primaryContainer else colors.surfaceContainerLow
+  val contentColor = if (isSelected) colors.onPrimaryContainer else colors.onSurface
 
   Surface(
-    onClick = onClick,
-    modifier = modifier.fillMaxWidth(),
+    modifier = modifier
+      .fillMaxWidth()
+      .clip(MaterialTheme.shapes.large)
+      .combinedClickable(onClick = onClick, onLongClick = onLongClick),
     shape = MaterialTheme.shapes.large,
-    color = colors.surfaceContainerLow,
-    contentColor = colors.onSurface,
+    color = containerColor,
+    contentColor = contentColor,
   ) {
     Row(
-      modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
+      modifier = Modifier.padding(
+        start = 12.dp,
+        end = if (isSelectionMode) 14.dp else 2.dp,
+        top = 12.dp,
+        bottom = 12.dp,
+      ),
       verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(12.dp),
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+      if (isSelectionMode) {
+        SelectionCheckIndicator(isSelected = isSelected)
+      }
       Icon(
         painter = painterResource(id = R.drawable.ic_files_folder),
         contentDescription = null,
-        tint = colors.tertiary,
+        tint = if (isSelected) colors.onPrimaryContainer else colors.tertiary,
         modifier = Modifier.size(28.dp),
       )
       Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -331,21 +384,24 @@ internal fun FolderListRow(
         Text(
           text = subtitle,
           style = typography.bodySmall,
-          color = colors.onSurfaceVariant,
+          color = if (isSelected) colors.onPrimaryContainer.copy(alpha = 0.8f) else colors.onSurfaceVariant,
           maxLines = 1,
         )
       }
-      IconButton(onClick = onMoreClick) {
-        Icon(
-          painter = painterResource(id = R.drawable.ic_files_more_vert),
-          contentDescription = "More actions for ${item.name}",
-          tint = colors.onSurfaceVariant,
-        )
+      if (!isSelectionMode) {
+        IconButton(onClick = onMoreClick) {
+          Icon(
+            painter = painterResource(id = R.drawable.ic_files_more_vert),
+            contentDescription = "More actions for ${item.name}",
+            tint = colors.onSurfaceVariant,
+          )
+        }
       }
     }
   }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun FileListRow(
   item: FileEntryItem,
@@ -353,24 +409,40 @@ internal fun FileListRow(
   onClick: () -> Unit,
   onMoreClick: () -> Unit,
   modifier: Modifier = Modifier,
+  isSelectionMode: Boolean = false,
+  isSelected: Boolean = false,
+  onLongClick: () -> Unit = {},
+  showParentPill: Boolean = false,
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
   val dateLabel = formatRelativeDate(item.lastModifiedEpochMillis, nowEpochMillis)
   val subtitle = "${formatByteSize(item.sizeBytes)} · $dateLabel"
+  val containerColor = if (isSelected) colors.primaryContainer else colors.surfaceContainerLow
+  val contentColor = if (isSelected) colors.onPrimaryContainer else colors.onSurface
 
   Surface(
-    onClick = onClick,
-    modifier = modifier.fillMaxWidth(),
+    modifier = modifier
+      .fillMaxWidth()
+      .clip(MaterialTheme.shapes.large)
+      .combinedClickable(onClick = onClick, onLongClick = onLongClick),
     shape = MaterialTheme.shapes.large,
-    color = colors.surfaceContainerLow,
-    contentColor = colors.onSurface,
+    color = containerColor,
+    contentColor = contentColor,
   ) {
     Row(
-      modifier = Modifier.padding(start = 12.dp, end = 2.dp, top = 12.dp, bottom = 12.dp),
+      modifier = Modifier.padding(
+        start = 12.dp,
+        end = if (isSelectionMode) 14.dp else 2.dp,
+        top = 12.dp,
+        bottom = 12.dp,
+      ),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+      if (isSelectionMode) {
+        SelectionCheckIndicator(isSelected = isSelected)
+      }
       FileThumbnailOrIcon(item = item, modifier = Modifier.size(40.dp))
       Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(
@@ -382,24 +454,43 @@ internal fun FileListRow(
         Text(
           text = subtitle,
           style = typography.bodySmall,
-          color = colors.onSurfaceVariant,
+          color = if (isSelected) colors.onPrimaryContainer.copy(alpha = 0.8f) else colors.onSurfaceVariant,
           maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
         )
+        if (showParentPill && item.parentLabel.isNotBlank()) {
+          Spacer(modifier = Modifier.height(2.dp))
+          Surface(
+            shape = CircleShape,
+            border = BorderStroke(1.dp, colors.outlineVariant),
+            color = colors.surfaceContainerLowest,
+            contentColor = colors.onSurfaceVariant,
+          ) {
+            Text(
+              text = item.parentLabel,
+              style = typography.labelSmall,
+              modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+            )
+          }
+        }
       }
       item.badge?.let { badge ->
-        SemanticFileBadgePill(badge = badge)
+        if (!isSelectionMode) SemanticFileBadgePill(badge = badge)
       }
-      IconButton(onClick = onMoreClick) {
-        Icon(
-          painter = painterResource(id = R.drawable.ic_files_more_vert),
-          contentDescription = "More actions for ${item.name}",
-          tint = colors.onSurfaceVariant,
-        )
+      if (!isSelectionMode) {
+        IconButton(onClick = onMoreClick) {
+          Icon(
+            painter = painterResource(id = R.drawable.ic_files_more_vert),
+            contentDescription = "More actions for ${item.name}",
+            tint = colors.onSurfaceVariant,
+          )
+        }
       }
     }
   }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun FileGridCard(
   item: FileEntryItem,
@@ -407,17 +498,24 @@ internal fun FileGridCard(
   onClick: () -> Unit,
   onMoreClick: () -> Unit,
   modifier: Modifier = Modifier,
+  isSelectionMode: Boolean = false,
+  isSelected: Boolean = false,
+  onLongClick: () -> Unit = {},
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
   val dateLabel = formatRelativeDate(item.lastModifiedEpochMillis, nowEpochMillis)
+  val containerColor = if (isSelected) colors.primaryContainer else colors.surfaceContainerLow
+  val contentColor = if (isSelected) colors.onPrimaryContainer else colors.onSurface
 
   Surface(
-    onClick = onClick,
-    modifier = modifier.fillMaxWidth(),
+    modifier = modifier
+      .fillMaxWidth()
+      .clip(MaterialTheme.shapes.largeIncreased)
+      .combinedClickable(onClick = onClick, onLongClick = onLongClick),
     shape = MaterialTheme.shapes.largeIncreased,
-    color = colors.surfaceContainerLow,
-    contentColor = colors.onSurface,
+    color = containerColor,
+    contentColor = contentColor,
   ) {
     Column(
       modifier = Modifier.padding(12.dp),
@@ -429,13 +527,17 @@ internal fun FileGridCard(
         horizontalArrangement = Arrangement.SpaceBetween,
       ) {
         FileThumbnailOrIcon(item = item, modifier = Modifier.size(48.dp))
-        IconButton(onClick = onMoreClick, modifier = Modifier.size(32.dp)) {
-          Icon(
-            painter = painterResource(id = R.drawable.ic_files_more_vert),
-            contentDescription = "More actions for ${item.name}",
-            tint = colors.onSurfaceVariant,
-            modifier = Modifier.size(20.dp),
-          )
+        if (isSelectionMode) {
+          SelectionCheckIndicator(isSelected = isSelected)
+        } else {
+          IconButton(onClick = onMoreClick, modifier = Modifier.size(32.dp)) {
+            Icon(
+              painter = painterResource(id = R.drawable.ic_files_more_vert),
+              contentDescription = "More actions for ${item.name}",
+              tint = colors.onSurfaceVariant,
+              modifier = Modifier.size(20.dp),
+            )
+          }
         }
       }
       Text(
@@ -447,12 +549,10 @@ internal fun FileGridCard(
       Text(
         text = "${formatByteSize(item.sizeBytes)} · $dateLabel",
         style = typography.bodySmall,
-        color = colors.onSurfaceVariant,
+        color = if (isSelected) colors.onPrimaryContainer.copy(alpha = 0.8f) else colors.onSurfaceVariant,
         maxLines = 1,
       )
-      item.badge?.let { badge ->
-        SemanticFileBadgePill(badge = badge)
-      }
+      item.badge?.let { badge -> SemanticFileBadgePill(badge = badge) }
     }
   }
 }
@@ -549,9 +649,7 @@ internal fun <T> BucketSummaryList(
     ),
     verticalArrangement = Arrangement.spacedBy(10.dp),
   ) {
-    item(key = "bucket_header") {
-      SectionHeaderRow(title = title)
-    }
+    item(key = "bucket_header") { SectionHeaderRow(title = title) }
     items(items, key = { labelOf(it.bucket) }) { summary ->
       val label = labelOf(summary.bucket)
       val countText = if (summary.fileCount == 1) "1 file" else "${summary.fileCount} files"
@@ -695,11 +793,7 @@ internal fun TrashLensList(
       }
     } else {
       items(trashedItems, key = { "${it.document.id.relativePath}:${it.document.trashedAtEpochMillis}" }) { entry ->
-        TrashItemCard(
-          entry = entry,
-          nowEpochMillis = nowEpochMillis,
-          onRestoreClick = { onRestoreClick(entry) },
-        )
+        TrashItemCard(entry = entry, nowEpochMillis = nowEpochMillis, onRestoreClick = { onRestoreClick(entry) })
       }
     }
   }

@@ -257,6 +257,9 @@ class DocumentAskRepositoryTest {
     override suspend fun renameDossier(id: String, newName: String) = Unit
     override suspend fun setPinned(id: String, pinned: Boolean) = Unit
     override suspend fun mergeDossiers(sourceIds: List<String>, targetName: String): Dossier = error("Unused")
+    override suspend fun createDossier(name: String, documentIds: List<DocumentId>): Dossier = error("Unused")
+    override suspend fun addDocumentToDossier(dossierId: String, documentId: DocumentId) = Unit
+    override suspend fun removeDocumentFromDossier(dossierId: String, documentId: DocumentId) = Unit
   }
 
   private class FakeFileStorageRepository : FileStorageRepository {
