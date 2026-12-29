@@ -654,4 +654,141 @@ class DocumentIndexPipelineTest {
       ioExecutor.shutdownNow()
     }
   }
+
+  @Test
+  fun ocrToggleStatsAndEnrichedLabels_behaveCorrectly(): Unit = runBlocking {
+    val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
+    val shotDir = File(storageRoot, "Pictures/Screenshots").apply { mkdirs() }
+    File(docsDir, "guide.txt").writeText("User guide with renewal date 2027-06-15.")
+    File(shotDir, "receipt.png").writeText("png-bytes")
+    var ocrCalls = 0
+    val trackingExtractor = object : dev.bongballe.libs.extract.DocumentExtractor {
+      override suspend fun pageCount(file: File, type: dev.bongballe.libs.model.DocumentType): Int = 1
+
+      override suspend fun extractPages(
+        file: File,
+        type: dev.bongballe.libs.model.DocumentType,
+        pageRange: IntRange?,
+      ): List<dev.bongballe.libs.model.DocumentPage> = extractPages(file, type, pageRange, ocrEnabled = true)
+
+      override suspend fun extractPages(
+        file: File,
+        type: dev.bongballe.libs.model.DocumentType,
+        pageRange: IntRange?,
+        ocrEnabled: Boolean,
+      ): List<dev.bongballe.libs.model.DocumentPage> =
+        if (type == dev.bongballe.libs.model.DocumentType.IMAGE) {
+          if (ocrEnabled) {
+            ocrCalls++
+            listOf(dev.bongballe.libs.model.DocumentPage(1, "Receipt total 42.00"))
+          } else {
+            emptyList()
+          }
+        } else {
+          listOf(dev.bongballe.libs.model.DocumentPage(1, file.readText()))
+        }
+    }
+    val customIndexer = DefaultDocumentIndexer(
+      fileStorage = fileStorage,
+      extractor = trackingExtractor,
+      chunker = TextChunker(),
+      embedder = DeterministicHashEmbedder(),
+      store = store,
+      deadlineExtractor = DeadlineExtractor(),
+      duplicateDetector = DuplicateDetector(),
+      dossierClusterer = EmbeddingDossierClusterer(),
+      ioContext = Dispatchers.Unconfined,
+    )
+
+    customIndexer.sync(nowEpochMillis = 1_000L, ocrEnabled = false)
+    assertThat(ocrCalls).isEqualTo(0)
+    assertThat(store.getDocument(DocumentId("Pictures/Screenshots/receipt.png"))?.metadata?.extractionStatus)
+      .isEqualTo(dev.bongballe.libs.model.ExtractionStatus.METADATA_ONLY)
+
+    val statsDisabled = customIndexer.getStats()
+    assertThat(statsDisabled.totalDocumentCount).isEqualTo(2)
+    assertThat(statsDisabled.indexedDocumentCount).isEqualTo(1)
+    assertThat(statsDisabled.metadataOnlyCount).isEqualTo(1)
+    assertThat(statsDisabled.totalChunkCount).isAtLeast(1L)
+    assertThat(statsDisabled.indexSizeBytes).isGreaterThan(0L)
+
+    // Re-enabling OCR re-processes METADATA_ONLY images without wiping digital docs.
+    customIndexer.sync(nowEpochMillis = 2_000L, ocrEnabled = true)
+    assertThat(ocrCalls).isEqualTo(1)
+    assertThat(store.getDocument(DocumentId("Pictures/Screenshots/receipt.png"))?.metadata?.extractionStatus)
+      .isEqualTo(dev.bongballe.libs.model.ExtractionStatus.INDEXED)
+
+    // Enriched label updates auto dossier, skips user-renamed dossier, and survives unchanged clustering.
+    val guideId = DocumentId("Documents/guide.txt")
+    val receiptId = DocumentId("Pictures/Screenshots/receipt.png")
+    val autoDossier = dev.bongballe.libs.model.Dossier(
+      id = "dos-auto",
+      name = "Auto Name",
+      documentIds = listOf(guideId),
+    )
+    val userDossier = dev.bongballe.libs.model.Dossier(
+      id = "dos-user",
+      name = "User Vault",
+      documentIds = listOf(receiptId),
+      isUserRenamed = true,
+    )
+    store.replaceDossiers(listOf(autoDossier, userDossier))
+
+    val context = dossierRepo.getLabelContext(listOf(guideId))
+    assertThat(context.documentTitles).containsExactly("guide.txt")
+    assertThat(context.excerpts).hasSize(1)
+
+    assertThat(dossierRepo.applyEnrichedLabel("dos-auto", "Renewals")).isTrue()
+    assertThat(dossierRepo.applyEnrichedLabel("dos-user", "Should Ignore")).isFalse()
+
+    val updatedAuto = store.getAllDossiers().first { it.id == "dos-auto" }
+    assertThat(updatedAuto.name).isEqualTo("Renewals")
+    assertThat(updatedAuto.isLlmLabeled).isTrue()
+    assertThat(store.getAllDossiers().first { it.id == "dos-user" }.name).isEqualTo("User Vault")
+
+    // Clusterer preserves LLM label when cluster membership is unchanged, resets when membership grows.
+    val clusterer = EmbeddingDossierClusterer()
+    val guideDoc = store.getDocument(guideId)!!
+    val guideCopyId = DocumentId("Documents/guide_copy.txt")
+    val guideCopyDoc = IndexedDocument(
+      metadata = guideDoc.metadata.copy(id = guideCopyId, displayName = "guide_copy.txt"),
+      documentVector = guideDoc.documentVector?.copyOf(),
+      extractedNumbers = guideDoc.extractedNumbers,
+    )
+    val guideThirdId = DocumentId("Documents/guide_v3.txt")
+    val guideThirdDoc = IndexedDocument(
+      metadata = guideDoc.metadata.copy(id = guideThirdId, displayName = "guide_v3.txt"),
+      documentVector = guideDoc.documentVector?.copyOf(),
+      extractedNumbers = guideDoc.extractedNumbers,
+    )
+    val twoDocAuto = updatedAuto.copy(documentIds = listOf(guideId, guideCopyId))
+    val preserved = clusterer.buildDossiers(
+      documents = listOf(guideDoc, guideCopyDoc),
+      chunkTextsByDoc = mapOf(
+        guideId to listOf("User guide with renewal date"),
+        guideCopyId to listOf("User guide with renewal date"),
+      ),
+      existingDossiers = listOf(twoDocAuto),
+      allActiveDocIds = setOf(guideId, guideCopyId, receiptId),
+    )
+    assertThat(preserved.single().name).isEqualTo("Renewals")
+    assertThat(preserved.single().isLlmLabeled).isTrue()
+
+    val expanded = clusterer.buildDossiers(
+      documents = listOf(guideDoc, guideCopyDoc, guideThirdDoc),
+      chunkTextsByDoc = mapOf(
+        guideId to listOf("User guide with renewal date"),
+        guideCopyId to listOf("User guide with renewal date"),
+        guideThirdId to listOf("User guide with renewal date"),
+      ),
+      existingDossiers = listOf(twoDocAuto),
+      allActiveDocIds = setOf(guideId, guideCopyId, guideThirdId, receiptId),
+    )
+    assertThat(expanded.single().isLlmLabeled).isFalse()
+
+    dossierRepo.renameDossier("dos-auto", "My Renewals")
+    val renamed = store.getAllDossiers().first { it.id == "dos-auto" }
+    assertThat(renamed.isUserRenamed).isTrue()
+    assertThat(renamed.isLlmLabeled).isFalse()
+  }
 }

@@ -51,6 +51,8 @@ interface InsightRepository {
   suspend fun markNotified(id: InsightId, notifiedAtEpochMillis: Long = System.currentTimeMillis())
 }
 
+data class DossierLabelContext(val documentTitles: List<String>, val excerpts: List<String>)
+
 interface DossierRepository {
   fun observeDossiers(): Flow<List<Dossier>>
   suspend fun renameDossier(id: String, newName: String)
@@ -59,4 +61,10 @@ interface DossierRepository {
   suspend fun createDossier(name: String, documentIds: List<DocumentId>): Dossier
   suspend fun addDocumentToDossier(dossierId: String, documentId: DocumentId)
   suspend fun removeDocumentFromDossier(dossierId: String, documentId: DocumentId)
+  suspend fun getLabelContext(
+    documentIds: List<DocumentId>,
+    maxDocs: Int = 6,
+    maxCharsPerDoc: Int = 300,
+  ): DossierLabelContext
+  suspend fun applyEnrichedLabel(id: String, suggestedName: String): Boolean
 }

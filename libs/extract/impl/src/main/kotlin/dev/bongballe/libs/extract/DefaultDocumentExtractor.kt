@@ -69,15 +69,26 @@ internal constructor(
     file: File,
     type: DocumentType,
     pageRange: IntRange?,
+  ): List<DocumentPage> = extractPages(file = file, type = type, pageRange = pageRange, ocrEnabled = true)
+
+  override suspend fun extractPages(
+    file: File,
+    type: DocumentType,
+    pageRange: IntRange?,
+    ocrEnabled: Boolean,
   ): List<DocumentPage> =
     withContext(ioContext) {
       when (type) {
-        DocumentType.PDF -> pdfExtractor.extractPages(file, pageRange)
+        DocumentType.PDF -> pdfExtractor.extractPages(file, pageRange, ocrEnabled = ocrEnabled)
         DocumentType.DOCX -> docxExtractor.extractPages(file, pageRange)
         DocumentType.TEXT,
         DocumentType.MARKDOWN,
         -> plainTextExtractor.extractPages(file, pageRange)
-        DocumentType.IMAGE -> imageExtractor.extractPages(file, pageRange, allowScriptFallback = false)
+        DocumentType.IMAGE -> if (ocrEnabled) {
+          imageExtractor.extractPages(file, pageRange, allowScriptFallback = false)
+        } else {
+          emptyList()
+        }
         DocumentType.OTHER -> throw UnsupportedOperationException("Unsupported document type: $type")
       }
     }

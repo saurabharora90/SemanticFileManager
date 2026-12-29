@@ -397,7 +397,11 @@ internal constructor(
     withContext(ioContext) {
       store.updateDossiers { existing ->
         existing.map { dossier ->
-          if (dossier.id == id) dossier.copy(name = newName.trim(), isUserRenamed = true) else dossier
+          if (dossier.id == id) {
+            dossier.copy(name = newName.trim(), isUserRenamed = true, isLlmLabeled = false)
+          } else {
+            dossier
+          }
         }
       }
       logcat(LogPriority.INFO) { "Renamed dossier: id=$id" }
@@ -504,6 +508,48 @@ internal constructor(
       logcat(LogPriority.INFO) {
         "Removed document from dossier: id=$dossierId, path=${documentId.relativePath}, removedDossier=$removedDossier"
       }
+    }
+  }
+
+  override suspend fun getLabelContext(
+    documentIds: List<DocumentId>,
+    maxDocs: Int,
+    maxCharsPerDoc: Int,
+  ): DossierLabelContext = withContext(ioContext) {
+    val titles = mutableListOf<String>()
+    val excerpts = mutableListOf<String>()
+    for (docId in documentIds.take(maxDocs.coerceAtLeast(0))) {
+      val doc = store.getDocument(docId)
+      val title = doc?.metadata?.displayName ?: docId.relativePath.substringAfterLast('/')
+      if (title.isNotBlank()) titles.add(title)
+      val excerpt = store.getChunksForDocument(docId)
+        .asSequence()
+        .sortedWith(compareBy({ it.chunk.pageNumber }, { it.chunk.chunkIndex }))
+        .map { it.chunk.text.trim() }
+        .firstOrNull { it.isNotEmpty() }
+        ?.take(maxCharsPerDoc.coerceAtLeast(0))
+      if (!excerpt.isNullOrBlank()) excerpts.add(excerpt)
+    }
+    DossierLabelContext(documentTitles = titles, excerpts = excerpts)
+  }
+
+  override suspend fun applyEnrichedLabel(id: String, suggestedName: String): Boolean {
+    val trimmed = suggestedName.trim()
+    if (trimmed.isBlank()) return false
+    return withContext(ioContext) {
+      var updated = false
+      store.updateDossiers { existing ->
+        existing.map { dossier ->
+          if (dossier.id == id && !dossier.isUserRenamed) {
+            updated = true
+            dossier.copy(name = trimmed, isLlmLabeled = true)
+          } else {
+            dossier
+          }
+        }
+      }
+      logcat(LogPriority.INFO) { "Applied enriched dossier label: id=$id, updated=$updated" }
+      updated
     }
   }
 }

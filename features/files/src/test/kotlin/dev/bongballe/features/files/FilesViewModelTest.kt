@@ -578,6 +578,13 @@ class FilesViewModelTest {
         }
       }
     }
+    override suspend fun getLabelContext(
+      documentIds: List<DocumentId>,
+      maxDocs: Int,
+      maxCharsPerDoc: Int,
+    ): dev.bongballe.data.index.DossierLabelContext =
+      dev.bongballe.data.index.DossierLabelContext(emptyList(), emptyList())
+    override suspend fun applyEnrichedLabel(id: String, suggestedName: String): Boolean = false
   }
 
   private class TempDirFileStorageRepository(private val root: File, private val trashDir: File) :

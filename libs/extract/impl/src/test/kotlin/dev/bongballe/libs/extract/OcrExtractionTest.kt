@@ -234,12 +234,18 @@ class OcrExtractionTest {
         file: File,
         pageRange: IntRange?,
         ocrRecognizer: OcrRecognizer,
+        ocrEnabled: Boolean,
       ): List<DocumentPage> {
         val dummyBitmap = createBitmap(200, 300)
         return try {
-          val ocr = ocrRecognizer.recognize(dummyBitmap)
+          val page1 = if (ocrEnabled) {
+            val ocr = ocrRecognizer.recognize(dummyBitmap)
+            DocumentPage(pageNumber = 1, text = ocr.text, textBoxes = ocr.textBoxes)
+          } else {
+            DocumentPage(pageNumber = 1, text = "")
+          }
           listOf(
-            DocumentPage(pageNumber = 1, text = ocr.text, textBoxes = ocr.textBoxes),
+            page1,
             DocumentPage(pageNumber = 2, text = "Native digital page text"),
           )
         } finally {
@@ -269,8 +275,24 @@ class OcrExtractionTest {
     assertThat(pages[0].textBoxes).containsExactly(ocrBox)
     assertThat(pages[1].textBoxes).isEmpty()
 
+    val noOcrPages = pdfExtractor.extractPages(pdf, ocrEnabled = false)
+    assertThat(noOcrPages[0].text).isEmpty()
+    assertThat(noOcrPages[1].text).isEqualTo("Native digital page text")
+    assertThat(fakeOcr.invocationCount).isEqualTo(1)
+
     val layoutForDigitalPage = pdfExtractor.extractPageLayoutForRedaction(pdf, pageNumber = 2)
     assertThat(layoutForDigitalPage?.textBoxes).containsExactly(ocrBox)
+    assertThat(fakeOcr.invocationCount).isEqualTo(2)
+
+    val image = writeSolidPng(tempFolder.newFile("disabled_ocr.png"), 64, 64, Color.RED)
+    val defaultExtractor = DefaultDocumentExtractor(
+      pdfExtractor = pdfExtractor,
+      docxExtractor = DocxTextExtractor(),
+      plainTextExtractor = PlainTextExtractor(),
+      imageExtractor = ImageTextExtractor(fakeOcr),
+      ioContext = Dispatchers.Unconfined,
+    )
+    assertThat(defaultExtractor.extractPages(image, DocumentType.IMAGE, ocrEnabled = false)).isEmpty()
     assertThat(fakeOcr.invocationCount).isEqualTo(2)
   }
 

@@ -1,0 +1,16 @@
+package dev.bongballe.libs.model
+
+import kotlinx.serialization.Serializable
+
+/**
+ * Persisted user preferences for indexing, on-device intelligence, and proactive notifications.
+ */
+@Serializable
+data class UserPreferences(
+  val excludedRelativeDirs: Set<String> = emptySet(),
+  val ocrEnabled: Boolean = true,
+  val overnightEnrichmentEnabled: Boolean = true,
+  val deadlineRemindersEnabled: Boolean = true,
+  val duplicateAlertsEnabled: Boolean = true,
+  val weeklyStorageDigestEnabled: Boolean = true,
+)

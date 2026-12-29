@@ -210,6 +210,7 @@ class DomainModelsTest {
     val validDossier = Dossier(id = "d1", name = "Taxes 2025", documentIds = listOf(docId))
     assertThat(validDossier.isPinned).isFalse()
     assertThat(validDossier.isUserRenamed).isFalse()
+    assertThat(validDossier.isLlmLabeled).isFalse()
 
     val rect = NormalizedRect(0.1f, 0.2f, 0.5f, 0.4f)
     assertThrows(IllegalArgumentException::class.java) {
@@ -217,6 +218,26 @@ class DomainModelsTest {
     }
     val validBox = TextBox(text = "Total: $42.00", bounds = rect)
     assertThat(validBox.bounds).isEqualTo(rect)
+  }
+
+  @Test
+  fun indexStatsAndUserPreferences_validateDefaultsAndBounds() {
+    val prefs = UserPreferences()
+    assertThat(prefs.excludedRelativeDirs).isEmpty()
+    assertThat(prefs.ocrEnabled).isTrue()
+    assertThat(prefs.overnightEnrichmentEnabled).isTrue()
+    assertThat(prefs.deadlineRemindersEnabled).isTrue()
+    assertThat(prefs.duplicateAlertsEnabled).isTrue()
+    assertThat(prefs.weeklyStorageDigestEnabled).isTrue()
+
+    val stats = IndexStats(totalDocumentCount = 12, indexSizeBytes = 2_048L)
+    assertThat(stats.totalDocumentCount).isEqualTo(12)
+    assertThat(stats.indexSizeBytes).isEqualTo(2_048L)
+
+    assertThrows(IllegalArgumentException::class.java) { IndexStats(totalDocumentCount = -1) }
+    assertThrows(IllegalArgumentException::class.java) { IndexStats(indexSizeBytes = -1L) }
+    assertThrows(IllegalArgumentException::class.java) { IndexStats(totalChunkCount = -1L) }
+    assertThrows(IllegalArgumentException::class.java) { IndexStats(dossierCount = -1) }
   }
 
   @Test

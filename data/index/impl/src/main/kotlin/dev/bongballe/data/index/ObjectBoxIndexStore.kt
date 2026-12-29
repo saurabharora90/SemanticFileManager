@@ -7,7 +7,9 @@ import dev.bongballe.libs.model.DocumentChunk
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.Dossier
+import dev.bongballe.libs.model.ExtractionStatus
 import dev.bongballe.libs.model.IndexFingerprint
+import dev.bongballe.libs.model.IndexStats
 import dev.bongballe.libs.model.Insight
 import dev.bongballe.libs.model.InsightId
 import dev.bongballe.libs.model.InsightStatus
@@ -407,6 +409,45 @@ internal class ObjectBoxIndexStore private constructor(
       }
       next
     }
+
+  override fun getIndexStats(): IndexStats {
+    val allDocs = getAllDocuments()
+    var indexed = 0
+    var metadataOnly = 0
+    var pendingCamera = 0
+    var pendingOcr = 0
+    var failed = 0
+    for (doc in allDocs) {
+      when (doc.metadata.extractionStatus) {
+        ExtractionStatus.INDEXED -> indexed++
+        ExtractionStatus.METADATA_ONLY -> metadataOnly++
+        ExtractionStatus.PENDING -> {
+          if (DefaultDocumentIndexer.isDeferredCameraImage(doc.metadata)) {
+            pendingCamera++
+          } else {
+            pendingOcr++
+          }
+        }
+        ExtractionStatus.FAILED -> failed++
+      }
+    }
+    val activeInsights = getAllInsights().count {
+      it.status != InsightStatus.DISMISSED && it.status != InsightStatus.DONE
+    }
+    return IndexStats(
+      totalDocumentCount = allDocs.size,
+      indexedDocumentCount = indexed,
+      metadataOnlyCount = metadataOnly,
+      pendingCameraCount = pendingCamera,
+      pendingOcrModelCount = pendingOcr,
+      failedDocumentCount = failed,
+      totalChunkCount = chunkBox.count(),
+      dossierCount = dossierBox.count().toInt(),
+      activeInsightCount = activeInsights,
+      indexSizeBytes = boxStore.dbSizeOnDisk.coerceAtLeast(0L),
+      embedderSignature = readFingerprint()?.embedderSignature,
+    )
+  }
 
   override fun clearIndexForReindex() {
     boxStore.runInTx {

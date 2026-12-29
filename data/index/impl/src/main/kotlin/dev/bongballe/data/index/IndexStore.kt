@@ -5,6 +5,7 @@ import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.Dossier
 import dev.bongballe.libs.model.IndexFingerprint
+import dev.bongballe.libs.model.IndexStats
 import dev.bongballe.libs.model.Insight
 import dev.bongballe.libs.model.InsightId
 import dev.bongballe.libs.model.InsightStatus
@@ -83,6 +84,8 @@ internal interface IndexStore {
   fun getAllDossiers(): List<Dossier>
   fun replaceDossiers(dossiers: List<Dossier>)
   fun updateDossiers(transform: (List<Dossier>) -> List<Dossier>): List<Dossier>
+
+  fun getIndexStats(): IndexStats
 
   /** Clears document, chunk, and fingerprint boxes while preserving user-owned dossiers and insights. */
   fun clearIndexForReindex()

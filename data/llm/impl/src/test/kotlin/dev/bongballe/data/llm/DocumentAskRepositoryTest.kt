@@ -258,6 +258,13 @@ class DocumentAskRepositoryTest {
     override suspend fun createDossier(name: String, documentIds: List<DocumentId>): Dossier = error("Unused")
     override suspend fun addDocumentToDossier(dossierId: String, documentId: DocumentId) = Unit
     override suspend fun removeDocumentFromDossier(dossierId: String, documentId: DocumentId) = Unit
+    override suspend fun getLabelContext(
+      documentIds: List<DocumentId>,
+      maxDocs: Int,
+      maxCharsPerDoc: Int,
+    ): dev.bongballe.data.index.DossierLabelContext =
+      dev.bongballe.data.index.DossierLabelContext(emptyList(), emptyList())
+    override suspend fun applyEnrichedLabel(id: String, suggestedName: String): Boolean = false
   }
 
   private class FakeFileStorageRepository : FileStorageRepository {

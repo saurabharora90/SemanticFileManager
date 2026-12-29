@@ -21,17 +21,28 @@ import dev.bongballe.data.embedding.EmbeddingQuotaExceededException
 import dev.bongballe.data.files.FileStorageRepository
 import dev.bongballe.data.files.ImageFingerprint
 import dev.bongballe.data.index.DocumentIndexer
+import dev.bongballe.data.index.DossierLabelContext
+import dev.bongballe.data.index.DossierRepository
+import dev.bongballe.data.llm.DocumentAskRepository
+import dev.bongballe.data.preferences.UserPreferencesRepository
 import dev.bongballe.libs.base.AppLifecycleState
+import dev.bongballe.libs.model.AskAnswer
+import dev.bongballe.libs.model.DocumentComparison
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
+import dev.bongballe.libs.model.Dossier
 import dev.bongballe.libs.model.IndexProgress
 import dev.bongballe.libs.model.IndexSyncMode
+import dev.bongballe.libs.model.LlmAvailability
 import dev.bongballe.libs.model.TrashedDocument
+import dev.bongballe.libs.model.UserPreferences
 import dev.bongballe.semanticfilemanager.work.IndexWorkScheduler
 import dev.bongballe.semanticfilemanager.work.IndexWorker
+import dev.bongballe.semanticfilemanager.work.OvernightDossierEnricher
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.runBlocking
@@ -271,12 +282,93 @@ class AppGraphAndWorkTest {
     }
   }
 
+  @Test
+  fun indexWorker_readsLivePreferencesAndGatesOnlyEnrichmentOnToggle(): Unit = runBlocking {
+    val prefsRepo = FakeUserPreferencesRepository(
+      UserPreferences(
+        excludedRelativeDirs = setOf("Documents/Private"),
+        ocrEnabled = false,
+        overnightEnrichmentEnabled = true,
+      ),
+    )
+    val autoDoc = DocumentId("Documents/tax-2026.pdf")
+    val userDoc = DocumentId("Documents/notes.txt")
+    val labeledDoc = DocumentId("Documents/lease.pdf")
+    val dossierRepo = FakeDossierRepository(
+      listOf(
+        Dossier(id = "dos-auto", name = "Auto", documentIds = listOf(autoDoc)),
+        Dossier(id = "dos-user", name = "Mine", documentIds = listOf(userDoc), isUserRenamed = true),
+        Dossier(id = "dos-llm", name = "Housing", documentIds = listOf(labeledDoc), isLlmLabeled = true),
+      ),
+    )
+    val askRepo = FakeDocumentAskRepository(
+      availability = LlmAvailability.Ready("Gemma 4 E2B", "GPU"),
+      suggestedLabel = "Tax Filing",
+    )
+    val enricher = OvernightDossierEnricher(dossierRepo, askRepo)
+    val indexer = FakeDocumentIndexer()
+    val storage = FakeFileStorageRepository()
+
+    val workerEnabled = buildWorker(
+      indexer = indexer,
+      storage = storage,
+      userPreferences = prefsRepo,
+      overnightEnricher = enricher,
+      hasPermission = true,
+      rescheduleObserver = false,
+      runEnrichment = true,
+      syncMode = IndexSyncMode.FULL,
+      onReschedule = {},
+    )
+    assertThat(workerEnabled.doWork()).isEqualTo(ListenableWorker.Result.success())
+    assertThat(indexer.lastExcludedDirs).containsExactly("Documents/Private")
+    assertThat(indexer.lastOcrEnabled).isFalse()
+    assertThat(askRepo.labelCalls).isEqualTo(1)
+    assertThat(dossierRepo.dossiersFlow.value.first { it.id == "dos-auto" }.name).isEqualTo("Tax Filing")
+    assertThat(dossierRepo.dossiersFlow.value.first { it.id == "dos-auto" }.isLlmLabeled).isTrue()
+    assertThat(dossierRepo.dossiersFlow.value.first { it.id == "dos-user" }.name).isEqualTo("Mine")
+    assertThat(dossierRepo.dossiersFlow.value.first { it.id == "dos-llm" }.name).isEqualTo("Housing")
+
+    // When overnight enrichment is toggled off, FULL photo/OCR sync still runs while LLM enrichment skips.
+    prefsRepo.setOvernightEnrichmentEnabled(false)
+    dossierRepo.dossiersFlow.value = listOf(Dossier(id = "dos-auto-2", name = "Auto2", documentIds = listOf(autoDoc)))
+    askRepo.labelCalls = 0
+    val workerDisabled = buildWorker(
+      indexer = indexer,
+      storage = storage,
+      userPreferences = prefsRepo,
+      overnightEnricher = enricher,
+      hasPermission = true,
+      rescheduleObserver = false,
+      runEnrichment = true,
+      syncMode = IndexSyncMode.FULL,
+      onReschedule = {},
+    )
+    assertThat(workerDisabled.doWork()).isEqualTo(ListenableWorker.Result.success())
+    assertThat(indexer.syncCount).isEqualTo(2)
+    assertThat(indexer.lastSyncMode).isEqualTo(IndexSyncMode.FULL)
+    assertThat(askRepo.labelCalls).isEqualTo(0)
+
+    // Unavailable LLM cleanly skips enrichment.
+    val unavailableEnricher = OvernightDossierEnricher(
+      dossierRepository = dossierRepo,
+      documentAskRepository = FakeDocumentAskRepository(
+        availability = LlmAvailability.ModelNotInstalled("/models/gemma.litertlm"),
+        suggestedLabel = "Ignored",
+      ),
+    )
+    assertThat(unavailableEnricher.enrichAutoDossiers()).isEqualTo(0)
+  }
+
   private fun buildWorker(
     indexer: DocumentIndexer,
     storage: FileStorageRepository,
+    userPreferences: UserPreferencesRepository = FakeUserPreferencesRepository(),
+    overnightEnricher: OvernightDossierEnricher? = null,
     hasPermission: Boolean,
     rescheduleObserver: Boolean,
     ensureObserver: Boolean = false,
+    runEnrichment: Boolean = false,
     syncMode: IndexSyncMode = IndexSyncMode.IMMEDIATE,
     onReschedule: () -> Unit,
     onEnsure: () -> Unit = {},
@@ -294,6 +386,8 @@ class AppGraphAndWorkTest {
           workerParams = workerParameters,
           documentIndexer = indexer,
           fileStorage = storage,
+          userPreferences = userPreferences,
+          overnightEnricher = overnightEnricher,
           onRescheduleObserver = onReschedule,
           onEnsureObserver = onEnsure,
           permissionChecker = { hasPermission },
@@ -306,6 +400,7 @@ class AppGraphAndWorkTest {
         workDataOf(
           IndexWorker.INPUT_RESCHEDULE_OBSERVER to rescheduleObserver,
           IndexWorker.INPUT_ENSURE_OBSERVER to ensureObserver,
+          IndexWorker.INPUT_RUN_ENRICHMENT to runEnrichment,
           IndexWorker.INPUT_SYNC_MODE to syncMode.name,
         ),
       )
@@ -314,6 +409,87 @@ class AppGraphAndWorkTest {
       builder.setForegroundUpdater(foregroundUpdater)
     }
     return builder.build()
+  }
+
+  private class FakeUserPreferencesRepository(initial: UserPreferences = UserPreferences()) :
+    UserPreferencesRepository {
+    private val state = MutableStateFlow(initial)
+    override val preferences: Flow<UserPreferences> = state
+    override suspend fun getPreferences(): UserPreferences = state.value
+    override suspend fun addExcludedDir(relativeDir: String) {
+      state.value = state.value.copy(excludedRelativeDirs = state.value.excludedRelativeDirs + relativeDir)
+    }
+    override suspend fun removeExcludedDir(relativeDir: String) {
+      state.value = state.value.copy(excludedRelativeDirs = state.value.excludedRelativeDirs - relativeDir)
+    }
+    override suspend fun setOcrEnabled(enabled: Boolean) {
+      state.value = state.value.copy(ocrEnabled = enabled)
+    }
+    override suspend fun setOvernightEnrichmentEnabled(enabled: Boolean) {
+      state.value = state.value.copy(overnightEnrichmentEnabled = enabled)
+    }
+    override suspend fun setDeadlineRemindersEnabled(enabled: Boolean) {
+      state.value = state.value.copy(deadlineRemindersEnabled = enabled)
+    }
+    override suspend fun setDuplicateAlertsEnabled(enabled: Boolean) {
+      state.value = state.value.copy(duplicateAlertsEnabled = enabled)
+    }
+    override suspend fun setWeeklyStorageDigestEnabled(enabled: Boolean) {
+      state.value = state.value.copy(weeklyStorageDigestEnabled = enabled)
+    }
+  }
+
+  private class FakeDossierRepository(initial: List<Dossier>) : DossierRepository {
+    val dossiersFlow = MutableStateFlow(initial)
+    override fun observeDossiers(): Flow<List<Dossier>> = dossiersFlow
+    override suspend fun renameDossier(id: String, newName: String) = Unit
+    override suspend fun setPinned(id: String, pinned: Boolean) = Unit
+    override suspend fun mergeDossiers(sourceIds: List<String>, targetName: String): Dossier = error("Unused")
+    override suspend fun createDossier(name: String, documentIds: List<DocumentId>): Dossier = error("Unused")
+    override suspend fun addDocumentToDossier(dossierId: String, documentId: DocumentId) = Unit
+    override suspend fun removeDocumentFromDossier(dossierId: String, documentId: DocumentId) = Unit
+    override suspend fun getLabelContext(
+      documentIds: List<DocumentId>,
+      maxDocs: Int,
+      maxCharsPerDoc: Int,
+    ): DossierLabelContext = DossierLabelContext(
+      documentTitles = documentIds.map { it.relativePath.substringAfterLast('/') },
+      excerpts = listOf("Excerpt"),
+    )
+    override suspend fun applyEnrichedLabel(id: String, suggestedName: String): Boolean {
+      var updated = false
+      dossiersFlow.value = dossiersFlow.value.map { dossier ->
+        if (dossier.id == id && !dossier.isUserRenamed) {
+          updated = true
+          dossier.copy(name = suggestedName, isLlmLabeled = true)
+        } else {
+          dossier
+        }
+      }
+      return updated
+    }
+  }
+
+  private class FakeDocumentAskRepository(
+    private val availability: LlmAvailability,
+    private val suggestedLabel: String?,
+  ) : DocumentAskRepository {
+    var labelCalls: Int = 0
+    override suspend fun checkAvailability(): LlmAvailability = availability
+    override suspend fun ask(
+      question: String,
+      dossierId: String?,
+      maxContextChunks: Int,
+    ): AskAnswer = error("Unused")
+    override suspend fun compareVersions(previousId: DocumentId, latestId: DocumentId): DocumentComparison =
+      error("Unused")
+    override suspend fun suggestDossierLabel(
+      documentTitles: List<String>,
+      excerpts: List<String>,
+    ): String? {
+      labelCalls += 1
+      return suggestedLabel
+    }
   }
 
   private class FakeDocumentIndexer(
@@ -327,6 +503,10 @@ class AppGraphAndWorkTest {
       private set
     var lastSyncMode: IndexSyncMode? = null
       private set
+    var lastExcludedDirs: Set<String> = emptySet()
+      private set
+    var lastOcrEnabled: Boolean = true
+      private set
     private val _progress = MutableStateFlow<IndexProgress>(IndexProgress.Idle)
     override val progress: StateFlow<IndexProgress> = _progress
 
@@ -338,10 +518,13 @@ class AppGraphAndWorkTest {
       excludedRelativeDirs: Set<String>,
       nowEpochMillis: Long,
       syncMode: IndexSyncMode,
+      ocrEnabled: Boolean,
       onProgress: (IndexProgress) -> Unit,
     ): IndexProgress.Completed {
       syncCount += 1
       lastSyncMode = syncMode
+      lastExcludedDirs = excludedRelativeDirs
+      lastOcrEnabled = ocrEnabled
       for ((timestamp, event) in progressEvents) {
         clock?.set(timestamp)
         onProgress(event)

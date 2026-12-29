@@ -17,6 +17,7 @@ import dev.bongballe.libs.model.DocumentType
 import dev.bongballe.libs.model.ExtractionStatus
 import dev.bongballe.libs.model.IndexFingerprint
 import dev.bongballe.libs.model.IndexProgress
+import dev.bongballe.libs.model.IndexStats
 import dev.bongballe.libs.model.IndexSyncMode
 import dev.bongballe.libs.model.Insight
 import dev.bongballe.libs.model.InsightId
@@ -91,6 +92,7 @@ internal constructor(
     excludedRelativeDirs: Set<String>,
     nowEpochMillis: Long,
     syncMode: IndexSyncMode,
+    ocrEnabled: Boolean,
     onProgress: (IndexProgress) -> Unit,
   ): IndexProgress.Completed =
     syncMutex.withLock {
@@ -100,7 +102,7 @@ internal constructor(
         do {
           pendingResync.set(false)
           passes++
-          lastResult = runSingleSync(excludedRelativeDirs, nowEpochMillis, syncMode, onProgress)
+          lastResult = runSingleSync(excludedRelativeDirs, nowEpochMillis, syncMode, ocrEnabled, onProgress)
         } while (pendingResync.getAndSet(false) && passes < MAX_COALESCED_PASSES)
         lastResult
       }
@@ -111,11 +113,12 @@ internal constructor(
     excludedRelativeDirs: Set<String>,
     nowEpochMillis: Long,
     syncMode: IndexSyncMode,
+    ocrEnabled: Boolean,
     onProgress: (IndexProgress) -> Unit,
   ): IndexProgress.Completed {
     val startMark = TimeSource.Monotonic.markNow()
     logcat(LogPriority.INFO) {
-      "Index sync started: mode=$syncMode, excludedDirs=${excludedRelativeDirs.size}"
+      "Index sync started: mode=$syncMode, ocrEnabled=$ocrEnabled, excludedDirs=${excludedRelativeDirs.size}"
     }
     try {
       emitProgress(IndexProgress.Scanning(discoveredCount = 0), onProgress)
@@ -169,6 +172,12 @@ internal constructor(
             (
               current.metadata.extractionStatus == ExtractionStatus.PENDING &&
                 (syncMode == IndexSyncMode.FULL || !isDeferredCameraImage(candidate))
+              ) ||
+            (
+              ocrEnabled &&
+                current.metadata.extractionStatus == ExtractionStatus.METADATA_ONLY &&
+                (candidate.type == DocumentType.IMAGE || candidate.type == DocumentType.PDF) &&
+                (syncMode == IndexSyncMode.FULL || !isDeferredCameraImage(candidate))
               )
         }
         .sortedBy { if (isDeferredCameraImage(it)) 1 else 0 }
@@ -216,6 +225,7 @@ internal constructor(
           candidate = candidate,
           nowEpochMillis = nowEpochMillis,
           syncMode = syncMode,
+          ocrEnabled = ocrEnabled,
           embedEnabled = embedEnabled,
           hasSizeCollision = (sizeCounts[candidate.sizeBytes] ?: 0) >= 2,
           skipImageOcr = ocrUnavailableInPass,
@@ -272,6 +282,10 @@ internal constructor(
   private fun emitProgress(progress: IndexProgress, onProgress: (IndexProgress) -> Unit) {
     _progress.value = progress
     onProgress(progress)
+  }
+
+  override suspend fun getStats(): IndexStats = withContext(ioContext) {
+    store.getIndexStats()
   }
 
   override suspend fun wipeIndex() {
@@ -337,13 +351,14 @@ internal constructor(
     candidate: DocumentMetadata,
     nowEpochMillis: Long,
     syncMode: IndexSyncMode,
+    ocrEnabled: Boolean,
     embedEnabled: Boolean,
     hasSizeCollision: Boolean,
     skipImageOcr: Boolean,
     onOcrUnavailable: () -> Unit,
   ): List<Insight.Deadline>? {
     if ((syncMode == IndexSyncMode.IMMEDIATE && isDeferredCameraImage(candidate)) ||
-      (skipImageOcr && candidate.type == DocumentType.IMAGE)
+      (ocrEnabled && skipImageOcr && candidate.type == DocumentType.IMAGE)
     ) {
       store.upsertDocument(
         document = IndexedDocument(
@@ -372,6 +387,11 @@ internal constructor(
       fileStorage.computeImageFingerprint(candidate.id)
     } else {
       null
+    }
+
+    if (!ocrEnabled && candidate.type == DocumentType.IMAGE) {
+      persistMetadataOnly(candidate, sha256, ExtractionStatus.METADATA_ONLY, imageFingerprint)
+      return emptyList()
     }
 
     val pageCount = try {
@@ -409,7 +429,12 @@ internal constructor(
       while (batchStart <= pageCount) {
         val batchEnd = minOf(batchStart + PDF_BATCH_SIZE - 1, pageCount)
         val batchPages = try {
-          extractor.extractPages(file, candidate.type, pageRange = batchStart..batchEnd)
+          extractor.extractPages(
+            file = file,
+            type = candidate.type,
+            pageRange = batchStart..batchEnd,
+            ocrEnabled = ocrEnabled,
+          )
         } catch (e: CancellationException) {
           throw e
         } catch (e: OcrUnavailableException) {
@@ -472,6 +497,11 @@ internal constructor(
       }
     }
 
+    val status = if (!ocrEnabled && candidate.type == DocumentType.PDF && indexedChunks.isEmpty()) {
+      ExtractionStatus.METADATA_ONLY
+    } else {
+      ExtractionStatus.INDEXED
+    }
     val nonNullVectors = indexedChunks.mapNotNull { it.vector }
     val docVector = if (nonNullVectors.isNotEmpty()) {
       VectorMath.meanNormalized(nonNullVectors)
@@ -480,7 +510,7 @@ internal constructor(
     }
     val enrichedMetadata = candidate.copy(
       sha256 = sha256,
-      extractionStatus = ExtractionStatus.INDEXED,
+      extractionStatus = status,
       dHash = imageFingerprint?.dHash,
       imageWidthPx = imageFingerprint?.widthPx,
       imageHeightPx = imageFingerprint?.heightPx,

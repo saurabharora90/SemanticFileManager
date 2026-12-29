@@ -18,6 +18,17 @@ interface DocumentExtractor {
   ): List<DocumentPage>
 
   /**
+   * Extracts 1-based [DocumentPage]s from [file], optionally disabling on-device OCR for images
+   * and scanned PDF pages while still extracting native text from digital documents.
+   */
+  suspend fun extractPages(
+    file: File,
+    type: DocumentType,
+    pageRange: IntRange? = null,
+    ocrEnabled: Boolean,
+  ): List<DocumentPage> = extractPages(file = file, type = type, pageRange = pageRange)
+
+  /**
    * Returns a single 1-based [DocumentPage] populated with OCR word/line [dev.bongballe.libs.model.TextBox]
    * coordinates for Share Clean redaction, rendering digital PDF pages on demand when native text
    * extraction does not provide word bounds.

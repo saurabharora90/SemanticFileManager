@@ -90,3 +90,34 @@ data class IndexFingerprint(
       embedderSignature != other.embedderSignature ||
       embeddingDimension != other.embeddingDimension
 }
+
+/**
+ * Operational snapshot of the local ObjectBox index surfaced in Settings -> Index inspector.
+ */
+@Serializable
+data class IndexStats(
+  val totalDocumentCount: Int = 0,
+  val indexedDocumentCount: Int = 0,
+  val metadataOnlyCount: Int = 0,
+  val pendingCameraCount: Int = 0,
+  val pendingOcrModelCount: Int = 0,
+  val failedDocumentCount: Int = 0,
+  val totalChunkCount: Long = 0L,
+  val dossierCount: Int = 0,
+  val activeInsightCount: Int = 0,
+  val indexSizeBytes: Long = 0L,
+  val embedderSignature: String? = null,
+) {
+  init {
+    require(totalDocumentCount >= 0) { "totalDocumentCount must be non-negative." }
+    require(indexedDocumentCount >= 0) { "indexedDocumentCount must be non-negative." }
+    require(metadataOnlyCount >= 0) { "metadataOnlyCount must be non-negative." }
+    require(pendingCameraCount >= 0) { "pendingCameraCount must be non-negative." }
+    require(pendingOcrModelCount >= 0) { "pendingOcrModelCount must be non-negative." }
+    require(failedDocumentCount >= 0) { "failedDocumentCount must be non-negative." }
+    require(totalChunkCount >= 0L) { "totalChunkCount must be non-negative." }
+    require(dossierCount >= 0) { "dossierCount must be non-negative." }
+    require(activeInsightCount >= 0) { "activeInsightCount must be non-negative." }
+    require(indexSizeBytes >= 0L) { "indexSizeBytes must be non-negative." }
+  }
+}
