@@ -148,10 +148,12 @@ class MainActivity(
                   },
                   onSuppressBottomChromeChange = { suppress -> suppressBottomChrome = suppress },
                   onAskAboutDossier = { dossierName ->
+                    logcat(LogPriority.DEBUG) { "Opened command sheet for dossier" }
                     commandSheetContext = "Ask about $dossierName"
                     showCommandSheet = true
                   },
                   onReviewReclaimable = {
+                    logcat(LogPriority.DEBUG) { "Opened command sheet for reclaimable cleanup" }
                     commandSheetContext = "Duplicate & Cleanup Review"
                     showCommandSheet = true
                   },

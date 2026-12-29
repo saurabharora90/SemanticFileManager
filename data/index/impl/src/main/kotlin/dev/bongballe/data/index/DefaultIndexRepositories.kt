@@ -322,35 +322,52 @@ internal constructor(
         isUserRenamed = true,
       )
       store.updateDossiers { existing -> existing + created }
+      logcat(LogPriority.INFO) {
+        "Created dossier: id=${created.id}, docs=${created.documentIds.size}"
+      }
       created
     }
   }
 
   override suspend fun addDocumentToDossier(dossierId: String, documentId: DocumentId) {
     withContext(ioContext) {
+      var added = false
       store.updateDossiers { existing ->
         existing.map { dossier ->
           if (dossier.id == dossierId && dossier.documentIds.none { it == documentId }) {
+            added = true
             dossier.copy(documentIds = dossier.documentIds + documentId)
           } else {
             dossier
           }
         }
       }
+      logcat(LogPriority.INFO) {
+        "Added document to dossier: id=$dossierId, path=${documentId.relativePath}, added=$added"
+      }
     }
   }
 
   override suspend fun removeDocumentFromDossier(dossierId: String, documentId: DocumentId) {
     withContext(ioContext) {
+      var removedDossier = false
       store.updateDossiers { existing ->
         existing.mapNotNull { dossier ->
           if (dossier.id != dossierId) {
             dossier
           } else {
             val remaining = dossier.documentIds.filterNot { it == documentId }
-            if (remaining.isEmpty()) null else dossier.copy(documentIds = remaining)
+            if (remaining.isEmpty()) {
+              removedDossier = true
+              null
+            } else {
+              dossier.copy(documentIds = remaining)
+            }
           }
         }
+      }
+      logcat(LogPriority.INFO) {
+        "Removed document from dossier: id=$dossierId, path=${documentId.relativePath}, removedDossier=$removedDossier"
       }
     }
   }

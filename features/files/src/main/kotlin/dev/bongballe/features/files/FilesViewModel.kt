@@ -246,6 +246,7 @@ class FilesViewModel internal constructor(
   }
 
   fun startSelection(item: FileEntryItem) {
+    logcat(LogPriority.DEBUG) { "Started multi-select mode: initial=${item.relativePath}" }
     _uiState.update { it.copy(selectedPaths = setOf(item.relativePath)) }
   }
 
@@ -269,10 +270,14 @@ class FilesViewModel internal constructor(
   }
 
   fun clearSelection() {
+    if (_uiState.value.selectedPaths.isNotEmpty()) {
+      logcat(LogPriority.DEBUG) { "Cleared selection (${_uiState.value.selectedPaths.size} items)" }
+    }
     _uiState.update { it.copy(selectedPaths = emptySet()) }
   }
 
   fun openDossier(dossierId: String) {
+    logcat(LogPriority.DEBUG) { "Opened dossier detail: id=$dossierId" }
     _uiState.update {
       it.copy(
         activeDossierId = dossierId,
@@ -283,19 +288,25 @@ class FilesViewModel internal constructor(
   }
 
   fun closeDossier() {
+    logcat(LogPriority.DEBUG) { "Closed dossier detail" }
     _uiState.update {
       it.copy(activeDossierId = null, activeDossierFilter = DossierFilter.ALL, selectedPaths = emptySet())
     }
   }
 
   fun selectDossierFilter(filter: DossierFilter) {
+    logcat(LogPriority.DEBUG) { "Selected dossier filter: $filter" }
     _uiState.update { it.copy(activeDossierFilter = filter, selectedPaths = emptySet()) }
   }
 
   fun togglePinDossier(dossierId: String) {
     val current = _uiState.value.dossiers.firstOrNull { it.id == dossierId } ?: return
+    val targetPinned = !current.isPinned
     viewModelScope.launch {
-      dossierRepository.setPinned(dossierId, !current.isPinned)
+      appScope.async {
+        dossierRepository.setPinned(dossierId, targetPinned)
+        logcat(LogPriority.INFO) { "Dossier pin committed: id=$dossierId, pinned=$targetPinned" }
+      }.await()
     }
   }
 
@@ -311,11 +322,15 @@ class FilesViewModel internal constructor(
     val trimmed = newName.trim()
     _uiState.update { it.copy(renameDossierTarget = null) }
     if (trimmed.isEmpty()) {
+      logcat(LogPriority.DEBUG) { "Rejected blank dossier rename for id=$dossierId" }
       showMessage("Dossier name cannot be empty")
       return
     }
     viewModelScope.launch {
-      dossierRepository.renameDossier(dossierId, trimmed)
+      appScope.async {
+        dossierRepository.renameDossier(dossierId, trimmed)
+        logcat(LogPriority.INFO) { "Dossier rename committed: id=$dossierId" }
+      }.await()
       showMessage("Renamed to $trimmed")
     }
   }
@@ -332,12 +347,16 @@ class FilesViewModel internal constructor(
     val docId = item.documentId
     _uiState.update { it.copy(addToDossierTarget = null) }
     if (docId == null) {
+      logcat(LogPriority.WARN) { "Rejected add-to-dossier for non-storage item: name=${item.name}" }
       showMessage("Only files inside storage can be added to dossiers")
       return
     }
     val dossierName = _uiState.value.dossiers.firstOrNull { it.id == dossierId }?.name ?: "dossier"
     viewModelScope.launch {
-      dossierRepository.addDocumentToDossier(dossierId, docId)
+      appScope.async {
+        dossierRepository.addDocumentToDossier(dossierId, docId)
+        logcat(LogPriority.INFO) { "Dossier add committed: id=$dossierId, path=${docId.relativePath}" }
+      }.await()
       showMessage("Added to $dossierName")
     }
   }
@@ -347,11 +366,18 @@ class FilesViewModel internal constructor(
     val docId = item.documentId
     _uiState.update { it.copy(addToDossierTarget = null) }
     if (trimmed.isEmpty() || docId == null) {
+      logcat(LogPriority.DEBUG) {
+        "Rejected dossier creation: blankName=${trimmed.isEmpty()}, hasDocId=${docId != null}"
+      }
       showMessage("Enter a valid dossier name")
       return
     }
     viewModelScope.launch {
-      dossierRepository.createDossier(trimmed, listOf(docId))
+      appScope.async {
+        val created = dossierRepository.createDossier(trimmed, listOf(docId))
+        logcat(LogPriority.INFO) { "Dossier create committed: id=${created.id}, path=${docId.relativePath}" }
+        created
+      }.await()
       showMessage("Created dossier $trimmed")
     }
   }
@@ -361,7 +387,12 @@ class FilesViewModel internal constructor(
     val docId = item.documentId ?: return
     _uiState.update { it.copy(actionSheetItem = null) }
     viewModelScope.launch {
-      dossierRepository.removeDocumentFromDossier(activeDossier.id, docId)
+      appScope.async {
+        dossierRepository.removeDocumentFromDossier(activeDossier.id, docId)
+        logcat(LogPriority.INFO) {
+          "Dossier remove committed: id=${activeDossier.id}, path=${docId.relativePath}"
+        }
+      }.await()
       if (activeDossier.fileCount <= 1) {
         closeDossier()
       }
@@ -685,13 +716,15 @@ class FilesViewModel internal constructor(
     loadReclaimableBytes()
   }
 
+  @Suppress("TooGenericExceptionCaught")
   private fun loadReclaimableBytes() {
     viewModelScope.launch {
       val bytes = try {
         cleanupRepository.totalReclaimableBytes()
       } catch (e: CancellationException) {
         throw e
-      } catch (_: RuntimeException) {
+      } catch (e: RuntimeException) {
+        logcat(LogPriority.WARN) { "Failed to compute reclaimable bytes: ${e.asLog()}" }
         0L
       }
       _uiState.update { it.copy(reclaimableBytes = bytes) }
@@ -831,9 +864,9 @@ class FilesViewModel internal constructor(
       name = name,
       isDirectory = false,
       documentType = DocumentTypeResolver.resolve(name),
-      sizeBytes = if (resolved.isFile) resolved.length().coerceAtLeast(0L) else 0L,
+      sizeBytes = 0L,
       childCount = null,
-      lastModifiedEpochMillis = if (resolved.isFile) resolved.lastModified() else 0L,
+      lastModifiedEpochMillis = 0L,
       parentLabel = parent,
       relativePath = docId.relativePath,
       badge = badgesByDocumentId[docId],

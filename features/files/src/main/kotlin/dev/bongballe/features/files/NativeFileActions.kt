@@ -71,7 +71,10 @@ fun shareFilesNatively(context: Context, files: List<File>): Boolean {
   for (file in files) {
     val uri = try {
       FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
-    } catch (_: IllegalArgumentException) {
+    } catch (e: IllegalArgumentException) {
+      logcat(LOG_TAG, LogPriority.WARN) {
+        "Failed to resolve FileProvider URI for multi-share (${file.name}): ${e.asLog()}"
+      }
       return false
     }
     uris.add(uri)
@@ -85,8 +88,12 @@ fun shareFilesNatively(context: Context, files: List<File>): Boolean {
   }
   return try {
     context.startActivity(Intent.createChooser(intent, "Share ${files.size} files"))
+    logcat(LOG_TAG, LogPriority.INFO) { "Shared files natively: count=${files.size}, mimeType=$commonMime" }
     true
-  } catch (_: ActivityNotFoundException) {
+  } catch (e: ActivityNotFoundException) {
+    logcat(LOG_TAG, LogPriority.WARN) {
+      "No app found to share ${files.size} files ($commonMime): ${e.asLog()}"
+    }
     false
   }
 }
@@ -97,7 +104,8 @@ fun openAddToCalendar(context: Context, title: String, dueDateIso: String): Bool
       .atStartOfDay(ZoneId.systemDefault())
       .toInstant()
       .toEpochMilli()
-  } catch (_: DateTimeParseException) {
+  } catch (e: DateTimeParseException) {
+    logcat(LOG_TAG, LogPriority.WARN) { "Invalid calendar deadline date '$dueDateIso': ${e.asLog()}" }
     return false
   }
   val intent = Intent(Intent.ACTION_INSERT).apply {
@@ -108,8 +116,10 @@ fun openAddToCalendar(context: Context, title: String, dueDateIso: String): Bool
   }
   return try {
     context.startActivity(intent)
+    logcat(LOG_TAG, LogPriority.INFO) { "Launched calendar insert for dueDate=$dueDateIso" }
     true
-  } catch (_: ActivityNotFoundException) {
+  } catch (e: ActivityNotFoundException) {
+    logcat(LOG_TAG, LogPriority.WARN) { "No calendar app found for dueDate=$dueDateIso: ${e.asLog()}" }
     false
   }
 }

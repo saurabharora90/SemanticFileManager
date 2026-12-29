@@ -419,6 +419,93 @@ class FilesViewModelTest {
     }
   }
 
+  @Test
+  fun batchTrash_completesAllItemsOnAppScopeWhenViewModelClearsMidFirstWrite() {
+    val firstWriteStarted = CountDownLatch(1)
+    val allowWritesToFinish = CountDownLatch(1)
+    val bothWritesFinished = CountDownLatch(2)
+    fakeStorage.onBeforeTrash = {
+      firstWriteStarted.countDown()
+      check(allowWritesToFinish.await(5, TimeUnit.SECONDS)) { "Timed out waiting to finish batch trash" }
+    }
+    fakeStorage.onAfterTrash = { bothWritesFinished.countDown() }
+
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val store = ViewModelStore()
+    try {
+      val created = createViewModel(fileStorage = fakeStorage, appScope = appScope)
+      val factory = object : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T = created as T
+      }
+      val vm = ViewModelProvider(store, factory)[FilesViewModel::class.java]
+      vm.navigateToDirectory(File(storageRoot, "Download"))
+      settle()
+
+      val lease = vm.uiState.value.files.first { it.name == "Lease_2027.pdf" }
+      val notes = vm.uiState.value.files.first { it.name == "Notes.txt" }
+      vm.startSelection(lease)
+      vm.toggleSelection(notes)
+      vm.trashSelectedFiles()
+
+      assertThat(firstWriteStarted.await(5, TimeUnit.SECONDS)).isTrue()
+      store.clear()
+
+      allowWritesToFinish.countDown()
+      assertThat(bothWritesFinished.await(5, TimeUnit.SECONDS)).isTrue()
+      assertThat(File(storageRoot, "Download/Lease_2027.pdf").exists()).isFalse()
+      assertThat(File(storageRoot, "Download/Notes.txt").exists()).isFalse()
+      assertThat(File(trashDir, "Lease_2027.pdf").isFile).isTrue()
+      assertThat(File(trashDir, "Notes.txt").isFile).isTrue()
+      assertThat(vm.uiState.value.snackbarEvent).isNull()
+    } finally {
+      allowWritesToFinish.countDown()
+      store.clear()
+      appScope.cancel()
+    }
+  }
+
+  @Test
+  fun createDossierWithDocument_continuesOnAppScopeWhenViewModelClearsMidWrite() {
+    val writeStarted = CountDownLatch(1)
+    val allowWriteToFinish = CountDownLatch(1)
+    val writeFinished = CountDownLatch(1)
+    fakeDossiers.onBeforeCreate = {
+      writeStarted.countDown()
+      check(allowWriteToFinish.await(5, TimeUnit.SECONDS)) { "Timed out waiting to finish dossier create" }
+    }
+    fakeDossiers.onAfterCreate = { writeFinished.countDown() }
+
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val store = ViewModelStore()
+    try {
+      val created = createViewModel(fileStorage = fakeStorage, appScope = appScope)
+      val factory = object : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T = created as T
+      }
+      val vm = ViewModelProvider(store, factory)[FilesViewModel::class.java]
+      vm.navigateToDirectory(File(storageRoot, "Download"))
+      settle()
+
+      val lease = vm.uiState.value.files.first { it.name == "Lease_2027.pdf" }
+      vm.createDossierWithDocument("Apartment", lease)
+
+      assertThat(writeStarted.await(5, TimeUnit.SECONDS)).isTrue()
+      store.clear()
+
+      allowWriteToFinish.countDown()
+      assertThat(writeFinished.await(5, TimeUnit.SECONDS)).isTrue()
+      assertThat(fakeDossiers.dossiersFlow.value).hasSize(1)
+      assertThat(fakeDossiers.dossiersFlow.value.single().name).isEqualTo("Apartment")
+      assertThat(vm.uiState.value.snackbarEvent).isNull()
+    } finally {
+      allowWriteToFinish.countDown()
+      store.clear()
+      appScope.cancel()
+    }
+  }
+
   private class FakeInsightRepository : InsightRepository {
     val insightsFlow = MutableStateFlow<List<Insight>>(emptyList())
     override fun observeInsights(includeDismissed: Boolean): Flow<List<Insight>> = insightsFlow
@@ -438,6 +525,8 @@ class FilesViewModelTest {
 
   private class FakeDossierRepository : DossierRepository {
     val dossiersFlow = MutableStateFlow<List<Dossier>>(emptyList())
+    var onBeforeCreate: (() -> Unit)? = null
+    var onAfterCreate: (() -> Unit)? = null
     override fun observeDossiers(): Flow<List<Dossier>> = dossiersFlow
     override suspend fun renameDossier(id: String, newName: String) {
       dossiersFlow.value = dossiersFlow.value.map {
@@ -450,6 +539,7 @@ class FilesViewModelTest {
     override suspend fun mergeDossiers(sourceIds: List<String>, targetName: String): Dossier =
       error("Not used in test")
     override suspend fun createDossier(name: String, documentIds: List<DocumentId>): Dossier {
+      onBeforeCreate?.invoke()
       val created = Dossier(
         id = "dos-${dossiersFlow.value.size + 1}",
         name = name,
@@ -457,6 +547,7 @@ class FilesViewModelTest {
         isUserRenamed = true,
       )
       dossiersFlow.value = dossiersFlow.value + created
+      onAfterCreate?.invoke()
       return created
     }
     override suspend fun addDocumentToDossier(dossierId: String, documentId: DocumentId) {
