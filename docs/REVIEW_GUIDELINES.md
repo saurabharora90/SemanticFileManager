@@ -81,6 +81,13 @@ than surface-level style nits.
     race with in-flight work.
   - Verify polling or progress loops stop cleanly on failure/cancellation and avoid redundant work
     when state has not changed.
+- **Reject eager catches that hide crashes.** Flag broad `catch (RuntimeException)`,
+  `catch (Exception)`, or corruption-swallowing fallbacks (such as catching `IOException` /
+  `CorruptionException` on local stores to return defaults) added just to avoid crashing. Failing
+  fast surfaces real bugs and corruption instead of silently masking them.
+- **Enforce a single `StateFlow` per `ViewModel`.** Flag `ViewModel`s that expose multiple
+  `StateFlow`s or `Flow`s for Compose to collect independently; upstream flows should be combined
+  inside the `ViewModel` into one immutable `StateFlow<*UiState>`.
 
 ---
 
