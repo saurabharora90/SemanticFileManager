@@ -1,24 +1,19 @@
 package dev.bongballe.features.files
 
 import androidx.annotation.DrawableRes
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -35,6 +30,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.bongballe.libs.design.SfmFolderPickerContent
+import dev.bongballe.libs.design.SfmFolderPickerDefaults
+import dev.bongballe.libs.design.SfmFolderPickerItem
 import dev.bongballe.libs.model.DocumentType
 import java.io.File
 import java.util.Locale
@@ -306,8 +304,6 @@ internal fun FolderPickerSheetContent(
   onDismiss: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  val colors = MaterialTheme.colorScheme
-  val typography = MaterialTheme.typography
   val isMove = picker.mode == FolderPickerMode.MOVE
   val count = picker.sources.size
   val headerTitle = when {
@@ -317,110 +313,32 @@ internal fun FolderPickerSheetContent(
     else -> "Copy to folder"
   }
   val confirmLabel = if (isMove) "Move here" else "Copy here"
-
-  Column(
-    modifier = modifier
-      .fillMaxWidth()
-      .padding(horizontal = 20.dp)
-      .padding(bottom = 28.dp),
-    verticalArrangement = Arrangement.spacedBy(12.dp),
-  ) {
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-      if (picker.breadcrumbs.size > 1) {
-        IconButton(onClick = onNavigateUp, modifier = Modifier.size(36.dp)) {
-          Icon(
-            painter = painterResource(id = R.drawable.ic_files_arrow_back),
-            contentDescription = "Parent folder",
-            modifier = Modifier.size(20.dp),
-          )
-        }
-      }
-      Column(modifier = Modifier.weight(1f)) {
-        Text(text = headerTitle, style = typography.headlineSmallEmphasized)
-        Text(
-          text = picker.breadcrumbs.joinToString(" / ") { it.label },
-          style = typography.bodySmall,
-          color = colors.onSurfaceVariant,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-      }
-    }
-
-    HorizontalDivider(color = colors.outlineVariant)
-
-    if (picker.subdirectories.isEmpty()) {
-      Text(
-        text = "No subfolders here.",
-        style = typography.bodyMedium,
-        color = colors.onSurfaceVariant,
-        modifier = Modifier.padding(vertical = 16.dp),
-      )
-    } else {
-      LazyColumn(
-        modifier = Modifier
-          .fillMaxWidth()
-          .heightIn(max = 280.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-      ) {
-        items(picker.subdirectories, key = { it.absolutePath }) { subdir ->
-          Surface(
-            modifier = Modifier
-              .fillMaxWidth()
-              .clickable { onOpenFolder(subdir) },
-            shape = MaterialTheme.shapes.large,
-            color = colors.surfaceContainerHigh,
-            contentColor = colors.onSurface,
-          ) {
-            Row(
-              modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-              Icon(
-                painter = painterResource(id = R.drawable.ic_files_folder),
-                contentDescription = null,
-                tint = colors.tertiary,
-                modifier = Modifier.size(24.dp),
-              )
-              Text(
-                text = subdir.name,
-                style = typography.titleSmallEmphasized,
-                modifier = Modifier.weight(1f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-              Icon(
-                painter = painterResource(id = R.drawable.ic_files_chevron_right),
-                contentDescription = null,
-                tint = colors.onSurfaceVariant,
-              )
-            }
-          }
-        }
-      }
-    }
-
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
-    ) {
-      TextButton(onClick = onDismiss) {
-        Text("Cancel")
-      }
-      Button(
-        onClick = onConfirm,
-        enabled = picker.canConfirmHere,
-        shape = CircleShape,
-      ) {
-        Text(text = confirmLabel, style = typography.labelLargeEmphasized)
-      }
-    }
+  val foldersByPath = picker.subdirectories.associateBy { it.absolutePath }
+  val folderItems = picker.subdirectories.map { subdir ->
+    SfmFolderPickerItem(key = subdir.absolutePath, name = subdir.name)
   }
+
+  SfmFolderPickerContent(
+    title = { SfmFolderPickerDefaults.Title(headerTitle) },
+    breadcrumbText = picker.breadcrumbs.joinToString(" / ") { it.label },
+    canNavigateUp = picker.breadcrumbs.size > 1,
+    onNavigateUp = onNavigateUp,
+    folders = folderItems,
+    onOpenFolder = { item ->
+      foldersByPath[item.key]?.let(onOpenFolder)
+    },
+    dismissAction = {
+      SfmFolderPickerDefaults.DismissButton(text = "Cancel", onClick = onDismiss)
+    },
+    confirmAction = {
+      SfmFolderPickerDefaults.ConfirmButton(
+        text = confirmLabel,
+        enabled = picker.canConfirmHere,
+        onClick = onConfirm,
+      )
+    },
+    modifier = modifier,
+  )
 }
 
 @Composable
