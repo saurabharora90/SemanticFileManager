@@ -1,5 +1,7 @@
 package dev.bongballe.data.index
 
+import dev.bongballe.data.embedding.EmbedderResolution
+import dev.bongballe.data.embedding.EmbeddingQuotaExceededException
 import dev.bongballe.data.embedding.EmbeddingTask
 import dev.bongballe.data.embedding.TextEmbedder
 import dev.bongballe.libs.base.DispatcherType
@@ -19,10 +21,12 @@ import java.util.Locale
 import java.util.UUID
 import kotlin.coroutines.CoroutineContext
 import kotlin.time.TimeSource
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import logcat.LogPriority
+import logcat.asLog
 import logcat.logcat
 
 @ContributesBinding(AppScope::class)
@@ -47,7 +51,7 @@ internal constructor(
   override suspend fun instantSearch(query: String, limit: Int): List<DocumentMetadata> =
     withContext(ioContext) {
       val startMark = TimeSource.Monotonic.markNow()
-      val trimmed = query.trim().lowercase(Locale.US)
+      val trimmed = query.trim().lowercase(Locale.ROOT)
       if (trimmed.isEmpty() || limit <= 0) return@withContext emptyList()
 
       val docsById = store.getAllDocuments()
@@ -56,19 +60,19 @@ internal constructor(
         .associateBy { it.id }
 
       val dossierMatchedIds = store.getAllDossiers()
-        .filter { it.name.lowercase(Locale.US).contains(trimmed) }
+        .filter { it.name.lowercase(Locale.ROOT).contains(trimmed) }
         .flatMap { it.documentIds }
         .toSet()
 
       val results = docsById.values
         .filter { doc ->
-          doc.displayName.lowercase(Locale.US).contains(trimmed) ||
-            doc.id.relativePath.lowercase(Locale.US).contains(trimmed) ||
+          doc.displayName.lowercase(Locale.ROOT).contains(trimmed) ||
+            doc.id.relativePath.lowercase(Locale.ROOT).contains(trimmed) ||
             doc.id in dossierMatchedIds
         }
         .sortedWith(
-          compareByDescending<DocumentMetadata> { it.displayName.lowercase(Locale.US).startsWith(trimmed) }
-            .thenByDescending { it.displayName.lowercase(Locale.US).contains(trimmed) }
+          compareByDescending<DocumentMetadata> { it.displayName.lowercase(Locale.ROOT).startsWith(trimmed) }
+            .thenByDescending { it.displayName.lowercase(Locale.ROOT).contains(trimmed) }
             .thenByDescending { it.lastModifiedEpochMillis },
         )
         .take(limit)
@@ -79,83 +83,214 @@ internal constructor(
       results
     }
 
+  @Suppress("TooGenericExceptionCaught")
   override suspend fun search(query: String, limit: Int, minScore: Float): List<SearchHit> =
     withContext(ioContext) {
       val startMark = TimeSource.Monotonic.markNow()
       val trimmed = query.trim()
       if (trimmed.isEmpty() || limit <= 0) return@withContext emptyList()
 
-      val queryVector = embedder.embed(trimmed, EmbeddingTask.RETRIEVAL_QUERY)
+      val docsById = store.getAllDocuments()
+        .filter { !it.metadata.isTrashed }
+        .associateBy { it.metadata.id }
+      if (docsById.isEmpty()) return@withContext emptyList()
+
       val oversampleK = maxOf(limit * HNSW_OVERSAMPLE_FACTOR, MIN_HNSW_CANDIDATES)
-      val rawCandidates = store.nearestChunks(queryVector, oversampleK)
-      if (rawCandidates.isEmpty()) {
-        logcat(LogPriority.DEBUG) {
-          "Hybrid search: queryLen=${trimmed.length}, raw=0, elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
-        }
-        return@withContext emptyList()
-      }
+      val keywordBestByDoc = rankKeywordCandidates(trimmed, docsById, oversampleK)
 
-      val docsById = HashMap<DocumentId, IndexedDocument>()
-      for ((indexedChunk, _) in rawCandidates) {
-        val docId = indexedChunk.chunk.documentId
-        if (docId !in docsById) {
-          val doc = store.getDocument(docId)
-          if (doc != null && !doc.metadata.isTrashed) {
-            docsById[docId] = doc
+      val fingerprint = store.readFingerprint()
+      val vectorBestByDoc: Map<DocumentId, RankedCandidate>
+      val vectorRan: Boolean
+      if (fingerprint?.embedderSignature != null) {
+        val vectorResult = try {
+          when (val resolution = embedder.resolveDescriptor(allowDownload = false)) {
+            is EmbedderResolution.Ready -> {
+              val desc = resolution.descriptor
+              if (desc.modelSignature == fingerprint.embedderSignature &&
+                desc.dimension == fingerprint.embeddingDimension
+              ) {
+                rankVectorCandidates(trimmed, docsById, oversampleK) to true
+              } else {
+                emptyMap<DocumentId, RankedCandidate>() to false
+              }
+            }
+            EmbedderResolution.Unavailable,
+            is EmbedderResolution.TransientError,
+            -> emptyMap<DocumentId, RankedCandidate>() to false
           }
+        } catch (ce: CancellationException) {
+          throw ce
+        } catch (qe: EmbeddingQuotaExceededException) {
+          logcat(LogPriority.WARN) { "Search degrading to BM25 after quota exceeded: ${qe.message}" }
+          emptyMap<DocumentId, RankedCandidate>() to false
+        } catch (e: Exception) {
+          logcat(LogPriority.WARN) { "Search degrading to BM25 after embedder failure: ${e.asLog()}" }
+          emptyMap<DocumentId, RankedCandidate>() to false
         }
-      }
-      val candidates = rawCandidates.filter { (indexedChunk, _) -> indexedChunk.chunk.documentId in docsById }
-      if (candidates.isEmpty()) {
-        logcat(LogPriority.DEBUG) {
-          "Hybrid search: queryLen=${trimmed.length}, raw=${rawCandidates.size}, nonTrashed=0, " +
-            "elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
-        }
-        return@withContext emptyList()
-      }
-
-      val bm25Scores = Bm25Scorer.scoreNormalized(trimmed, candidates.map { it.first.chunk.text })
-
-      // Keep highest-scoring chunk per DocumentId so one large PDF cannot crowd out other results.
-      val bestPerDocument = LinkedHashMap<DocumentId, SearchHit>()
-      candidates.forEachIndexed { index, (indexedChunk, rawCosine) ->
-        val doc = docsById[indexedChunk.chunk.documentId] ?: return@forEachIndexed
-        val semantic = rawCosine.coerceAtLeast(0f)
-        val keyword = bm25Scores[index]
-        val combined = SEMANTIC_WEIGHT * semantic + KEYWORD_WEIGHT * keyword
-        if (combined >= minScore) {
-          val hit = SearchHit(
-            documentId = doc.metadata.id,
-            displayName = doc.metadata.displayName,
-            pageNumber = indexedChunk.chunk.pageNumber,
-            snippet = indexedChunk.chunk.text.take(MAX_SNIPPET_CHARS),
-            score = combined,
-            semanticScore = semantic,
-            keywordScore = keyword,
-          )
-          val prev = bestPerDocument[doc.metadata.id]
-          if (prev == null || hit.score > prev.score) {
-            bestPerDocument[doc.metadata.id] = hit
-          }
-        }
+        vectorBestByDoc = vectorResult.first
+        vectorRan = vectorResult.second
+      } else {
+        vectorBestByDoc = emptyMap()
+        vectorRan = false
       }
 
-      val hits = bestPerDocument.values
-        .sortedByDescending { it.score }
-        .take(limit)
+      val hits = fuseWithRrf(
+        docsById = docsById,
+        keywordRanked = keywordBestByDoc,
+        vectorRanked = vectorBestByDoc,
+        vectorRan = vectorRan,
+        minScore = minScore,
+        limit = limit,
+      )
       logcat(LogPriority.DEBUG) {
-        "Hybrid search: queryLen=${trimmed.length}, raw=${rawCandidates.size}, candidates=${candidates.size}, " +
-          "hits=${hits.size}, topScore=${hits.firstOrNull()?.score}, " +
-          "elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
+        "Hybrid RRF search: queryLen=${trimmed.length}, vectorRan=$vectorRan, " +
+          "kw=${keywordBestByDoc.size}, vec=${vectorBestByDoc.size}, hits=${hits.size}, " +
+          "topScore=${hits.firstOrNull()?.score}, elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
       }
       hits
     }
 
+  private fun rankKeywordCandidates(
+    query: String,
+    docsById: Map<DocumentId, IndexedDocument>,
+    oversampleK: Int,
+  ): Map<DocumentId, RankedCandidate> {
+    val terms = Bm25Scorer.extractQueryTerms(query)
+    if (terms.isEmpty()) return emptyMap()
+
+    val filenameMatchedIds = docsById.values
+      .filter { doc ->
+        val lowerName = doc.metadata.displayName.lowercase(Locale.ROOT)
+        terms.any { term -> term in lowerName }
+      }
+      .map { it.metadata.id }
+      .toSet()
+
+    val candidateChunks = store.findKeywordCandidateChunks(
+      terms = terms,
+      matchingDocIds = filenameMatchedIds,
+      maxResults = MAX_KEYWORD_CANDIDATE_CHUNKS,
+    ).filter { it.documentId in docsById }
+    if (candidateChunks.isEmpty()) return emptyMap()
+
+    val bm25Input = candidateChunks.map { chunk ->
+      val name = docsById[chunk.documentId]?.metadata?.displayName.orEmpty()
+      "$name ${chunk.text}"
+    }
+    val totalCorpusChunks = store.totalChunkCount().coerceAtLeast(candidateChunks.size.toLong()).toInt()
+    val scores = Bm25Scorer.scoreNormalized(query, bm25Input, totalCorpusDocs = totalCorpusChunks)
+    val bestByDoc = HashMap<DocumentId, Pair<ChunkText, Float>>()
+    candidateChunks.forEachIndexed { index, chunk ->
+      val score = scores[index]
+      if (score >= MIN_KEYWORD_BM25) {
+        val docId = chunk.documentId
+        val prev = bestByDoc[docId]
+        if (prev == null || score > prev.second) {
+          bestByDoc[docId] = chunk to score
+        }
+      }
+    }
+    return bestByDoc.entries
+      .sortedByDescending { it.value.second }
+      .take(oversampleK)
+      .mapIndexed { idx, entry ->
+        entry.key to RankedCandidate(
+          rank = idx + 1,
+          pageNumber = entry.value.first.pageNumber,
+          text = entry.value.first.text,
+          score = entry.value.second,
+        )
+      }
+      .toMap()
+  }
+
+  private suspend fun rankVectorCandidates(
+    query: String,
+    docsById: Map<DocumentId, IndexedDocument>,
+    oversampleK: Int,
+  ): Map<DocumentId, RankedCandidate> {
+    val queryVector = embedder.embed(query, EmbeddingTask.RETRIEVAL_QUERY)
+    val rawCandidates = store.nearestChunks(queryVector, oversampleK)
+    val bestByDoc = HashMap<DocumentId, Pair<IndexedChunk, Float>>()
+    for ((indexedChunk, rawCosine) in rawCandidates) {
+      val docId = indexedChunk.chunk.documentId
+      if (docId in docsById && rawCosine >= MIN_VECTOR_COSINE) {
+        val prev = bestByDoc[docId]
+        if (prev == null || rawCosine > prev.second) {
+          bestByDoc[docId] = indexedChunk to rawCosine
+        }
+      }
+    }
+    return bestByDoc.entries
+      .sortedByDescending { it.value.second }
+      .mapIndexed { idx, entry ->
+        entry.key to RankedCandidate(
+          rank = idx + 1,
+          pageNumber = entry.value.first.chunk.pageNumber,
+          text = entry.value.first.chunk.text,
+          score = entry.value.second,
+        )
+      }
+      .toMap()
+  }
+
+  private fun fuseWithRrf(
+    docsById: Map<DocumentId, IndexedDocument>,
+    keywordRanked: Map<DocumentId, RankedCandidate>,
+    vectorRanked: Map<DocumentId, RankedCandidate>,
+    vectorRan: Boolean,
+    minScore: Float,
+    limit: Int,
+  ): List<SearchHit> {
+    val unionIds = LinkedHashSet<DocumentId>(keywordRanked.size + vectorRanked.size).apply {
+      addAll(keywordRanked.keys)
+      addAll(vectorRanked.keys)
+    }
+    if (unionIds.isEmpty()) return emptyList()
+
+    val maxRrf = if (vectorRan) 2f / (RRF_K + 1) else 1f / (RRF_K + 1)
+    return unionIds.mapNotNull { docId ->
+      val doc = docsById[docId] ?: return@mapNotNull null
+      val kw = keywordRanked[docId]
+      val vec = vectorRanked[docId]
+      val strongestUnderlying = maxOf(kw?.score ?: 0f, vec?.score ?: 0f)
+      val rrfRaw = (vec?.let { 1f / (RRF_K + it.rank) } ?: 0f) +
+        (kw?.let { 1f / (RRF_K + it.rank) } ?: 0f)
+      val normalizedScore = (rrfRaw / maxRrf).coerceIn(0f, 1f)
+      if (normalizedScore < minScore || strongestUnderlying < minScore) {
+        null
+      } else {
+        val snippetSource = when {
+          vec != null && kw != null -> if (vec.score > kw.score) vec else kw
+          kw != null -> kw
+          vec != null -> vec
+          else -> return@mapNotNull null
+        }
+        SearchHit(
+          documentId = doc.metadata.id,
+          displayName = doc.metadata.displayName,
+          pageNumber = snippetSource.pageNumber,
+          snippet = snippetSource.text.take(MAX_SNIPPET_CHARS),
+          score = normalizedScore,
+          semanticScore = vec?.score ?: 0f,
+          keywordScore = kw?.score ?: 0f,
+        )
+      }
+    }.sortedWith(
+      compareByDescending<SearchHit> { it.score }
+        .thenByDescending { it.semanticScore + it.keywordScore },
+    ).take(limit)
+  }
+
+  private data class RankedCandidate(val rank: Int, val pageNumber: Int, val text: String, val score: Float)
+
   private companion object {
     const val HNSW_OVERSAMPLE_FACTOR = 4
     const val MIN_HNSW_CANDIDATES = 40
-    const val SEMANTIC_WEIGHT = 0.7f
-    const val KEYWORD_WEIGHT = 0.3f
+    const val MAX_KEYWORD_CANDIDATE_CHUNKS = 500
+    const val RRF_K = 60
+    const val MIN_KEYWORD_BM25 = 0.15f
+    const val MIN_VECTOR_COSINE = 0.20f
     const val MAX_SNIPPET_CHARS = 220
   }
 }

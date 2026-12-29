@@ -1,0 +1,215 @@
+package dev.bongballe.data.embedding
+
+import com.google.common.truth.Truth.assertThat
+import com.google.mlkit.genai.common.DownloadStatus
+import com.google.mlkit.genai.common.FeatureStatus
+import com.google.mlkit.genai.common.GenAiException
+import com.google.mlkit.genai.embedding.CountTokensResponse
+import com.google.mlkit.genai.embedding.EmbeddingMetadata
+import com.google.mlkit.genai.embedding.EmbeddingModel
+import com.google.mlkit.genai.embedding.EmbeddingRequest
+import com.google.mlkit.genai.embedding.EmbeddingResult
+import com.google.mlkit.genai.embedding.EmbeddingVector
+import java.time.Duration
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertThrows
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+@RunWith(RobolectricTestRunner::class)
+class MlKitGenAiEmbedderTest {
+
+  @Test
+  fun resolveDescriptor_returnsUnavailableWhenNoModelsAndDoesNotStickyCache(): Unit = runBlocking {
+    var available = false
+    val readyModel = FakeEmbeddingModel(
+      signature = "embedding_gemma_v2",
+      supportedOutputDimensions = listOf(256, 768),
+    )
+    val embedder = MlKitGenAiEmbedder(
+      targetDimension = 256,
+      modelsProvider = { if (available) listOf(readyModel) else emptyList() },
+    )
+
+    assertThat(embedder.resolveDescriptor()).isEqualTo(EmbedderResolution.Unavailable)
+
+    available = true
+    val resolution = embedder.resolveDescriptor()
+    assertThat(resolution).isEqualTo(
+      EmbedderResolution.Ready(EmbedderDescriptor(modelSignature = "embedding_gemma_v2", dimension = 256)),
+    )
+    assertThat(readyModel.warmupCount).isEqualTo(1)
+    embedder.close()
+    assertThat(readyModel.closed).isTrue()
+  }
+
+  @Test
+  fun resolveDescriptor_returnsUnavailableAndClosesModelWhenDimensionMismatches(): Unit = runBlocking {
+    val wrongDimModel = FakeEmbeddingModel(
+      signature = "embedding_gemma_v2",
+      supportedOutputDimensions = listOf(768),
+    )
+    val embedder = MlKitGenAiEmbedder(
+      targetDimension = 256,
+      modelsProvider = { listOf(wrongDimModel) },
+    )
+
+    assertThat(embedder.resolveDescriptor()).isEqualTo(EmbedderResolution.Unavailable)
+    assertThat(wrongDimModel.closed).isTrue()
+  }
+
+  @Test
+  fun resolveDescriptor_propagatesQuotaExceededException() {
+    val quotaModel = FakeEmbeddingModel(
+      signature = "embedding_gemma_v2",
+      supportedOutputDimensions = listOf(256),
+      onWarmup = {
+        throw GenAiException(
+          "Quota exceeded",
+          null,
+          GenAiException.ErrorCode.PER_APP_BATTERY_USE_QUOTA_EXCEEDED,
+          Duration.ofMinutes(15),
+        )
+      },
+    )
+    val embedder = MlKitGenAiEmbedder(
+      targetDimension = 256,
+      modelsProvider = { listOf(quotaModel) },
+    )
+
+    val thrown = assertThrows(EmbeddingQuotaExceededException::class.java) {
+      runBlocking { embedder.resolveDescriptor() }
+    }
+    assertThat(thrown.retryDelayMillis).isEqualTo(Duration.ofMinutes(15).toMillis())
+    assertThat(quotaModel.closed).isTrue()
+  }
+
+  @Test
+  fun resolveDescriptor_distinguishesTransientErrorsFromPermanentIncompatibility(): Unit = runBlocking {
+    var shouldFail = true
+    val model = FakeEmbeddingModel(
+      signature = "embedding_gemma_v2",
+      supportedOutputDimensions = listOf(256),
+    )
+    val embedder = MlKitGenAiEmbedder(
+      targetDimension = 256,
+      modelsProvider = {
+        if (shouldFail) error("AICore temporarily offline")
+        listOf(model)
+      },
+    )
+
+    assertThat(embedder.resolveDescriptor()).isInstanceOf(EmbedderResolution.TransientError::class.java)
+
+    shouldFail = false
+    assertThat(embedder.resolveDescriptor()).isEqualTo(
+      EmbedderResolution.Ready(EmbedderDescriptor("embedding_gemma_v2", 256)),
+    )
+    embedder.close()
+
+    val busyModel = FakeEmbeddingModel(
+      signature = "embedding_gemma_v2",
+      supportedOutputDimensions = listOf(256),
+      onWarmup = { throw GenAiException("Busy", null, GenAiException.ErrorCode.BUSY, Duration.ZERO) },
+    )
+    val busyEmbedder = MlKitGenAiEmbedder(targetDimension = 256, modelsProvider = { listOf(busyModel) })
+    assertThat(busyEmbedder.resolveDescriptor()).isInstanceOf(EmbedderResolution.TransientError::class.java)
+
+    val unsupportedModel = FakeEmbeddingModel(
+      signature = "embedding_gemma_v2",
+      supportedOutputDimensions = listOf(256),
+      onWarmup = { throw GenAiException("Unsupported", null, GenAiException.ErrorCode.NOT_SUPPORTED, Duration.ZERO) },
+    )
+    val unsupportedEmbedder = MlKitGenAiEmbedder(targetDimension = 256, modelsProvider = { listOf(unsupportedModel) })
+    assertThat(unsupportedEmbedder.resolveDescriptor()).isEqualTo(EmbedderResolution.Unavailable)
+  }
+
+  @Test
+  fun resolveDescriptor_skipsDownloadWhenAllowDownloadIsFalse(): Unit = runBlocking {
+    val downloadableModel = FakeEmbeddingModel(
+      signature = "embedding_gemma_v2",
+      supportedOutputDimensions = listOf(256),
+      status = FeatureStatus.DOWNLOADABLE,
+    )
+    val embedder = MlKitGenAiEmbedder(targetDimension = 256, modelsProvider = { listOf(downloadableModel) })
+
+    assertThat(embedder.resolveDescriptor(allowDownload = false))
+      .isInstanceOf(EmbedderResolution.TransientError::class.java)
+    assertThat(downloadableModel.downloadCount).isEqualTo(0)
+
+    assertThat(embedder.resolveDescriptor(allowDownload = true))
+      .isEqualTo(EmbedderResolution.Ready(EmbedderDescriptor("embedding_gemma_v2", 256)))
+    assertThat(downloadableModel.downloadCount).isEqualTo(1)
+    embedder.close()
+  }
+
+  @Test
+  fun truncateSurrogateSafe_neverSplitsSurrogatePair() {
+    val text = "ab\uD83D\uDE00cd" // length 6; high surrogate at index 2, low surrogate at index 3
+    assertThat(truncateSurrogateSafe(text, maxChars = 3)).isEqualTo("ab")
+    assertThat(truncateSurrogateSafe(text, maxChars = 4)).isEqualTo("ab\uD83D\uDE00")
+    assertThat(truncateSurrogateSafe(text, maxChars = 0)).isEmpty()
+  }
+
+  @Test
+  fun close_isIdempotentWhenNoModelLoaded() {
+    val embedder = MlKitGenAiEmbedder(modelsProvider = { emptyList() })
+    embedder.close()
+    embedder.close()
+  }
+
+  private class FakeEmbeddingModel(
+    private val signature: String,
+    private val supportedOutputDimensions: List<Int>,
+    private val status: Int = FeatureStatus.AVAILABLE,
+    private val onWarmup: () -> Unit = {},
+  ) : EmbeddingModel {
+    var warmupCount: Int = 0
+      private set
+    var downloadCount: Int = 0
+      private set
+    var closed: Boolean = false
+      private set
+
+    override suspend fun checkStatus(): Int = status
+
+    override fun download(): Flow<DownloadStatus> {
+      downloadCount += 1
+      return emptyFlow()
+    }
+
+    override suspend fun warmup() {
+      warmupCount += 1
+      onWarmup()
+    }
+
+    override suspend fun getTokenLimit(): Int = 256
+
+    override suspend fun countTokens(request: EmbeddingRequest): CountTokensResponse =
+      CountTokensResponse(1)
+
+    override suspend fun generateEmbedding(request: EmbeddingRequest): EmbeddingResult {
+      val dim = request.outputDimension ?: supportedOutputDimensions.first()
+      val vec = FloatArray(dim).apply { this[0] = 1f }
+      return EmbeddingResult(EmbeddingVector(vec), signature)
+    }
+
+    override suspend fun getModelSignature(): String = signature
+
+    override suspend fun getMetadata(): EmbeddingMetadata =
+      EmbeddingMetadata(
+        dimension = supportedOutputDimensions.first(),
+        supportedModalities = emptyList(),
+        supportedOutputDimensions = supportedOutputDimensions,
+      )
+
+    override suspend fun isDeprecated(): Boolean = false
+
+    override fun close() {
+      closed = true
+    }
+  }
+}

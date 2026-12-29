@@ -9,6 +9,11 @@ import com.google.mlkit.genai.embedding.EmbeddingRequest
 import com.google.mlkit.genai.embedding.EmbeddingResult
 import com.google.mlkit.genai.embedding.TaskConfig
 import com.google.mlkit.genai.embedding.TextPart
+import dev.zacsweers.metro.AppScope
+import dev.zacsweers.metro.ContributesBinding
+import dev.zacsweers.metro.Inject
+import dev.zacsweers.metro.SingleIn
+import dev.zacsweers.metro.binding
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
@@ -25,12 +30,24 @@ import logcat.logcat
  * the active model, enforces token-limit budgeting with UTF-16 surrogate-safe truncation, retries
  * transient `BUSY` responses, and propagates `PER_APP_BATTERY_USE_QUOTA_EXCEEDED` as
  * [EmbeddingQuotaExceededException] so background workers pause instead of spin-retrying.
+ *
+ * Returns [EmbedderResolution.Unavailable] from [resolveDescriptor] on permanent incompatibility
+ * or [targetDimension] mismatch, and [EmbedderResolution.TransientError] on transient AICore
+ * errors, without sticky-caching unavailability so later syncs retry once available.
  */
-internal class MlKitGenAiEmbedder(
+@SingleIn(AppScope::class)
+@ContributesBinding(AppScope::class, binding = binding<TextEmbedder>())
+class MlKitGenAiEmbedder internal constructor(
   private val targetDimension: Int = DEFAULT_TARGET_DIMENSION,
   private val sleep: suspend (Long) -> Unit = { delay(it) },
+  private val modelsProvider: suspend () -> List<EmbeddingModel> = {
+    EmbeddingGeneration.getEmbeddingModels()
+  },
 ) : TextEmbedder,
   AutoCloseable {
+
+  @Inject
+  constructor() : this(targetDimension = DEFAULT_TARGET_DIMENSION)
 
   private val modelMutex = Mutex()
   private val closeLock = Any()
@@ -46,7 +63,7 @@ internal class MlKitGenAiEmbedder(
   @Suppress("TooGenericExceptionCaught")
   override suspend fun isAvailable(): Boolean {
     return try {
-      val models = EmbeddingGeneration.getEmbeddingModels()
+      val models = modelsProvider()
       try {
         val selected = selectPreferredModel(models)
         if (selected == null) {
@@ -72,18 +89,47 @@ internal class MlKitGenAiEmbedder(
     }
   }
 
-  override suspend fun resolveDescriptor(): EmbedderDescriptor {
-    modelMutex.withLock {
+  @Suppress("TooGenericExceptionCaught")
+  override suspend fun resolveDescriptor(allowDownload: Boolean): EmbedderResolution {
+    return modelMutex.withLock {
       val existing = activeModel
       val existingDescriptor = resolvedDescriptor
       if (existing != null && existingDescriptor != null && !isModelDeprecated(existing)) {
-        return existingDescriptor
+        return@withLock EmbedderResolution.Ready(existingDescriptor)
       }
-      val ready =
-        acquireReadyModelLocked()
-          ?: error("ML Kit GenAI EmbeddingModel is unavailable on this device.")
-      return resolvedDescriptor
-        ?: error("Resolved descriptor missing for ${ready.getModelSignature()}")
+      try {
+        when (val acquired = acquireReadyModelLocked(allowDownload = allowDownload)) {
+          is ModelAcquireResult.Ready -> {
+            val descriptor = resolvedDescriptor
+            if (descriptor != null) {
+              EmbedderResolution.Ready(descriptor)
+            } else {
+              logcat(LogPriority.WARN) {
+                "Resolved descriptor missing for ${acquired.model.getModelSignature()}"
+              }
+              EmbedderResolution.TransientError()
+            }
+          }
+          ModelAcquireResult.Unavailable -> EmbedderResolution.Unavailable
+          is ModelAcquireResult.TransientError -> EmbedderResolution.TransientError(acquired.cause)
+        }
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (qe: EmbeddingQuotaExceededException) {
+        throw qe
+      } catch (e: GenAiException) {
+        logcat(LogPriority.WARN) {
+          "ML Kit GenAI embedding error (code=${e.errorCode}): ${e.asLog()}"
+        }
+        if (isPermanentErrorCode(e.errorCode)) {
+          EmbedderResolution.Unavailable
+        } else {
+          EmbedderResolution.TransientError(e)
+        }
+      } catch (t: Throwable) {
+        logcat(LogPriority.WARN) { "ML Kit GenAI embedding transiently unavailable: ${t.asLog()}" }
+        EmbedderResolution.TransientError(t)
+      }
     }
   }
 
@@ -95,8 +141,16 @@ internal class MlKitGenAiEmbedder(
           if (existing != null && !isModelDeprecated(existing)) {
             existing
           } else {
-            acquireReadyModelLocked()
-              ?: error("ML Kit GenAI EmbeddingModel is unavailable on this device.")
+            when (val acquired = acquireReadyModelLocked(allowDownload = true)) {
+              is ModelAcquireResult.Ready -> acquired.model
+              ModelAcquireResult.Unavailable ->
+                error("ML Kit GenAI EmbeddingModel is unavailable on this device.")
+              is ModelAcquireResult.TransientError ->
+                throw EmbedderTransientException(
+                  "ML Kit GenAI EmbeddingModel is transiently unavailable.",
+                  acquired.cause,
+                )
+            }
           }
         synchronized(closeLock) {
           inFlightEmbeds += 1
@@ -152,12 +206,18 @@ internal class MlKitGenAiEmbedder(
     modelToCloseNow?.closeQuietly()
   }
 
-  private suspend fun acquireReadyModelLocked(): EmbeddingModel? {
+  private sealed interface ModelAcquireResult {
+    data class Ready(val model: EmbeddingModel) : ModelAcquireResult
+    data object Unavailable : ModelAcquireResult
+    data class TransientError(val cause: Throwable? = null) : ModelAcquireResult
+  }
+
+  private suspend fun acquireReadyModelLocked(allowDownload: Boolean): ModelAcquireResult {
     close()
-    val models = EmbeddingGeneration.getEmbeddingModels()
+    val models = modelsProvider()
     val selected = selectPreferredModel(models)
     models.filter { it !== selected }.forEach { it.closeQuietly() }
-    if (selected == null) return null
+    if (selected == null) return ModelAcquireResult.Unavailable
 
     var retained = false
     try {
@@ -170,6 +230,13 @@ internal class MlKitGenAiEmbedder(
         FeatureStatus.DOWNLOADABLE,
         FeatureStatus.DOWNLOADING,
         -> {
+          if (!allowDownload) {
+            logcat(LogPriority.DEBUG) {
+              "Skipping ML Kit GenAI model download on non-blocking call (${selected.getModelSignature()}), " +
+                "status=$initialStatus"
+            }
+            return ModelAcquireResult.TransientError()
+          }
           logcat(LogPriority.INFO) {
             "Downloading ML Kit GenAI model (${selected.getModelSignature()}), status=$initialStatus"
           }
@@ -177,11 +244,17 @@ internal class MlKitGenAiEmbedder(
           logcat(LogPriority.INFO) { "Download complete; warming up ${selected.getModelSignature()}" }
           selected.warmup()
         }
+        FeatureStatus.UNAVAILABLE -> {
+          logcat(LogPriority.WARN) {
+            "ML Kit GenAI model ${selected.getModelSignature()} permanently unavailable: status=$initialStatus"
+          }
+          return ModelAcquireResult.Unavailable
+        }
         else -> {
           logcat(LogPriority.WARN) {
-            "ML Kit GenAI model ${selected.getModelSignature()} unusable: status=$initialStatus"
+            "ML Kit GenAI model ${selected.getModelSignature()} not ready: status=$initialStatus"
           }
-          return null
+          return ModelAcquireResult.TransientError()
         }
       }
 
@@ -189,6 +262,13 @@ internal class MlKitGenAiEmbedder(
       val requestedDim =
         targetDimension.takeIf { supportedDimensions.size > 1 && it in supportedDimensions }
       val actualDimension = resolveActualDimension(selected, supportedDimensions, requestedDim)
+      if (actualDimension != targetDimension) {
+        logcat(LogPriority.WARN) {
+          "ML Kit GenAI embedding dimension mismatch (expected=$targetDimension, actual=$actualDimension); " +
+            "using keyword-only mode."
+        }
+        return ModelAcquireResult.Unavailable
+      }
       val modelSignature = selected.getModelSignature()
       logcat(LogPriority.INFO) {
         "Acquired ML Kit GenAI model: signature=$modelSignature, supportedDims=$supportedDimensions, " +
@@ -205,7 +285,7 @@ internal class MlKitGenAiEmbedder(
           )
       }
       retained = true
-      return selected
+      return ModelAcquireResult.Ready(selected)
     } catch (e: GenAiException) {
       logcat(LogPriority.WARN) {
         "ML Kit GenAI model acquisition failed (errorCode=${e.errorCode}): ${e.asLog()}"
@@ -217,6 +297,12 @@ internal class MlKitGenAiEmbedder(
       }
     }
   }
+
+  private fun isPermanentErrorCode(errorCode: Int): Boolean =
+    errorCode == GenAiException.ErrorCode.NOT_SUPPORTED ||
+      errorCode == GenAiException.ErrorCode.NOT_AVAILABLE ||
+      errorCode == GenAiException.ErrorCode.FEATURE_NOT_FOUND ||
+      errorCode == GenAiException.ErrorCode.AICORE_INCOMPATIBLE
 
   private suspend fun resolveActualDimension(
     model: EmbeddingModel,

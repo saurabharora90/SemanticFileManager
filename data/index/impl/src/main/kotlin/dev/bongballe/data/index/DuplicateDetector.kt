@@ -95,28 +95,35 @@ internal class DuplicateDetector {
     val byBaseName = remaining.groupBy { normalizeVersionBaseName(it.metadata.displayName) }
     for ((base, candidates) in byBaseName) {
       if (base.length >= MIN_VERSION_BASE_LEN && candidates.size >= 2) {
-        // Verify candidates share real content similarity (or same parent folder) so unrelated
-        // generic files like `Documents/receipt.pdf` and `WhatsApp/receipt (1).pdf` don't merge.
-        val verified = filterContentRelated(candidates)
-        if (verified.size >= 2) {
-          val metas = verified.map { it.metadata }
-          val keep = metas.maxBy { it.lastModifiedEpochMillis }
-          groups.add(DuplicateGroup(DuplicateKind.VERSION_CHAIN, keep.id, metas, similarity = 0.9f))
-          metas.forEach { assigned.add(it.id) }
+        // Verify candidates share real content similarity when vectors exist, or share the same
+        // parent folder when vectors are absent (keyword-only mode or metadata-only files).
+        for (verified in groupContentRelated(candidates)) {
+          if (verified.size >= 2) {
+            val metas = verified.map { it.metadata }
+            val keep = metas.maxBy { it.lastModifiedEpochMillis }
+            groups.add(DuplicateGroup(DuplicateKind.VERSION_CHAIN, keep.id, metas, similarity = 0.9f))
+            metas.forEach { assigned.add(it.id) }
+          }
         }
       }
     }
   }
 
-  private fun filterContentRelated(candidates: List<IndexedDocument>): List<IndexedDocument> {
+  private fun groupContentRelated(candidates: List<IndexedDocument>): List<List<IndexedDocument>> {
     val withVec = candidates.filter { it.documentVector != null }
-    if (withVec.size < 2) return emptyList()
-    val seed = withVec.maxBy { it.metadata.lastModifiedEpochMillis }
-    val seedVec = requireNotNull(seed.documentVector)
-    return withVec.filter { candidate ->
-      candidate === seed ||
-        VectorMath.cosineSimilarity(seedVec, requireNotNull(candidate.documentVector)) >= VERSION_CHAIN_MIN_COSINE
+    if (withVec.size >= 2) {
+      val seed = withVec.maxBy { it.metadata.lastModifiedEpochMillis }
+      val seedVec = requireNotNull(seed.documentVector)
+      val matched = withVec.filter { candidate ->
+        candidate === seed ||
+          VectorMath.cosineSimilarity(seedVec, requireNotNull(candidate.documentVector)) >= VERSION_CHAIN_MIN_COSINE
+      }
+      return if (matched.size >= 2) listOf(matched) else emptyList()
     }
+    return candidates
+      .groupBy { it.metadata.parentFolder }
+      .values
+      .filter { it.size >= 2 }
   }
 
   private fun detectSemanticNearDuplicates(
@@ -195,25 +202,58 @@ internal class DuplicateDetector {
       "(?i)(?:[\\s_-]*(?:\\(\\d+\\)|copy(?:\\s*\\d+)?|final(?:\\s*v?\\d+)?|draft(?:\\s*\\d+)?|" +
         "v\\d+(?:\\.\\d+)?|rev\\d+|signed|updated))+$",
     )
-    private val NUMBER_AND_MONTH_REGEX = Regex(
-      "(?i)(?:\\b\\d+(?:[.,]\\d+)*\\b|\\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|" +
-        "jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\b)",
-    )
+    private val NUMBER_REGEX = Regex("\\b\\d+(?:[.,]\\d+)*\\b")
+    private val WORD_TOKEN_REGEX = Regex("[\\p{L}]{3,}")
 
     fun normalizeVersionBaseName(displayName: String): String {
-      val stem = displayName.substringBeforeLast('.').lowercase(Locale.US).trim()
+      val stem = displayName.substringBeforeLast('.').lowercase(Locale.ROOT).trim()
       val stripped = VERSION_SUFFIX_REGEX.replace(stem, "").trim()
       return stripped.replace(Regex("[\\s_-]+"), " ")
     }
 
     /**
-     * Extracts normalized numbers AND month tokens so fixed-amount recurring monthly bills
-     * (e.g., `$2,450.00` for `"January 1, 2026"` vs `"February 1, 2026"`) remain distinct.
+     * Extracts normalized numbers AND localized month tokens so fixed-amount recurring monthly
+     * bills (e.g., `2,450.00` for `"January 1, 2026"` vs `"February 1, 2026"`) remain distinct.
      */
-    fun extractDistinctiveNumbers(text: String): Set<String> =
-      NUMBER_AND_MONTH_REGEX.findAll(text)
-        .map { it.value.lowercase(Locale.US).replace(",", "") }
-        .toSet()
+    fun extractDistinctiveNumbers(
+      text: String,
+      locale: Locale = Locale.getDefault(),
+    ): Set<String> {
+      val result = LinkedHashSet<String>()
+      for (match in NUMBER_REGEX.findAll(text)) {
+        result.add(match.value.replace(",", ""))
+      }
+      val monthTokens = buildMonthTokens(locale)
+      for (match in WORD_TOKEN_REGEX.findAll(text)) {
+        val token = match.value.lowercase(Locale.ROOT)
+        if (token in monthTokens) {
+          result.add(token)
+        }
+      }
+      return result
+    }
+
+    private fun buildMonthTokens(locale: Locale): Set<String> {
+      val tokens = HashSet<String>()
+      val styles = arrayOf(
+        java.time.format.TextStyle.FULL,
+        java.time.format.TextStyle.SHORT,
+        java.time.format.TextStyle.FULL_STANDALONE,
+        java.time.format.TextStyle.SHORT_STANDALONE,
+      )
+      for (loc in listOf(Locale.ENGLISH, locale)) {
+        for (month in java.time.Month.entries) {
+          for (style in styles) {
+            val name = month.getDisplayName(style, loc).trimEnd('.').lowercase(Locale.ROOT)
+            if (name.length >= 3) {
+              tokens.add(name)
+            }
+          }
+        }
+      }
+      tokens.add("sept")
+      return tokens
+    }
 
     fun numbersAndMonthsMatch(a: Set<String>, b: Set<String>): Boolean {
       if (a.isEmpty() || b.isEmpty()) return false

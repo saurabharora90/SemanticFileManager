@@ -297,4 +297,279 @@ class DocumentIndexPipelineTest {
       dev.bongballe.libs.model.ExtractionStatus.PENDING,
     )
   }
+
+  @Test
+  fun sync_shortCircuitsNoOpPersistsMetadataOnlyAndFailedAndComputesStaleFileCount(): Unit = runBlocking {
+    val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
+    File(docsDir, "archive.zip").writeText("zip bytes")
+    File(docsDir, "broken.pdf").writeText("corrupt pdf")
+    val bigStale = File(docsDir, "huge_old.txt").apply {
+      writeText("large stale document content")
+    }
+    var extractorCallsForBroken = 0
+    val flakyExtractor = object : dev.bongballe.libs.extract.DocumentExtractor {
+      override suspend fun pageCount(file: File, type: dev.bongballe.libs.model.DocumentType): Int {
+        if (file.name == "broken.pdf") {
+          extractorCallsForBroken++
+          throw java.io.IOException("Corrupt or encrypted PDF")
+        }
+        return if (type == dev.bongballe.libs.model.DocumentType.TEXT) 1 else 0
+      }
+
+      override suspend fun extractPages(
+        file: File,
+        type: dev.bongballe.libs.model.DocumentType,
+        pageRange: IntRange?,
+      ): List<dev.bongballe.libs.model.DocumentPage> =
+        if (file.name == "huge_old.txt") {
+          listOf(dev.bongballe.libs.model.DocumentPage(1, "Quarterly archive summary"))
+        } else {
+          emptyList()
+        }
+
+      override suspend fun extractPageLayoutForRedaction(
+        file: File,
+        type: dev.bongballe.libs.model.DocumentType,
+        pageNumber: Int,
+      ): dev.bongballe.libs.model.DocumentPage? = null
+    }
+    val fakeLargeStorage = object : dev.bongballe.data.files.FileStorageRepository by fileStorage {
+      override suspend fun scanDocuments(
+        excludedRelativeDirs: Set<String>,
+      ): List<dev.bongballe.libs.model.DocumentMetadata> =
+        fileStorage.scanDocuments(excludedRelativeDirs).map { meta ->
+          if (meta.displayName == bigStale.name) {
+            meta.copy(sizeBytes = CleanupRepository.DEFAULT_LARGE_FILE_BYTES + 1L, lastModifiedEpochMillis = 1_000L)
+          } else {
+            meta
+          }
+        }
+    }
+    val customIndexer = DefaultDocumentIndexer(
+      fileStorage = fakeLargeStorage,
+      extractor = flakyExtractor,
+      chunker = TextChunker(),
+      embedder = DeterministicHashEmbedder(),
+      store = store,
+      deadlineExtractor = DeadlineExtractor(),
+      duplicateDetector = DuplicateDetector(),
+      dossierClusterer = EmbeddingDossierClusterer(),
+      ioContext = Dispatchers.Unconfined,
+    )
+
+    val now = 1_000L + CleanupRepository.DEFAULT_STALE_DURATION_MILLIS + 10_000L
+    val first = customIndexer.sync(nowEpochMillis = now)
+    assertThat(first.indexedCount).isEqualTo(3)
+    assertThat(extractorCallsForBroken).isEqualTo(1)
+    assertThat(store.getDocument(DocumentId("Documents/archive.zip"))?.metadata?.extractionStatus)
+      .isEqualTo(dev.bongballe.libs.model.ExtractionStatus.METADATA_ONLY)
+    assertThat(store.getDocument(DocumentId("Documents/broken.pdf"))?.metadata?.extractionStatus)
+      .isEqualTo(dev.bongballe.libs.model.ExtractionStatus.FAILED)
+
+    val savings = insightRepo.observeInsights().first().filterIsInstance<Insight.StorageSavings>()
+    assertThat(savings).hasSize(1)
+    assertThat(savings.first().staleFileCount).isEqualTo(1)
+
+    // Modify insight sentinel to confirm no-op sync skips refreshInsightsAndDossiers().
+    val sentinel = Insight.StorageSavings(
+      id = dev.bongballe.libs.model.InsightId("savings:global"),
+      status = dev.bongballe.libs.model.InsightStatus.DISMISSED,
+      documentIds = listOf(DocumentId("Documents/huge_old.txt")),
+      createdAtEpochMillis = now,
+      reclaimableBytes = 0L,
+      duplicateGroupCount = 0,
+      staleFileCount = 1,
+    )
+    store.replaceInsights(listOf(sentinel))
+
+    val second = customIndexer.sync(nowEpochMillis = now + 5_000L)
+    assertThat(second.indexedCount).isEqualTo(0)
+    assertThat(second.skippedCount).isEqualTo(3)
+    assertThat(extractorCallsForBroken).isEqualTo(1)
+    val stillDismissed = store.getAllInsights().single()
+    assertThat(stillDismissed.status).isEqualTo(dev.bongballe.libs.model.InsightStatus.DISMISSED)
+  }
+
+  @Test
+  fun rrfSearch_findsKeywordMatchesWithNullDescriptorAndUnrelatedVector(): Unit = runBlocking {
+    val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
+    File(docsDir, "notice.txt").writeText("Unique zephyr renewal confirmation code ZX-9042.")
+    File(docsDir, "other.txt").writeText("Routine weekly grocery shopping list.")
+
+    val nullEmbedder = object : dev.bongballe.data.embedding.TextEmbedder {
+      override suspend fun resolveDescriptor(allowDownload: Boolean) =
+        dev.bongballe.data.embedding.EmbedderResolution.Unavailable
+      override suspend fun isAvailable(): Boolean = false
+      override suspend fun embed(
+        text: String,
+        task: dev.bongballe.data.embedding.EmbeddingTask,
+        title: String?,
+      ): FloatArray = error("Should not call embed when descriptor is null")
+    }
+    val keywordIndexer = DefaultDocumentIndexer(
+      fileStorage = fileStorage,
+      extractor = DefaultDocumentExtractor(Dispatchers.Unconfined),
+      chunker = TextChunker(),
+      embedder = nullEmbedder,
+      store = store,
+      deadlineExtractor = DeadlineExtractor(),
+      duplicateDetector = DuplicateDetector(),
+      dossierClusterer = EmbeddingDossierClusterer(),
+      ioContext = Dispatchers.Unconfined,
+    )
+    val keywordSearch = DefaultSearchRepository(store, nullEmbedder, Dispatchers.Unconfined)
+    keywordIndexer.sync(nowEpochMillis = 1_000L)
+
+    val kwHits = keywordSearch.search("zephyr ZX-9042")
+    assertThat(kwHits.map { it.documentId.relativePath }).containsExactly("Documents/notice.txt")
+    assertThat(kwHits.first().semanticScore).isEqualTo(0f)
+    assertThat(kwHits.first().keywordScore).isGreaterThan(0f)
+
+    // Verify dual-path RRF still surfaces notice.txt even when vector query returns an orthogonal vector.
+    val orthogonalEmbedder = object : dev.bongballe.data.embedding.TextEmbedder {
+      override suspend fun resolveDescriptor(allowDownload: Boolean) =
+        dev.bongballe.data.embedding.EmbedderResolution.Ready(
+          dev.bongballe.data.embedding.EmbedderDescriptor("fake_v1", 256),
+        )
+      override suspend fun isAvailable(): Boolean = true
+      override suspend fun embed(
+        text: String,
+        task: dev.bongballe.data.embedding.EmbeddingTask,
+        title: String?,
+      ): FloatArray = FloatArray(256).apply {
+        this[if (task == dev.bongballe.data.embedding.EmbeddingTask.RETRIEVAL_QUERY) 1 else 0] = 1f
+      }
+    }
+    val hybridIndexer = DefaultDocumentIndexer(
+      fileStorage = fileStorage,
+      extractor = DefaultDocumentExtractor(Dispatchers.Unconfined),
+      chunker = TextChunker(),
+      embedder = orthogonalEmbedder,
+      store = store,
+      deadlineExtractor = DeadlineExtractor(),
+      duplicateDetector = DuplicateDetector(),
+      dossierClusterer = EmbeddingDossierClusterer(),
+      ioContext = Dispatchers.Unconfined,
+    )
+    val hybridSearch = DefaultSearchRepository(store, orthogonalEmbedder, Dispatchers.Unconfined)
+    hybridIndexer.sync(nowEpochMillis = 2_000L)
+
+    val rrfHits = hybridSearch.search("zephyr ZX-9042")
+    assertThat(rrfHits.map { it.documentId.relativePath }).containsExactly("Documents/notice.txt")
+  }
+
+  @Test
+  fun sync_defersCameraPhotosPreservesUserStateAndHandlesErrors(): Unit = runBlocking {
+    val cameraDir = File(storageRoot, "DCIM/Camera").apply { mkdirs() }
+    val shotDir = File(storageRoot, "DCIM/Screenshots").apply { mkdirs() }
+    val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
+    File(cameraDir, "IMG_001.jpg").writeText("camera bytes")
+    File(shotDir, "shot.png").writeText("screenshot bytes")
+    File(docsDir, "locked.pdf").writeText("encrypted")
+    File(docsDir, "unique.bin").writeText("unique binary payload")
+    val hashCalls = mutableListOf<String>()
+    val trackingStorage = object : dev.bongballe.data.files.FileStorageRepository by fileStorage {
+      override suspend fun computeSha256(id: DocumentId): String {
+        hashCalls.add(id.relativePath)
+        return fileStorage.computeSha256(id)
+      }
+    }
+    val testExtractor = object : dev.bongballe.libs.extract.DocumentExtractor {
+      override suspend fun pageCount(file: File, type: dev.bongballe.libs.model.DocumentType): Int = when {
+        file.name == "locked.pdf" -> throw SecurityException("Password protected")
+        type == dev.bongballe.libs.model.DocumentType.IMAGE -> 1
+        else -> 0
+      }
+
+      override suspend fun extractPages(
+        file: File,
+        type: dev.bongballe.libs.model.DocumentType,
+        pageRange: IntRange?,
+      ): List<dev.bongballe.libs.model.DocumentPage> = when (file.name) {
+        "shot.png" -> throw dev.bongballe.libs.extract.OcrUnavailableException("Not ready", "DEVANAGARI")
+        else -> listOf(dev.bongballe.libs.model.DocumentPage(1, "Camera photo receipt"))
+      }
+    }
+
+    var mode = dev.bongballe.data.embedding.EmbedderResolution.Ready(
+      dev.bongballe.data.embedding.EmbedderDescriptor("v1", 256),
+    ) as dev.bongballe.data.embedding.EmbedderResolution
+    val switchEmbedder = object : dev.bongballe.data.embedding.TextEmbedder {
+      override suspend fun resolveDescriptor(allowDownload: Boolean) = mode
+      override suspend fun isAvailable(): Boolean = mode is dev.bongballe.data.embedding.EmbedderResolution.Ready
+      override suspend fun embed(
+        text: String,
+        task: dev.bongballe.data.embedding.EmbeddingTask,
+        title: String?,
+      ): FloatArray = FloatArray(256).apply { this[0] = 1f }
+    }
+    val testIndexer = DefaultDocumentIndexer(
+      fileStorage = trackingStorage,
+      extractor = testExtractor,
+      chunker = TextChunker(),
+      embedder = switchEmbedder,
+      store = store,
+      deadlineExtractor = DeadlineExtractor(),
+      duplicateDetector = DuplicateDetector(),
+      dossierClusterer = EmbeddingDossierClusterer(),
+      ioContext = Dispatchers.Unconfined,
+    )
+
+    val immediate = testIndexer.sync(
+      nowEpochMillis = 1_000L,
+      syncMode = dev.bongballe.libs.model.IndexSyncMode.IMMEDIATE,
+    )
+    assertThat(immediate.deferredCameraCount).isEqualTo(1)
+    assertThat(immediate.pendingOcrModelCount).isEqualTo(1)
+    assertThat(store.getDocument(DocumentId("Documents/locked.pdf"))?.metadata?.extractionStatus)
+      .isEqualTo(dev.bongballe.libs.model.ExtractionStatus.FAILED)
+    assertThat(store.getDocument(DocumentId("DCIM/Camera/IMG_001.jpg"))?.metadata?.extractionStatus)
+      .isEqualTo(dev.bongballe.libs.model.ExtractionStatus.PENDING)
+    assertThat(store.getDocument(DocumentId("DCIM/Screenshots/shot.png"))?.metadata?.extractionStatus)
+      .isEqualTo(dev.bongballe.libs.model.ExtractionStatus.PENDING)
+    // Unique-size OTHER binary must not be hashed.
+    assertThat(hashCalls).doesNotContain("Documents/unique.bin")
+
+    // User dossier survives legitimate reindex; transient error must NOT wipe existing vector index.
+    val userDossier = dev.bongballe.libs.model.Dossier(
+      id = "user-keep",
+      name = "My Vault",
+      documentIds = listOf(DocumentId("Documents/unique.bin")),
+      isPinned = true,
+      isUserRenamed = true,
+    )
+    store.replaceDossiers(listOf(userDossier))
+
+    mode = dev.bongballe.data.embedding.EmbedderResolution.TransientError(IllegalStateException("BUSY"))
+    org.junit.Assert.assertThrows(dev.bongballe.data.embedding.EmbedderTransientException::class.java) {
+      runBlocking { testIndexer.sync(nowEpochMillis = 2_000L) }
+    }
+    assertThat(store.readFingerprint()?.embedderSignature).isEqualTo("v1")
+    assertThat(store.getAllDocuments()).hasSize(4)
+
+    // Legitimate embedder change clears docs/chunks via clearIndexForReindex while preserving user dossiers.
+    mode = dev.bongballe.data.embedding.EmbedderResolution.Ready(
+      dev.bongballe.data.embedding.EmbedderDescriptor("v2", 256),
+    )
+    testIndexer.sync(nowEpochMillis = 3_000L, syncMode = dev.bongballe.libs.model.IndexSyncMode.FULL)
+    assertThat(store.readFingerprint()?.embedderSignature).isEqualTo("v2")
+    assertThat(store.getAllDossiers().map { it.id }).containsExactly("user-keep")
+
+    // Index dup_a.bin alone first so its stored sha256 is null (unique size), then modify dup_a.bin
+    // alongside a newly added same-size dup_b.bin to directly exercise the toProcessIds guard.
+    File(docsDir, "dup_a.bin").writeText("12345678")
+    testIndexer.sync(nowEpochMillis = 4_000L, syncMode = dev.bongballe.libs.model.IndexSyncMode.FULL)
+    assertThat(store.getDocument(DocumentId("Documents/dup_a.bin"))?.metadata?.sha256).isNull()
+
+    hashCalls.clear()
+    File(docsDir, "dup_a.bin").apply {
+      writeText("87654321")
+      setLastModified(9_000L)
+    }
+    File(docsDir, "dup_b.bin").writeText("abcdefgh")
+    testIndexer.sync(nowEpochMillis = 5_000L, syncMode = dev.bongballe.libs.model.IndexSyncMode.FULL)
+    assertThat(hashCalls.count { it == "Documents/dup_a.bin" }).isEqualTo(1)
+    assertThat(hashCalls.count { it == "Documents/dup_b.bin" }).isEqualTo(1)
+    assertThat(store.getDocument(DocumentId("Documents/dup_a.bin"))?.metadata?.sha256).isNotNull()
+  }
 }

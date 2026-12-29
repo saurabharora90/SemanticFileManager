@@ -19,6 +19,23 @@ data class EmbedderDescriptor(val modelSignature: String, val dimension: Int) {
 }
 
 /**
+ * Outcome of resolving the on-device embedding backend. Separating [Unavailable] (permanent
+ * incompatibility) from [TransientError] prevents callers from wiping an existing vector index
+ * during temporary AICore disconnects, `BUSY` responses, or deferred model downloads.
+ */
+sealed interface EmbedderResolution {
+  data class Ready(val descriptor: EmbedderDescriptor) : EmbedderResolution
+  data object Unavailable : EmbedderResolution
+  data class TransientError(val cause: Throwable? = null) : EmbedderResolution
+}
+
+/**
+ * Thrown by indexers when an existing vector index encounters a [EmbedderResolution.TransientError],
+ * signaling background workers to retry with backoff without clearing persisted vectors or user state.
+ */
+class EmbedderTransientException(message: String, cause: Throwable? = null) : RuntimeException(message, cause)
+
+/**
  * Thrown when an on-device embedding backend hits a transient battery/quota limit (such as
  * AICore `PER_APP_BATTERY_USE_QUOTA_EXCEEDED`), signaling `IndexWorker` to pause and reschedule
  * rather than silently mixing incompatible vector spaces.
@@ -28,10 +45,12 @@ class EmbeddingQuotaExceededException(message: String, val retryDelayMillis: Lon
 
 interface TextEmbedder {
   /**
-   * Resolves the active embedding backend and returns its [EmbedderDescriptor]. Callers that
-   * persist vectors must resolve this descriptor before reading or writing index fingerprints.
+   * Resolves the active embedding backend. Callers that persist vectors must pass
+   * `allowDownload = true` and inspect the [EmbedderResolution] before reading or modifying index
+   * fingerprints. Interactive query callers should pass `allowDownload = false` so queries never
+   * block on model downloads.
    */
-  suspend fun resolveDescriptor(): EmbedderDescriptor
+  suspend fun resolveDescriptor(allowDownload: Boolean = true): EmbedderResolution
 
   /** Lightweight availability check without triggering blocking model downloads. */
   suspend fun isAvailable(): Boolean

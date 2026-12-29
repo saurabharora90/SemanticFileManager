@@ -1,12 +1,15 @@
 package dev.bongballe.data.embedding
 
+import androidx.annotation.VisibleForTesting
 import java.util.Locale
 
 /**
  * Deterministic, zero-dependency feature-hashing embedder (word unigrams + character 3-grams)
- * producing unit L2-normalized vectors. Always returns a valid unit vector (never a zero vector)
- * so cosine HNSW indexes never observe `NaN` distances on blank or punctuation-only inputs.
+ * producing unit L2-normalized vectors. Intended strictly for JVM/unit tests and eval baselines;
+ * production binds [MlKitGenAiEmbedder] directly and falls back to BM25 keyword-only search when
+ * AICore is unavailable.
  */
+@VisibleForTesting
 class DeterministicHashEmbedder(val dimension: Int = DEFAULT_DIMENSION) : TextEmbedder {
 
   init {
@@ -18,7 +21,8 @@ class DeterministicHashEmbedder(val dimension: Int = DEFAULT_DIMENSION) : TextEm
     dimension = dimension,
   )
 
-  override suspend fun resolveDescriptor(): EmbedderDescriptor = descriptor
+  override suspend fun resolveDescriptor(allowDownload: Boolean): EmbedderResolution =
+    EmbedderResolution.Ready(descriptor)
 
   override suspend fun isAvailable(): Boolean = true
 
@@ -30,7 +34,7 @@ class DeterministicHashEmbedder(val dimension: Int = DEFAULT_DIMENSION) : TextEm
     }
     val vector = FloatArray(dimension)
     var sawFeature = false
-    val tokens = TOKEN_REGEX.findAll(combined.lowercase(Locale.US)).map { it.value }
+    val tokens = TOKEN_REGEX.findAll(combined.lowercase(Locale.ROOT)).map { it.value }
 
     for (token in tokens) {
       sawFeature = true

@@ -5,7 +5,7 @@
   "entities": [
     {
       "id": "1:512871213459036790",
-      "lastPropertyId": "6:4203521071753669619",
+      "lastPropertyId": "7:4499944486353212950",
       "name": "ChunkEntity",
       "properties": [
         {
@@ -42,6 +42,11 @@
           "indexId": "2:6803359073466075259",
           "type": 28,
           "flags": 8
+        },
+        {
+          "id": "7:4499944486353212950",
+          "name": "searchText",
+          "type": 9
         }
       ],
       "relations": []
