@@ -97,12 +97,63 @@ class DocxTextExtractorTest {
     }
   }
 
-  private fun writeDocx(name: String, documentXml: String): File {
+  @Test
+  fun headersAndFooters_areExtractedInOrderAndShareCumulativeByteCap() {
+    val headerXml = """
+      <?xml version="1.0" encoding="UTF-8"?>
+      <w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:p><w:r><w:t>Header Title</w:t></w:r></w:p>
+      </w:hdr>
+    """.trimIndent()
+    val docXml = """
+      <?xml version="1.0" encoding="UTF-8"?>
+      <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:body><w:p><w:r><w:t>Body Text</w:t></w:r></w:p></w:body>
+      </w:document>
+    """.trimIndent()
+    val footerXml = """
+      <?xml version="1.0" encoding="UTF-8"?>
+      <w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:p><w:r><w:t>Footer Confidential</w:t></w:r></w:p>
+      </w:ftr>
+    """.trimIndent()
+
+    val docx = writeZipEntries(
+      "with_hf.docx",
+      linkedMapOf(
+        "word/footer1.xml" to footerXml,
+        "word/document.xml" to docXml,
+        "word/header1.xml" to headerXml,
+      ),
+    )
+
+    val text = extractor.extractPages(docx).single().text
+    assertThat(text).isEqualTo("Header Title\nBody Text\nFooter Confidential")
+
+    val headerPad = "<w:hdr xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">" +
+      "<w:p><w:r><w:t>${"h".repeat(600)}</w:t></w:r></w:p></w:hdr>"
+    val bodyPad = "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">" +
+      "<w:body><w:p><w:r><w:t>${"b".repeat(600)}</w:t></w:r></w:p></w:body></w:document>"
+    val combinedBomb = writeZipEntries(
+      "combined_bomb.docx",
+      linkedMapOf("word/header1.xml" to headerPad, "word/document.xml" to bodyPad),
+    )
+    assertThrows(IOException::class.java) {
+      DocxTextExtractor(maxXmlBytes = 1_024L).extractPages(combinedBomb)
+    }
+  }
+
+  private fun writeDocx(name: String, documentXml: String): File =
+    writeZipEntries(name, mapOf("word/document.xml" to documentXml))
+
+  private fun writeZipEntries(name: String, entries: Map<String, String>): File {
     val file = tempFolder.newFile(name)
     ZipOutputStream(FileOutputStream(file)).use { zip ->
-      zip.putNextEntry(ZipEntry("word/document.xml"))
-      zip.write(documentXml.toByteArray(Charsets.UTF_8))
-      zip.closeEntry()
+      for ((entryName, content) in entries) {
+        zip.putNextEntry(ZipEntry(entryName))
+        zip.write(content.toByteArray(Charsets.UTF_8))
+        zip.closeEntry()
+      }
     }
     return file
   }

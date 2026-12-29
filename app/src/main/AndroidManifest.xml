@@ -58,6 +58,10 @@
       android:foregroundServiceType="dataSync"
       tools:node="merge" />
 
+    <meta-data
+      android:name="com.google.mlkit.vision.DEPENDENCIES"
+      android:value="ocr" />
+
     <!-- Strip ML Kit / Google datatransport telemetry components for strict offline guarantee. -->
     <service
       android:name="com.google.android.datatransport.runtime.backends.TransportBackendDiscovery"

@@ -23,7 +23,12 @@ dependencies {
   implementation(libs.androidx.exifinterface)
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.logcat)
-  implementation(libs.mlkit.text.recognition)
+  implementation(libs.play.services.base)
+  implementation(libs.play.services.mlkit.text.recognition)
+  implementation(libs.play.services.mlkit.text.recognition.chinese)
+  implementation(libs.play.services.mlkit.text.recognition.devanagari)
+  implementation(libs.play.services.mlkit.text.recognition.japanese)
+  implementation(libs.play.services.mlkit.text.recognition.korean)
 
   testImplementation(libs.bundles.common.test)
   testImplementation(libs.robolectric)

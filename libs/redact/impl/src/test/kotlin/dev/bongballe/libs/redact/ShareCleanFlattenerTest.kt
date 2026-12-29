@@ -63,11 +63,14 @@ class ShareCleanFlattenerTest {
   }
 
   @Test
-  fun computePdfPagePoints_scalesHighDpiBitmapsToStandardPoints() {
-    // 200 DPI US Letter (1700x2200 px) scales down to <= 792 pt long edge.
-    val (w, h) = DefaultShareCleanFlattener.computePdfPagePoints(1700, 2200)
-    assertThat(h).isEqualTo(792)
-    assertThat(w).isEqualTo(612)
+  fun computePdfPagePoints_scalesHighDpiBitmapsToA4LongEdge() {
+    // High-DPI portrait page scales down to <= 842 pt long edge preserving aspect ratio.
+    val (w, h) = DefaultShareCleanFlattener.computePdfPagePoints(1654, 2339)
+    assertThat(h).isEqualTo(842)
+    assertThat(w).isEqualTo(595)
+
+    // Invalid dimensions fall back to ISO A4 points (595x842).
+    assertThat(DefaultShareCleanFlattener.computePdfPagePoints(0, 0)).isEqualTo(595 to 842)
 
     // Small bitmap keeps original dimensions.
     assertThat(DefaultShareCleanFlattener.computePdfPagePoints(400, 500)).isEqualTo(400 to 500)
@@ -105,10 +108,11 @@ class ShareCleanFlattenerTest {
       regionsByPage = mapOf(1 to listOf(NormalizedRect(0.1f, 0.1f, 0.5f, 0.5f))),
       outputFile = outFile,
       watermark = WatermarkConfig("CONFIDENTIAL"),
+      pageSizesPt = mapOf(1 to (595 to 842)),
     )
 
     assertThat(renderedPages).containsExactly(1, 2).inOrder()
-    assertThat(writtenPages).containsExactly(Triple(1, 80, 100), Triple(2, 80, 100)).inOrder()
+    assertThat(writtenPages).containsExactly(Triple(1, 595, 842), Triple(2, 80, 100)).inOrder()
     assertThat(page1RedactedPixel).isEqualTo(Color.BLACK)
     assertThat(outFile.length()).isGreaterThan(0L)
 

@@ -134,5 +134,77 @@
   {
     "text": "DE89 3704 0044 0532 0130 00",
     "expectedKind": "ACCOUNT_OR_ROUTING"
+  },
+  {
+    "text": "Call +44 20 7946 0958",
+    "expectedKind": "PHONE"
+  },
+  {
+    "text": "Mobile +91 98765 43210",
+    "expectedKind": "PHONE"
+  },
+  {
+    "text": "Berlin +49 30 901820",
+    "expectedKind": "PHONE"
+  },
+  {
+    "text": "Tokyo +81 3 5550 1234",
+    "expectedKind": "PHONE"
+  },
+  {
+    "text": "Tel: 020 7946 0958",
+    "expectedKind": "PHONE"
+  },
+  {
+    "text": "IFSC: HDFC0001234",
+    "expectedKind": "ACCOUNT_OR_ROUTING"
+  },
+  {
+    "text": "SWIFT: DEUTDEFF500",
+    "expectedKind": "ACCOUNT_OR_ROUTING"
+  },
+  {
+    "text": "Sort code: 12-34-56",
+    "expectedKind": "ACCOUNT_OR_ROUTING"
+  },
+  {
+    "text": "Passport # N8123456",
+    "expectedKind": "NATIONAL_ID"
+  },
+  {
+    "text": "Aadhaar: 2345 6789 0123",
+    "expectedKind": "NATIONAL_ID"
+  },
+  {
+    "text": "Passport application guide",
+    "expectedKind": null
+  },
+  {
+    "text": "SWIFT transfer instructions",
+    "expectedKind": null
+  },
+  {
+    "text": "Tel: 2027-03-15",
+    "expectedKind": null
+  },
+  {
+    "text": "NINO: QQ 12 34 56 C",
+    "expectedKind": "NATIONAL_ID"
+  },
+  {
+    "text": "SIN: 123 456 789",
+    "expectedKind": "NATIONAL_ID"
+  },
+  {
+    "text": "Passport: P12345",
+    "expectedKind": "NATIONAL_ID"
+  },
+  {
+    "text": "Transit: 01234",
+    "expectedKind": "ACCOUNT_OR_ROUTING"
+  },
+  {
+    "text": "BSB: 062 000",
+    "expectedKind": "ACCOUNT_OR_ROUTING"
   }
 ]

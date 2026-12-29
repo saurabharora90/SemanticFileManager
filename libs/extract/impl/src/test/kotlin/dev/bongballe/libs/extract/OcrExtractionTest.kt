@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Rect
 import androidx.core.graphics.createBitmap
+import androidx.core.graphics.get
 import com.google.common.truth.Truth.assertThat
 import dev.bongballe.libs.model.DocumentPage
 import dev.bongballe.libs.model.DocumentType
@@ -30,24 +31,32 @@ class OcrExtractionTest {
   private class FakeOcrRecognizer(private val response: (Bitmap) -> OcrResult) : OcrRecognizer {
     var invocationCount = 0
       private set
+    val fallbackFlags = mutableListOf<Boolean>()
 
-    override suspend fun recognize(bitmap: Bitmap): OcrResult {
+    override suspend fun recognize(bitmap: Bitmap, allowScriptFallback: Boolean): OcrResult {
       invocationCount++
+      fallbackFlags.add(allowScriptFallback)
       return response(bitmap)
     }
   }
 
   @Test
-  fun screenshotAndDocumentImages_runOcrWhileColorfulPhotosAreSkipped(): Unit = runBlocking {
+  fun allImages_runOcrAndReturnEmptyWhenNoTextFound(): Unit = runBlocking {
     val screenshotsDir = tempFolder.newFolder("Pictures", "Screenshots")
     val screenshot = writeSolidPng(File(screenshotsDir, "receipt.png"), width = 300, height = 200, color = Color.RED)
     val cameraDir = tempFolder.newFolder("DCIM", "Camera")
-    val landscapePhoto =
-      writeSolidPng(File(cameraDir, "sunset.png"), width = 300, height = 200, color = Color.rgb(255, 80, 0))
-    val whiteScan = writeSolidPng(File(cameraDir, "scan.png"), width = 300, height = 200, color = Color.WHITE)
+    val colorfulIdPhoto =
+      writeSolidPng(File(cameraDir, "id_on_desk.png"), width = 300, height = 200, color = Color.rgb(255, 80, 0))
+    val blankPhoto = writeSolidPng(File(cameraDir, "sky.png"), width = 300, height = 200, color = Color.BLUE)
 
     val box = TextBox(text = "$42.50", bounds = NormalizedRect(0.2f, 0.2f, 0.5f, 0.3f))
-    val fakeOcr = FakeOcrRecognizer { OcrResult("Total $42.50", listOf(box)) }
+    val fakeOcr = FakeOcrRecognizer { bitmap ->
+      if (bitmap[0, 0] == Color.BLUE) {
+        OcrResult.EMPTY
+      } else {
+        OcrResult("Total $42.50", listOf(box))
+      }
+    }
     val extractor = DefaultDocumentExtractor(
       pdfExtractor = PdfTextExtractor(fakeOcr),
       docxExtractor = DocxTextExtractor(),
@@ -56,23 +65,162 @@ class OcrExtractionTest {
       ioContext = Dispatchers.Unconfined,
     )
 
-    // Screenshots always run OCR regardless of color.
     val screenshotPages = extractor.extractPages(screenshot, DocumentType.IMAGE)
     assertThat(screenshotPages).hasSize(1)
     assertThat(screenshotPages[0].textBoxes).containsExactly(box)
 
-    // White document scan passes heuristic and runs OCR.
-    assertThat(extractor.extractPages(whiteScan, DocumentType.IMAGE)).hasSize(1)
+    // Colorful non-screenshot camera photo (e.g., ID on a desk) now runs OCR directly.
+    val cameraPages = extractor.extractPages(colorfulIdPhoto, DocumentType.IMAGE)
+    assertThat(cameraPages).hasSize(1)
+    assertThat(cameraPages[0].textBoxes).containsExactly(box)
 
-    // Saturated non-screenshot camera photo is skipped by doc-vs-photo heuristic.
-    assertThat(extractor.extractPages(landscapePhoto, DocumentType.IMAGE)).isEmpty()
-    assertThat(fakeOcr.invocationCount).isEqualTo(2)
-
-    // Explicit Share Clean redaction layout bypasses the photo filter.
-    val forcedLayout = extractor.extractPageLayoutForRedaction(landscapePhoto, DocumentType.IMAGE, pageNumber = 1)
-    assertThat(forcedLayout?.textBoxes).containsExactly(box)
+    // Blank OCR result produces no DocumentPage.
+    assertThat(extractor.extractPages(blankPhoto, DocumentType.IMAGE)).isEmpty()
     assertThat(fakeOcr.invocationCount).isEqualTo(3)
+    assertThat(fakeOcr.fallbackFlags).containsExactly(false, false, false).inOrder()
+
+    // Share Clean layout extraction allows fallback to Latin for immediate redaction.
+    val forcedLayout = extractor.extractPageLayoutForRedaction(colorfulIdPhoto, DocumentType.IMAGE, pageNumber = 1)
+    assertThat(forcedLayout?.textBoxes).containsExactly(box)
+    assertThat(fakeOcr.invocationCount).isEqualTo(4)
+    assertThat(fakeOcr.fallbackFlags.last()).isTrue()
   }
+
+  @Test
+  fun resolveOcrScript_selectsMatchingScriptFromLocalePriorityOrder() {
+    assertThat(resolveOcrScript(listOf(java.util.Locale.forLanguageTag("en-US")))).isEqualTo(OcrScript.LATIN)
+    assertThat(resolveOcrScript(listOf(java.util.Locale.forLanguageTag("hi-IN")))).isEqualTo(OcrScript.DEVANAGARI)
+    assertThat(resolveOcrScript(listOf(java.util.Locale.forLanguageTag("mr-IN")))).isEqualTo(OcrScript.DEVANAGARI)
+    assertThat(resolveOcrScript(listOf(java.util.Locale.forLanguageTag("zh-Hans-CN")))).isEqualTo(OcrScript.CHINESE)
+    assertThat(resolveOcrScript(listOf(java.util.Locale.forLanguageTag("ja-JP")))).isEqualTo(OcrScript.JAPANESE)
+    assertThat(resolveOcrScript(listOf(java.util.Locale.forLanguageTag("ko-KR")))).isEqualTo(OcrScript.KOREAN)
+    assertThat(
+      resolveOcrScript(
+        listOf(
+          java.util.Locale.forLanguageTag("en-GB"),
+          java.util.Locale.forLanguageTag("ja-JP"),
+        ),
+      ),
+    ).isEqualTo(OcrScript.JAPANESE)
+    assertThat(resolveOcrScript(emptyList())).isEqualTo(OcrScript.LATIN)
+  }
+
+  @Test
+  fun mlKitOcrRecognizer_requestsInstallOnceThrowsWhenNoFallbackAndFallsBackWhenAllowed(): Unit = runBlocking {
+    com.google.mlkit.common.sdkinternal.MlKitContext.initializeIfNeeded(
+      org.robolectric.RuntimeEnvironment.getApplication(),
+    )
+    var currentLocale = "hi-IN"
+    val calledScripts = mutableListOf<OcrScript>()
+    val installRequests = mutableListOf<OcrScript>()
+    var pendingDevanagariFailure: (() -> Unit)? = null
+    var failLatin = false
+
+    val recognizer = MlKitOcrRecognizer(
+      localesProvider = { listOf(java.util.Locale.forLanguageTag(currentLocale)) },
+      clientFactory = { script ->
+        fakeTextRecognizer {
+          calledScripts.add(script)
+          when {
+            script == OcrScript.DEVANAGARI ->
+              com.google.android.gms.tasks.Tasks.forException(
+                com.google.mlkit.common.MlKitException(
+                  "Model not downloaded",
+                  com.google.mlkit.common.MlKitException.UNAVAILABLE,
+                ),
+              )
+            script == OcrScript.LATIN && failLatin ->
+              com.google.android.gms.tasks.Tasks.forException(
+                com.google.mlkit.common.MlKitException(
+                  "Latin unavailable",
+                  com.google.mlkit.common.MlKitException.UNAVAILABLE,
+                ),
+              )
+            else ->
+              com.google.android.gms.tasks.Tasks.forResult(
+                com.google.mlkit.vision.text.Text(
+                  "Result for $script",
+                  emptyList<com.google.mlkit.vision.text.Text.TextBlock>(),
+                ),
+              )
+          }
+        }
+      },
+      moduleInstallRequester = { script, _, onFailure ->
+        installRequests.add(script)
+        if (script == OcrScript.DEVANAGARI && installRequests.count { it == OcrScript.DEVANAGARI } == 1) {
+          // Simulate transient failure on first Devanagari install request only on second pass below.
+          pendingDevanagariFailure = onFailure
+        }
+      },
+    )
+
+    val bitmap = createBitmap(32, 32).apply { eraseColor(Color.WHITE) }
+    try {
+      // Indexing call (allowScriptFallback = false) throws instead of caching degraded Latin OCR.
+      val indexingError = try {
+        recognizer.recognize(bitmap, allowScriptFallback = false)
+        null
+      } catch (e: OcrUnavailableException) {
+        e
+      }
+      assertThat(indexingError).isNotNull()
+      assertThat(indexingError?.scriptName).isEqualTo(OcrScript.DEVANAGARI.name)
+      assertThat(calledScripts).containsExactly(OcrScript.DEVANAGARI)
+      assertThat(installRequests).containsExactly(OcrScript.DEVANAGARI)
+
+      // Interactive Share Clean (allowScriptFallback = true) falls back to Latin without duplicate install request.
+      calledScripts.clear()
+      val fallbackResult = recognizer.recognize(bitmap, allowScriptFallback = true)
+      assertThat(calledScripts).containsExactly(OcrScript.DEVANAGARI, OcrScript.LATIN).inOrder()
+      assertThat(fallbackResult.text).isEqualTo("Result for LATIN")
+      assertThat(installRequests).containsExactly(OcrScript.DEVANAGARI)
+
+      // After a transient install failure callback fires, a subsequent call retries the module install request.
+      pendingDevanagariFailure?.invoke()
+      pendingDevanagariFailure = null
+      calledScripts.clear()
+      recognizer.recognize(bitmap, allowScriptFallback = true)
+      assertThat(installRequests).containsExactly(OcrScript.DEVANAGARI, OcrScript.DEVANAGARI).inOrder()
+
+      // If Latin fallback also throws MlKitException, wrap as OcrUnavailableException and request install.
+      failLatin = true
+      val doubleFailure = try {
+        recognizer.recognize(bitmap, allowScriptFallback = true)
+        null
+      } catch (e: OcrUnavailableException) {
+        e
+      }
+      assertThat(doubleFailure?.scriptName).isEqualTo(OcrScript.LATIN.name)
+      assertThat(installRequests).containsExactly(OcrScript.DEVANAGARI, OcrScript.DEVANAGARI, OcrScript.LATIN).inOrder()
+
+      // Dynamic locale change selects the new script immediately without recreating recognizer.
+      failLatin = false
+      currentLocale = "ja-JP"
+      calledScripts.clear()
+      val japaneseResult = recognizer.recognize(bitmap, allowScriptFallback = false)
+      assertThat(calledScripts).containsExactly(OcrScript.JAPANESE)
+      assertThat(japaneseResult.text).isEqualTo("Result for JAPANESE")
+    } finally {
+      bitmap.recycle()
+      recognizer.close()
+    }
+  }
+
+  private fun fakeTextRecognizer(
+    onProcess: () -> com.google.android.gms.tasks.Task<com.google.mlkit.vision.text.Text>,
+  ): com.google.mlkit.vision.text.TextRecognizer =
+    object : com.google.mlkit.vision.text.TextRecognizer {
+      override fun getOptionalFeatures(): Array<com.google.android.gms.common.Feature> = emptyArray()
+      override fun getDetectorType(): Int = 0
+      override fun process(image: com.google.mlkit.vision.common.InputImage) = onProcess()
+      override fun process(image: com.google.android.odml.image.MlImage) = error("Unused")
+      override fun process(p0: Bitmap, p1: Int) = error("Unused")
+      override fun process(p0: android.media.Image, p1: Int) = error("Unused")
+      override fun process(p0: android.media.Image, p1: Int, p2: android.graphics.Matrix) = error("Unused")
+      override fun process(p0: java.nio.ByteBuffer, p1: Int, p2: Int, p3: Int, p4: Int) = error("Unused")
+      override fun close() = Unit
+    }
 
   @Test
   fun pdfExtractor_fallsBackToOcrOnBlankTextLayerPageAndSupportsRedactionLayout(): Unit = runBlocking {
@@ -135,7 +283,7 @@ class OcrExtractionTest {
     assertThat(MlKitOcrRecognizer.normalizeBoundingBox(Rect(10, 10, 10, 20), 400, 200)).isNull()
 
     // Closing an unused MlKitOcrRecognizer must not initialize ML Kit or throw.
-    MlKitOcrRecognizer().close()
+    MlKitOcrRecognizer(org.robolectric.RuntimeEnvironment.getApplication()).close()
   }
 
   @Test

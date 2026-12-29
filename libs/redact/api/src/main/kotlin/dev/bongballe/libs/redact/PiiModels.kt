@@ -8,6 +8,7 @@ enum class PiiKind {
   EMAIL,
   PHONE,
   ACCOUNT_OR_ROUTING,
+  NATIONAL_ID,
   ADDRESS,
 }
 
