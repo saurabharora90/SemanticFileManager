@@ -48,11 +48,11 @@ import dev.bongballe.semanticfilemanager.navigation.TopLevelTab
 fun AppShell(
   navigationState: AppNavigationState,
   indexProgress: IndexProgress,
-  isOfflineVerified: Boolean,
   onOpenCommandSearch: () -> Unit,
   onInspectPermissions: () -> Unit,
   filesContent: @Composable (PaddingValues, () -> Unit, Modifier) -> Unit,
   modifier: Modifier = Modifier,
+  onScanPhotosNow: () -> Unit = {},
   hideBottomChrome: Boolean = false,
 ) {
   val colors = MaterialTheme.colorScheme
@@ -84,6 +84,7 @@ fun AppShell(
           indexProgress = indexProgress,
           contentPadding = innerPadding,
           onOpenSettings = { navigationState.navigate(AppRoute.Settings) },
+          onScanPhotosNow = onScanPhotosNow,
           modifier = Modifier
             .fillMaxSize()
             .consumeWindowInsets(innerPadding),
@@ -100,7 +101,6 @@ fun AppShell(
       }
       entry<AppRoute.Settings> {
         SettingsScreen(
-          isOfflineVerified = isOfflineVerified,
           onBack = { navigationState.goBack() },
           onInspectPermissions = onInspectPermissions,
           modifier = Modifier
@@ -211,6 +211,7 @@ internal fun NowTabContent(
   contentPadding: PaddingValues,
   onOpenSettings: () -> Unit,
   modifier: Modifier = Modifier,
+  onScanPhotosNow: () -> Unit = {},
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
@@ -230,6 +231,7 @@ internal fun NowTabContent(
     item {
       IndexStatusCard(
         indexProgress = indexProgress,
+        onScanPhotosNow = onScanPhotosNow,
         modifier = Modifier.padding(horizontal = 16.dp),
       )
     }
@@ -265,6 +267,7 @@ internal fun NowTabContent(
 @Composable
 private fun IndexStatusCard(
   indexProgress: IndexProgress,
+  onScanPhotosNow: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val colors = MaterialTheme.colorScheme
@@ -312,7 +315,12 @@ private fun IndexStatusCard(
           )
         }
         is IndexProgress.Indexing -> {
-          Text(text = "Indexing files on-device", style = typography.titleLargeEmphasized)
+          val title = if (indexProgress.isFullMediaPass) {
+            "Indexing photos & documents"
+          } else {
+            "Indexing local documents"
+          }
+          Text(text = title, style = typography.titleLargeEmphasized)
           val fileLabel = indexProgress.currentDocumentName?.let { " ($it)" }.orEmpty()
           Text(
             text = "${indexProgress.processedCount} of ${indexProgress.totalCount}$fileLabel",
@@ -326,11 +334,45 @@ private fun IndexStatusCard(
           )
         }
         is IndexProgress.Completed -> {
-          Text(text = "Index up to date", style = typography.titleLargeEmphasized)
+          val hasDeferredWork = indexProgress.deferredCameraCount > 0 || indexProgress.pendingOcrModelCount > 0
+          val title = if (hasDeferredWork) "Documents up to date" else "Index up to date"
+          Text(text = title, style = typography.titleLargeEmphasized)
           Text(
             text = "${indexProgress.indexedCount} indexed · ${indexProgress.skippedCount} unchanged",
             style = typography.bodyMedium,
           )
+          if (hasDeferredWork) {
+            val detailParts = buildList {
+              if (indexProgress.deferredCameraCount > 0) {
+                val noun = if (indexProgress.deferredCameraCount == 1) "photo" else "photos"
+                add(
+                  "${indexProgress.deferredCameraCount} camera $noun queued to scan while charging and idle.",
+                )
+              }
+              if (indexProgress.pendingOcrModelCount > 0) {
+                val noun = if (indexProgress.pendingOcrModelCount == 1) "file" else "files"
+                add(
+                  "${indexProgress.pendingOcrModelCount} $noun waiting for an on-device OCR model download.",
+                )
+              }
+            }
+            Text(
+              text = detailParts.joinToString(" "),
+              style = typography.bodyMedium,
+            )
+            if (indexProgress.deferredCameraCount > 0) {
+              Spacer(modifier = Modifier.height(2.dp))
+              SfmOutlinedButton(
+                onClick = onScanPhotosNow,
+                contentColor = contentColor,
+              ) {
+                Text(
+                  text = "Scan photos now",
+                  style = typography.labelLargeEmphasized,
+                )
+              }
+            }
+          }
         }
         is IndexProgress.Failed -> {
           Text(text = "Indexing paused", style = typography.titleLargeEmphasized)
@@ -343,7 +385,6 @@ private fun IndexStatusCard(
 
 @Composable
 internal fun SettingsScreen(
-  isOfflineVerified: Boolean,
   onBack: () -> Unit,
   onInspectPermissions: () -> Unit,
   modifier: Modifier = Modifier,
@@ -351,8 +392,8 @@ internal fun SettingsScreen(
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
 
-  val heroContainer = if (isOfflineVerified) colors.primaryContainer else colors.errorContainer
-  val heroContent = if (isOfflineVerified) colors.onPrimaryContainer else colors.onErrorContainer
+  val heroContainer = colors.primaryContainer
+  val heroContent = colors.onPrimaryContainer
 
   Column(
     modifier = modifier
@@ -391,16 +432,13 @@ internal fun SettingsScreen(
             )
           }
           Text(
-            text = if (isOfflineVerified) "100% Offline Verified" else "Network permission detected",
+            text = "On-device privacy",
             style = typography.titleLargeEmphasized,
           )
         }
         Text(
-          text = if (isOfflineVerified) {
-            "No INTERNET permission requested. 0 bytes sent."
-          } else {
-            "Inspect permissions to verify app network access."
-          },
+          text = "Your files, OCR text, and local index stay on this device. " +
+            "Cloud backup is disabled and documents are never uploaded.",
           style = typography.bodyMedium,
         )
         Spacer(modifier = Modifier.height(2.dp))
@@ -433,7 +471,9 @@ internal fun SettingsScreen(
             style = typography.titleMediumEmphasized,
           )
           Text(
-            text = "Per-folder AI exclusions, OCR toggles, and local index inspection will live here.",
+            text = "Documents and screenshots index right away; camera photos scan while charging " +
+              "and idle. Per-folder AI exclusions, multi-script on-device OCR " +
+              "(Latin, Devanagari, Chinese, Japanese, Korean), and local index controls will live here.",
             style = typography.bodyMedium,
             color = colors.onSurfaceVariant,
           )

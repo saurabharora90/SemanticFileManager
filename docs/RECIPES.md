@@ -126,12 +126,15 @@ ParcelFileDescriptor.open(file, MODE_READ_ONLY).use { fd ->
 }
 ```
 Index large PDFs in batches (for example, 25 pages) so memory stays flat. When a PDF page has no
-text layer (scanned PDF), render it to a `Bitmap` via `PdfRenderer` and pass it to bundled offline
-OCR.
+text layer (scanned PDF), render it to a `Bitmap` via `PdfRenderer` and pass it to on-device
+Play Services OCR.
 
-**Offline OCR (Screenshots & Scanned PDFs):**
-- Use the **bundled** ML Kit Text Recognition artifact (`com.google.mlkit:text-recognition`, Latin
-  model bundled offline — never the unbundled Play Services variant).
+**On-Device Multi-Script OCR (All Images & Scanned PDFs):**
+- Use **Play Services** ML Kit Text Recognition v2 (`com.google.android.gms:play-services-mlkit-text-recognition`
+  for Latin and `text-recognition-devanagari` / `chinese` / `japanese` / `korean`) with manifest
+  meta-data `com.google.mlkit.vision.DEPENDENCIES=ocr` and `ModuleInstallClient` for non-Latin scripts.
+- Strip `com.google.android.datatransport.runtime.*` components in `AndroidManifest.xml` so ML Kit
+  Clearcut telemetry cannot run.
 - `TextRecognizer.process(InputImage.fromBitmap(bitmap, 0))` returns both text and word/line
   `Rect` bounding boxes needed for **Share Clean**.
 

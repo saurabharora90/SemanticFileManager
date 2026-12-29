@@ -7,11 +7,13 @@ import androidx.work.Constraints
 import androidx.work.Data
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequest
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import dev.bongballe.data.index.DocumentIndexer
 import dev.bongballe.data.index.IndexSyncTrigger
+import dev.bongballe.libs.model.IndexSyncMode
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.BindingContainer
 import dev.zacsweers.metro.Binds
@@ -46,6 +48,8 @@ class IndexWorkScheduler(private val context: Context, private val documentIndex
     val input =
       Data.Builder()
         .putBoolean(IndexWorker.INPUT_RESCHEDULE_OBSERVER, false)
+        .putBoolean(IndexWorker.INPUT_ENSURE_OBSERVER, false)
+        .putString(IndexWorker.INPUT_SYNC_MODE, IndexSyncMode.IMMEDIATE.name)
         .putStringArray(IndexWorker.INPUT_EXCLUDED_DIRS, excludedRelativeDirs.toTypedArray())
         .build()
 
@@ -60,6 +64,26 @@ class IndexWorkScheduler(private val context: Context, private val documentIndex
       .enqueueUniqueWork(UNIQUE_IMMEDIATE_SYNC, policy, request)
   }
 
+  fun enqueueFullSync(excludedRelativeDirs: Set<String> = emptySet()) {
+    val input =
+      Data.Builder()
+        .putBoolean(IndexWorker.INPUT_RESCHEDULE_OBSERVER, false)
+        .putBoolean(IndexWorker.INPUT_ENSURE_OBSERVER, false)
+        .putString(IndexWorker.INPUT_SYNC_MODE, IndexSyncMode.FULL.name)
+        .putStringArray(IndexWorker.INPUT_EXCLUDED_DIRS, excludedRelativeDirs.toTypedArray())
+        .build()
+
+    val request =
+      OneTimeWorkRequestBuilder<IndexWorker>()
+        .setInputData(input)
+        .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, BACKOFF_DELAY_MINUTES, TimeUnit.MINUTES)
+        .build()
+
+    logcat(LogPriority.DEBUG) { "Enqueuing manual full media sync (excludedDirs=${excludedRelativeDirs.size})" }
+    WorkManager.getInstance(context)
+      .enqueueUniqueWork(UNIQUE_MANUAL_FULL_SYNC, ExistingWorkPolicy.KEEP, request)
+  }
+
   @android.annotation.SuppressLint("IdleBatteryChargingConstraints")
   fun schedulePeriodicSync() {
     val constraints =
@@ -68,17 +92,49 @@ class IndexWorkScheduler(private val context: Context, private val documentIndex
         .setRequiresDeviceIdle(true)
         .build()
 
+    val input =
+      Data.Builder()
+        .putBoolean(IndexWorker.INPUT_RESCHEDULE_OBSERVER, false)
+        .putBoolean(IndexWorker.INPUT_ENSURE_OBSERVER, true)
+        .putString(IndexWorker.INPUT_SYNC_MODE, IndexSyncMode.FULL.name)
+        .build()
+
     val request =
       PeriodicWorkRequestBuilder<IndexWorker>(PERIODIC_INTERVAL_HOURS, TimeUnit.HOURS)
         .setConstraints(constraints)
+        .setInputData(input)
         .build()
 
-    logcat(LogPriority.DEBUG) { "Scheduling periodic sync (every ${PERIODIC_INTERVAL_HOURS}h, charging+idle)" }
+    logcat(LogPriority.DEBUG) { "Scheduling periodic sync (every ${PERIODIC_INTERVAL_HOURS}h, charging+idle, UPDATE)" }
     WorkManager.getInstance(context)
-      .enqueueUniquePeriodicWork(UNIQUE_PERIODIC_SYNC, ExistingPeriodicWorkPolicy.KEEP, request)
+      .enqueueUniquePeriodicWork(UNIQUE_PERIODIC_SYNC, ExistingPeriodicWorkPolicy.UPDATE, request)
   }
 
-  fun scheduleMediaStoreObserver() {
+  /**
+   * Ensures a MediaStore observer is armed without replacing or chaining onto an existing one.
+   * Safe to call repeatedly from `MainActivity` resume and periodic self-heal runs.
+   */
+  fun ensureMediaStoreObserverScheduled() {
+    logcat(LogPriority.DEBUG) { "Ensuring MediaStore observer sync (KEEP)" }
+    WorkManager.getInstance(context)
+      .enqueueUniqueWork(UNIQUE_MEDIA_OBSERVER, ExistingWorkPolicy.KEEP, buildMediaStoreObserverRequest())
+  }
+
+  /**
+   * Re-arms the MediaStore observer after an observer-triggered [IndexWorker] run completes.
+   * Call only from inside [IndexWorker] to avoid chaining duplicate observers.
+   */
+  fun rescheduleMediaStoreObserver() {
+    logcat(LogPriority.DEBUG) { "Rescheduling MediaStore observer sync (APPEND_OR_REPLACE)" }
+    WorkManager.getInstance(context)
+      .enqueueUniqueWork(
+        UNIQUE_MEDIA_OBSERVER,
+        ExistingWorkPolicy.APPEND_OR_REPLACE,
+        buildMediaStoreObserverRequest(),
+      )
+  }
+
+  private fun buildMediaStoreObserverRequest(): OneTimeWorkRequest {
     val constraints =
       Constraints.Builder()
         .addContentUriTrigger(MediaStore.Files.getContentUri("external"), true)
@@ -89,22 +145,19 @@ class IndexWorkScheduler(private val context: Context, private val documentIndex
     val input =
       Data.Builder()
         .putBoolean(IndexWorker.INPUT_RESCHEDULE_OBSERVER, true)
+        .putString(IndexWorker.INPUT_SYNC_MODE, IndexSyncMode.IMMEDIATE.name)
         .build()
 
-    val request =
-      OneTimeWorkRequestBuilder<IndexWorker>()
-        .setConstraints(constraints)
-        .setInputData(input)
-        .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, BACKOFF_DELAY_MINUTES, TimeUnit.MINUTES)
-        .build()
-
-    logcat(LogPriority.DEBUG) { "Scheduling MediaStore observer sync" }
-    WorkManager.getInstance(context)
-      .enqueueUniqueWork(UNIQUE_MEDIA_OBSERVER, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+    return OneTimeWorkRequestBuilder<IndexWorker>()
+      .setConstraints(constraints)
+      .setInputData(input)
+      .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, BACKOFF_DELAY_MINUTES, TimeUnit.MINUTES)
+      .build()
   }
 
   companion object {
     const val UNIQUE_IMMEDIATE_SYNC = "semantic_index_immediate_sync"
+    const val UNIQUE_MANUAL_FULL_SYNC = "semantic_index_manual_full_sync"
     const val UNIQUE_PERIODIC_SYNC = "semantic_index_periodic_sync"
     const val UNIQUE_MEDIA_OBSERVER = "semantic_index_media_observer"
     private const val PERIODIC_INTERVAL_HOURS = 12L

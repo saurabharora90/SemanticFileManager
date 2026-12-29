@@ -85,15 +85,15 @@ fun OnboardingScreen(
         iconContainerColor = colors.primary,
         iconTint = colors.onPrimary,
         title = "All files access",
-        description = "Required to manage Downloads, Documents, Screenshots, and WhatsApp files.",
+        description = "Required to browse, search, and organize files across your device storage.",
       )
       Spacer(modifier = Modifier.height(12.dp))
       PermissionRationaleCard(
         iconRes = R.drawable.ic_shield_check,
         iconContainerColor = colors.primaryContainer,
         iconTint = colors.onPrimaryContainer,
-        title = "No internet permission",
-        description = "This app cannot connect to the web. Nothing ever leaves your device.",
+        title = "Private on-device AI",
+        description = "Your files and extracted text stay on your device. Documents are never uploaded.",
       )
       Spacer(modifier = Modifier.height(28.dp))
       SfmPrimaryButton(
@@ -305,14 +305,14 @@ private fun PermissionsExplainerSheetContent(
       style = typography.headlineSmallEmphasized,
     )
     ExplainerItem(
-      title = "Local folders we read",
-      body = "Documents, Download, Pictures/Screenshots, DCIM/Screenshots, and messaging media " +
-        "under Android/media (WhatsApp and Telegram). Private app data folders are never accessed.",
+      title = "Files on your device",
+      body = "Scans shared storage on your device so you can browse and search all your files, " +
+        "skipping Android/data, Android/obb, and hidden system folders.",
     )
     ExplainerItem(
-      title = "Verifiably offline",
-      body = "The android.permission.INTERNET permission is stripped from the app manifest. " +
-        "You can verify this anytime in Settings or Android App Info.",
+      title = "Documents stay on device",
+      body = "Indexing, OCR, search, and redaction run locally on your device. " +
+        "Cloud backup is disabled and your documents are never uploaded.",
     )
     ExplainerItem(
       title = "Safe by default",

@@ -34,7 +34,6 @@ class SettingsScreenScreenshotTest {
         SemanticFileManagerTheme(dynamicColor = false) {
           Surface(color = MaterialTheme.colorScheme.surface) {
             SettingsScreen(
-              isOfflineVerified = true,
               onBack = {},
               onInspectPermissions = {},
             )

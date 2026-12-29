@@ -33,7 +33,8 @@ class SemanticFileManagerWorkerFactory(
           workerParams = workerParameters,
           documentIndexer = documentIndexer,
           fileStorage = fileStorage,
-          onRescheduleObserver = { workScheduler.scheduleMediaStoreObserver() },
+          onRescheduleObserver = { workScheduler.rescheduleMediaStoreObserver() },
+          onEnsureObserver = { workScheduler.ensureMediaStoreObserverScheduled() },
         )
       }
       else -> {

@@ -43,7 +43,7 @@ class AppShellUiTest {
 
     composeTestRule.onNodeWithText("Your files,\nunderstood privately.").performScrollTo().assertIsDisplayed()
     composeTestRule.onNodeWithText("All files access").performScrollTo().assertIsDisplayed()
-    composeTestRule.onNodeWithText("No internet permission").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithText("Private on-device AI").performScrollTo().assertIsDisplayed()
 
     composeTestRule.onNodeWithText("Learn how permissions work").performScrollTo().performClick()
     composeTestRule.onNodeWithText("How permissions work").assertIsDisplayed()
@@ -61,7 +61,6 @@ class AppShellUiTest {
       AppShell(
         navigationState = navState,
         indexProgress = IndexProgress.Completed(indexedCount = 42, skippedCount = 5, removedCount = 0),
-        isOfflineVerified = true,
         onOpenCommandSearch = { commandClicks++ },
         onInspectPermissions = {},
         filesContent = { innerPadding, onOpenSettings, filesModifier ->
@@ -89,7 +88,7 @@ class AppShellUiTest {
     composeTestRule.onNodeWithText("Files Content Stub").assertIsDisplayed()
 
     composeTestRule.onNodeWithContentDescription("Settings").performClick()
-    composeTestRule.onNodeWithText("100% Offline Verified").assertIsDisplayed()
+    composeTestRule.onNodeWithText("On-device privacy").assertIsDisplayed()
     composeTestRule.onNodeWithText("Search or ask your files...").assertDoesNotExist()
     composeTestRule.onNode(hasText("Now") and isSelectable()).assertDoesNotExist()
 
@@ -105,7 +104,6 @@ class AppShellUiTest {
       AppShell(
         navigationState = navState,
         indexProgress = IndexProgress.Idle,
-        isOfflineVerified = true,
         onOpenCommandSearch = {},
         onInspectPermissions = {},
         hideBottomChrome = true,
@@ -116,5 +114,35 @@ class AppShellUiTest {
     composeTestRule.onNodeWithText("Search or ask your files...").assertDoesNotExist()
     composeTestRule.onNode(hasText("Now") and isSelectable()).assertDoesNotExist()
     composeTestRule.onNode(hasText("Files") and isSelectable()).assertDoesNotExist()
+  }
+
+  @Test
+  fun indexStatusCard_showsDeferredCameraCopyAndTriggersScanNow() {
+    var scanClicks = 0
+    composeTestRule.setContentWithTheme {
+      val navState = rememberAppNavigationState()
+      AppShell(
+        navigationState = navState,
+        indexProgress = IndexProgress.Completed(
+          indexedCount = 12,
+          skippedCount = 3,
+          removedCount = 0,
+          deferredCameraCount = 47,
+          pendingOcrModelCount = 2,
+        ),
+        onOpenCommandSearch = {},
+        onInspectPermissions = {},
+        onScanPhotosNow = { scanClicks++ },
+        filesContent = { _, _, _ -> Text("Files Content") },
+      )
+    }
+
+    composeTestRule.onNodeWithText("Documents up to date").assertIsDisplayed()
+    composeTestRule.onNodeWithText(
+      "47 camera photos queued to scan while charging and idle. " +
+        "2 files waiting for an on-device OCR model download.",
+    ).assertIsDisplayed()
+    composeTestRule.onNodeWithText("Scan photos now").performClick()
+    assertThat(scanClicks).isEqualTo(1)
   }
 }

@@ -30,7 +30,7 @@ than surface-level style nits.
   commitments (such as choosing an API that cannot run in required background contexts or dropping
   structured UX outputs).
 - **Enforce non-negotiable constraints.**
-  - Verify zero network egress and zero `INTERNET` permission.
+  - Verify documents, extracted text, OCR text, embeddings, and ObjectBox data never leave the device (`allowBackup="false"`, exclude-all backup rules, and ML Kit `datatransport` telemetry stripped). `INTERNET` is permitted for analytics, crash reporting, Play Services OCR downloads, and model delivery.
   - Inspect transitive dependencies and merged manifest components whenever a new library is added
     (watch for hidden telemetry transports, background services, or broadcast receivers).
   - Verify zero-move safety and undoable cleanup semantics for any code that touches user storage.
