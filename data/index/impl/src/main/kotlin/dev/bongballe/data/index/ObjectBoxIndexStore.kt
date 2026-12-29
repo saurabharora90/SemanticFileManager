@@ -17,8 +17,10 @@ import dev.zacsweers.metro.SingleIn
 import io.objectbox.Box
 import io.objectbox.BoxStore
 import io.objectbox.kotlin.boxFor
+import io.objectbox.query.QueryBuilder
 import java.io.Closeable
 import java.io.File
+import java.util.Locale
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -120,8 +122,9 @@ internal class ObjectBoxIndexStore private constructor(
 
   override fun upsertDocument(document: IndexedDocument, chunks: List<IndexedChunk>) {
     chunks.forEach { indexed ->
-      require(indexed.vector.size == HNSW_VECTOR_DIMENSIONS) {
-        "Chunk vector must have $HNSW_VECTOR_DIMENSIONS dimensions for HNSW index (got ${indexed.vector.size})."
+      val vec = indexed.vector
+      require(vec == null || vec.size == HNSW_VECTOR_DIMENSIONS) {
+        "Chunk vector must be null or have $HNSW_VECTOR_DIMENSIONS dimensions for HNSW index (got ${vec?.size})."
       }
     }
     val path = document.metadata.id.relativePath
@@ -150,11 +153,23 @@ internal class ObjectBoxIndexStore private constructor(
               pageNumber = indexed.chunk.pageNumber,
               chunkIndex = indexed.chunk.chunkIndex,
               text = indexed.chunk.text,
-              vector = indexed.vector.copyOf(),
+              searchText = indexed.chunk.text.lowercase(Locale.ROOT),
+              vector = indexed.vector?.copyOf(),
             )
           },
         )
       }
+    }
+  }
+
+  override fun updateDocumentSha256(id: DocumentId, sha256: String) {
+    val path = id.relativePath
+    boxStore.runInTx {
+      val existing = documentBox.query(DocumentEntity_.relativePath.equal(path)).build().use { it.findUnique() }
+        ?: return@runInTx
+      val decoded = json.decodeFromString<DocumentMetadata>(existing.metadataJson)
+      existing.metadataJson = json.encodeToString(decoded.copy(sha256 = sha256))
+      documentBox.put(existing)
     }
   }
 
@@ -190,13 +205,97 @@ internal class ObjectBoxIndexStore private constructor(
     }
   }
 
+  override fun getAllChunks(): List<IndexedChunk> =
+    chunkBox.all.map { entity -> toIndexedChunk(entity, entity.vector) }
+
   override fun getChunksForDocument(id: DocumentId): List<IndexedChunk> =
     chunkBox.query(ChunkEntity_.documentPath.equal(id.relativePath)).build().use { query ->
-      query.find().mapNotNull { entity ->
-        val vec = entity.vector ?: return@mapNotNull null
-        toIndexedChunk(entity, vec)
-      }.sortedBy { it.chunk.chunkIndex }
+      query.find()
+        .map { entity -> toIndexedChunk(entity, entity.vector) }
+        .sortedBy { it.chunk.chunkIndex }
     }
+
+  override fun totalChunkCount(): Long = chunkBox.count()
+
+  override fun findKeywordCandidateChunks(
+    terms: List<String>,
+    matchingDocIds: Set<DocumentId>,
+    maxResults: Int,
+  ): List<ChunkText> {
+    val distinctTerms = terms.map { it.lowercase(Locale.ROOT) }.distinct().filter { it.isNotEmpty() }
+    if (maxResults <= 0 || (distinctTerms.isEmpty() && matchingDocIds.isEmpty())) return emptyList()
+    val collected = LinkedHashMap<Long, ChunkText>(minOf(maxResults, 64))
+
+    // Stage 1: exact multi-term AND matches so common single terms cannot crowd them out.
+    if (distinctTerms.size >= 2) {
+      val firstCondition: io.objectbox.query.QueryCondition<ChunkEntity> =
+        ChunkEntity_.searchText.contains(distinctTerms.first(), QueryBuilder.StringOrder.CASE_SENSITIVE)
+      val andCondition = distinctTerms.drop(1).fold(firstCondition) { acc, term ->
+        acc.and(ChunkEntity_.searchText.contains(term, QueryBuilder.StringOrder.CASE_SENSITIVE))
+      }
+      collectChunks(andCondition, maxResults.toLong(), maxResults, collected)
+    }
+
+    // Stage 2: leading chunks from filename-matched docs (capped so one large PDF cannot dominate).
+    if (matchingDocIds.isNotEmpty() && collected.size < maxResults) {
+      val paths = matchingDocIds.map { it.relativePath }.toTypedArray()
+      val filenameCap = minOf(maxResults - collected.size, maxOf(1, maxResults / 2))
+      val filenameCondition = ChunkEntity_.documentPath
+        .oneOf(paths, QueryBuilder.StringOrder.CASE_SENSITIVE)
+        .and(ChunkEntity_.chunkIndex.less(LEADING_FILENAME_CHUNK_COUNT))
+      collectChunks(filenameCondition, filenameCap.toLong(), maxResults, collected)
+    }
+
+    // Stage 3: backfill remaining budget rarest-term first using cheap count() checks.
+    if (distinctTerms.isNotEmpty() && collected.size < maxResults) {
+      val termCounts = distinctTerms.mapNotNull { term ->
+        val condition = ChunkEntity_.searchText.contains(term, QueryBuilder.StringOrder.CASE_SENSITIVE)
+        val count = chunkBox.query(condition).build().use { it.count() }
+        if (count > 0L) Triple(term, condition, count) else null
+      }.sortedBy { it.third }
+      for ((_, condition, count) in termCounts) {
+        if (collected.size >= maxResults) break
+        collectChunks(condition, minOf(count, maxResults.toLong()), maxResults, collected)
+      }
+    }
+
+    return collected.values.toList()
+  }
+
+  private fun collectChunks(
+    condition: io.objectbox.query.QueryCondition<ChunkEntity>,
+    queryLimit: Long,
+    maxCollected: Int,
+    collected: LinkedHashMap<Long, ChunkText>,
+  ) {
+    if (queryLimit <= 0L || collected.size >= maxCollected) return
+    val matches = chunkBox.query(condition).build().use { it.find(0L, queryLimit) }
+    for (entity in matches) {
+      if (collected.size >= maxCollected) break
+      if (entity.id !in collected) {
+        collected[entity.id] = ChunkText(
+          documentId = DocumentId(entity.documentPath),
+          pageNumber = entity.pageNumber,
+          chunkIndex = entity.chunkIndex,
+          text = entity.text,
+        )
+      }
+    }
+  }
+
+  override fun getLeadingChunkTextsByDocument(maxChunksPerDoc: Int): Map<DocumentId, List<String>> {
+    if (maxChunksPerDoc <= 0) return emptyMap()
+    val byDoc = HashMap<DocumentId, MutableList<Pair<Int, String>>>()
+    chunkBox.query(ChunkEntity_.chunkIndex.less(maxChunksPerDoc.toLong())).build().use { query ->
+      for (entity in query.find()) {
+        val docId = DocumentId(entity.documentPath)
+        byDoc.getOrPut(docId) { mutableListOf() }.add(entity.chunkIndex to entity.text)
+      }
+    }
+    return byDoc.mapValues { (_, entries) ->
+      entries.sortedBy { it.first }.map { it.second }
+    }
+  }
 
   /**
    * Non-blocking observation of persisted insights; hydrates asynchronously on [ioContext] on cold
@@ -354,6 +453,14 @@ internal class ObjectBoxIndexStore private constructor(
       updated
     }
 
+  override fun clearIndexForReindex() {
+    boxStore.runInTx {
+      fingerprintBox.removeAll()
+      documentBox.removeAll()
+      chunkBox.removeAll()
+    }
+  }
+
   override fun clearAll() {
     synchronized(stateLock) {
       boxStore.runInTx {
@@ -404,7 +511,7 @@ internal class ObjectBoxIndexStore private constructor(
       extractedNumbers = json.decodeFromString<List<String>>(entity.extractedNumbersJson).toSet(),
     )
 
-  private fun toIndexedChunk(entity: ChunkEntity, vector: FloatArray): IndexedChunk =
+  private fun toIndexedChunk(entity: ChunkEntity, vector: FloatArray?): IndexedChunk =
     IndexedChunk(
       chunk = DocumentChunk(
         documentId = DocumentId(entity.documentPath),
@@ -412,7 +519,7 @@ internal class ObjectBoxIndexStore private constructor(
         chunkIndex = entity.chunkIndex,
         text = entity.text,
       ),
-      vector = vector.copyOf(),
+      vector = vector?.copyOf(),
     )
 
   private fun withStatus(insight: Insight, status: InsightStatus): Insight = when (insight) {
@@ -434,5 +541,6 @@ internal class ObjectBoxIndexStore private constructor(
   private companion object {
     const val STORE_NAME = "semantic_index_objectbox"
     const val HNSW_VECTOR_DIMENSIONS = 256
+    const val LEADING_FILENAME_CHUNK_COUNT = 2L
   }
 }

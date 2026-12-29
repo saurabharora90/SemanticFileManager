@@ -21,4 +21,5 @@ dependencies {
   implementation(libs.mlkit.genai.embedding)
 
   testImplementation(libs.bundles.common.test)
+  testImplementation(libs.robolectric)
 }

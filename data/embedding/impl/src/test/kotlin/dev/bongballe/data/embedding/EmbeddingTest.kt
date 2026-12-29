@@ -12,7 +12,8 @@ class EmbeddingTest {
 
   @Test
   fun embedder_producesUnitNormalizedDeterministicVectorsWithSemanticOverlap(): Unit = runBlocking {
-    val descriptor = embedder.resolveDescriptor()
+    val resolution = embedder.resolveDescriptor()
+    val descriptor = (resolution as EmbedderResolution.Ready).descriptor
     assertThat(descriptor.dimension).isEqualTo(256)
     assertThat(descriptor.modelSignature).isEqualTo("deterministic_hash_v1_256")
 

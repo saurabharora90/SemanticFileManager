@@ -1,5 +1,7 @@
 package dev.bongballe.data.index
 
+import dev.bongballe.data.embedding.EmbedderResolution
+import dev.bongballe.data.embedding.EmbedderTransientException
 import dev.bongballe.data.embedding.EmbeddingTask
 import dev.bongballe.data.embedding.TextEmbedder
 import dev.bongballe.data.embedding.VectorMath
@@ -117,32 +119,41 @@ internal constructor(
     }
     try {
       emitProgress(IndexProgress.Scanning(discoveredCount = 0), onProgress)
-      // Resolve active embedder backend BEFORE reading/comparing IndexFingerprint.
-      val descriptor = embedder.resolveDescriptor()
+      val existingFingerprint = store.readFingerprint()
+
+      // Resolve active embedder backend BEFORE comparing or mutating IndexFingerprint.
+      val descriptor = resolveEmbedderDescriptor(existingFingerprint)
+      val embedEnabled = descriptor != null
       logcat(LogPriority.INFO) {
-        "Index sync using embedder: signature=${descriptor.modelSignature}, dimension=${descriptor.dimension}"
+        if (descriptor != null) {
+          "Index sync using embedder: signature=${descriptor.modelSignature}, dimension=${descriptor.dimension}"
+        } else {
+          "Index sync running in keyword-only BM25 mode (embedder unavailable)"
+        }
       }
+
       val targetFingerprint = IndexFingerprint(
         indexVersion = CURRENT_INDEX_VERSION,
-        embedderSignature = descriptor.modelSignature,
-        embeddingDimension = descriptor.dimension,
+        embedderSignature = descriptor?.modelSignature,
+        embeddingDimension = descriptor?.dimension ?: 0,
       )
-      val existingFingerprint = store.readFingerprint()
-      if (existingFingerprint != null && existingFingerprint.requiresReindexComparedTo(targetFingerprint)) {
+      val cleared = existingFingerprint != null && existingFingerprint.requiresReindexComparedTo(targetFingerprint)
+      if (cleared) {
         logcat(LogPriority.WARN) {
-          "Index fingerprint mismatch, clearing index for reindex: " +
+          "Index fingerprint mismatch, clearing index boxes (preserving dossiers/insights): " +
             "old=(v=${existingFingerprint.indexVersion}, sig=${existingFingerprint.embedderSignature}, " +
             "dim=${existingFingerprint.embeddingDimension}) " +
             "new=(v=${targetFingerprint.indexVersion}, sig=${targetFingerprint.embedderSignature}, " +
             "dim=${targetFingerprint.embeddingDimension})"
         }
-        store.clearAll()
+        store.clearIndexForReindex()
       }
 
       val allExclusions = FileStorageRepository.DEFAULT_EXCLUDED_RELATIVE_DIRS + excludedRelativeDirs
       val scanned = fileStorage.scanDocuments(allExclusions)
       emitProgress(IndexProgress.Scanning(discoveredCount = scanned.size), onProgress)
       val scannedById = scanned.associateBy { it.id }
+      val sizeCounts = scanned.groupingBy { it.sizeBytes }.eachCount()
 
       val existingDocs = store.getAllDocuments()
       val removedIds = existingDocs.map { it.metadata.id }.filter { it !in scannedById }
@@ -166,6 +177,26 @@ internal constructor(
           "removed=${removedIds.size}"
       }
 
+      val toProcessIds = toProcess.map { it.id }.toSet()
+      val backfilledCount = backfillCollidingSha256(scanned, existingById, sizeCounts, toProcessIds)
+      if (!cleared &&
+        existingFingerprint != null &&
+        toProcess.isEmpty() &&
+        removedIds.isEmpty() &&
+        backfilledCount == 0
+      ) {
+        val counts = countDeferredDocuments(store.getAllDocuments())
+        val completed = IndexProgress.Completed(
+          indexedCount = 0,
+          skippedCount = scanned.size,
+          removedCount = 0,
+          deferredCameraCount = counts.first,
+          pendingOcrModelCount = counts.second,
+        )
+        emitProgress(completed, onProgress)
+        return completed
+      }
+
       var processed = 0
       var ocrUnavailableInPass = false
       val newDeadlinesByDoc = mutableMapOf<DocumentId, List<Insight.Deadline>>()
@@ -185,6 +216,8 @@ internal constructor(
           candidate = candidate,
           nowEpochMillis = nowEpochMillis,
           syncMode = syncMode,
+          embedEnabled = embedEnabled,
+          hasSizeCollision = (sizeCounts[candidate.sizeBytes] ?: 0) >= 2,
           skipImageOcr = ocrUnavailableInPass,
           onOcrUnavailable = { ocrUnavailableInPass = true },
         )
@@ -210,25 +243,19 @@ internal constructor(
       )
 
       store.writeFingerprint(targetFingerprint)
-      val allAfterSync = store.getAllDocuments()
-      val deferredCameraCount = allAfterSync.count {
-        it.metadata.extractionStatus == ExtractionStatus.PENDING && isDeferredCameraImage(it.metadata)
-      }
-      val pendingOcrModelCount = allAfterSync.count {
-        it.metadata.extractionStatus == ExtractionStatus.PENDING && !isDeferredCameraImage(it.metadata)
-      }
+      val counts = countDeferredDocuments(store.getAllDocuments())
       val completed = IndexProgress.Completed(
         indexedCount = toProcess.size,
         skippedCount = (scanned.size - toProcess.size).coerceAtLeast(0),
         removedCount = removedIds.size,
-        deferredCameraCount = deferredCameraCount,
-        pendingOcrModelCount = pendingOcrModelCount,
+        deferredCameraCount = counts.first,
+        pendingOcrModelCount = counts.second,
       )
       emitProgress(completed, onProgress)
       logcat(LogPriority.INFO) {
         "Index sync completed: mode=$syncMode, indexed=${completed.indexedCount}, skipped=${completed.skippedCount}, " +
-          "removed=${completed.removedCount}, deferredCamera=$deferredCameraCount, " +
-          "pendingOcr=$pendingOcrModelCount, elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
+          "removed=${completed.removedCount}, deferredCamera=${counts.first}, pendingOcr=${counts.second}, " +
+          "backfilledSha=$backfilledCount, elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
       }
       return completed
     } catch (e: CancellationException) {
@@ -257,10 +284,61 @@ internal constructor(
     }
   }
 
+  private suspend fun resolveEmbedderDescriptor(
+    existingFingerprint: IndexFingerprint?,
+  ): dev.bongballe.data.embedding.EmbedderDescriptor? {
+    val resolution = embedder.resolveDescriptor(allowDownload = true)
+    return when (resolution) {
+      is EmbedderResolution.Ready -> resolution.descriptor
+      EmbedderResolution.Unavailable -> null
+      is EmbedderResolution.TransientError -> {
+        if (existingFingerprint?.embedderSignature != null) {
+          logcat(LogPriority.WARN) {
+            "Preserving existing vector index after transient embedder error: ${resolution.cause?.asLog()}"
+          }
+          throw EmbedderTransientException(
+            "Embedding backend transiently unavailable; preserving existing index.",
+            resolution.cause,
+          )
+        }
+        logcat(LogPriority.WARN) {
+          "No existing vector index; proceeding in keyword-only mode after transient embedder error"
+        }
+        null
+      }
+    }
+  }
+
+  private suspend fun backfillCollidingSha256(
+    scanned: List<DocumentMetadata>,
+    existingById: Map<DocumentId, IndexedDocument>,
+    sizeCounts: Map<Long, Int>,
+    toProcessIds: Set<DocumentId>,
+  ): Int {
+    var updated = 0
+    for (candidate in scanned) {
+      val existing = existingById[candidate.id]
+      if (candidate.id !in toProcessIds &&
+        existing != null &&
+        existing.metadata.sha256 == null &&
+        shouldHashForDuplicateDetection(candidate, (sizeCounts[candidate.sizeBytes] ?: 0) >= 2)
+      ) {
+        val digest = computeSha256OrNull(candidate.id)
+        if (digest != null) {
+          store.updateDocumentSha256(candidate.id, digest)
+          updated++
+        }
+      }
+    }
+    return updated
+  }
+
   private suspend fun indexSingleDocument(
     candidate: DocumentMetadata,
     nowEpochMillis: Long,
     syncMode: IndexSyncMode,
+    embedEnabled: Boolean,
+    hasSizeCollision: Boolean,
     skipImageOcr: Boolean,
     onOcrUnavailable: () -> Unit,
   ): List<Insight.Deadline>? {
@@ -278,8 +356,18 @@ internal constructor(
       return emptyList()
     }
 
+    val sha256 = if (shouldHashForDuplicateDetection(candidate, hasSizeCollision)) {
+      computeSha256OrNull(candidate.id)
+    } else {
+      null
+    }
+
+    if (candidate.type == DocumentType.OTHER) {
+      persistMetadataOnly(candidate, sha256, ExtractionStatus.METADATA_ONLY)
+      return emptyList()
+    }
+
     val file = fileStorage.resolveFile(candidate.id)
-    val sha256 = fileStorage.computeSha256(candidate.id)
     val imageFingerprint = if (candidate.type == DocumentType.IMAGE) {
       fileStorage.computeImageFingerprint(candidate.id)
     } else {
@@ -295,11 +383,19 @@ internal constructor(
         "Unsupported type for pageCount (${candidate.type}): ${candidate.id.relativePath}: ${e.asLog()}"
       }
       0
+    } catch (e: SecurityException) {
+      logcat(LogPriority.WARN) {
+        "Persisting FAILED status after encrypted PDF SecurityException: ${candidate.id.relativePath}: ${e.asLog()}"
+      }
+      persistMetadataOnly(candidate, sha256, ExtractionStatus.FAILED, imageFingerprint)
+      return emptyList()
     } catch (e: IOException) {
       logcat(LogPriority.WARN) {
-        "Skipping doc after pageCount IOException (${candidate.type}): ${candidate.id.relativePath}: ${e.asLog()}"
+        "Persisting FAILED status after pageCount IOException (${candidate.type}): " +
+          "${candidate.id.relativePath}: ${e.asLog()}"
       }
-      return null
+      persistMetadataOnly(candidate, sha256, ExtractionStatus.FAILED, imageFingerprint)
+      return emptyList()
     }
 
     val indexedChunks = mutableListOf<IndexedChunk>()
@@ -321,21 +417,7 @@ internal constructor(
           logcat(LogPriority.WARN) {
             "Deferring doc as PENDING after OCR unavailable (script=${e.scriptName}): ${candidate.id.relativePath}"
           }
-          store.upsertDocument(
-            document = IndexedDocument(
-              metadata = candidate.copy(
-                sha256 = sha256,
-                extractionStatus = ExtractionStatus.PENDING,
-                dHash = imageFingerprint?.dHash,
-                imageWidthPx = imageFingerprint?.widthPx,
-                imageHeightPx = imageFingerprint?.heightPx,
-                pageCount = 0,
-              ),
-              documentVector = null,
-              extractedNumbers = emptySet(),
-            ),
-            chunks = emptyList(),
-          )
+          persistMetadataOnly(candidate, sha256, ExtractionStatus.PENDING, imageFingerprint)
           return emptyList()
         } catch (e: UnsupportedOperationException) {
           logcat(LogPriority.WARN) {
@@ -343,12 +425,20 @@ internal constructor(
               "pages=$batchStart..$batchEnd: ${e.asLog()}"
           }
           emptyList()
+        } catch (e: SecurityException) {
+          logcat(LogPriority.WARN) {
+            "Persisting FAILED status after extractPages SecurityException: " +
+              "${candidate.id.relativePath} pages=$batchStart..$batchEnd: ${e.asLog()}"
+          }
+          persistMetadataOnly(candidate, sha256, ExtractionStatus.FAILED, imageFingerprint)
+          return emptyList()
         } catch (e: IOException) {
           logcat(LogPriority.WARN) {
-            "Skipping doc after extractPages IOException (${candidate.type}): ${candidate.id.relativePath} " +
-              "pages=$batchStart..$batchEnd: ${e.asLog()}"
+            "Persisting FAILED status after extractPages IOException (${candidate.type}): " +
+              "${candidate.id.relativePath} pages=$batchStart..$batchEnd: ${e.asLog()}"
           }
-          return null
+          persistMetadataOnly(candidate, sha256, ExtractionStatus.FAILED, imageFingerprint)
+          return emptyList()
         }
 
         if (batchPages.isNotEmpty()) {
@@ -366,11 +456,15 @@ internal constructor(
           val batchChunks = chunker.chunk(candidate.id, batchPages)
           for (chunk in batchChunks) {
             val reindexed = chunk.copy(chunkIndex = chunkOffset++)
-            val vec = embedder.embed(
-              text = reindexed.text,
-              task = EmbeddingTask.RETRIEVAL_DOCUMENT,
-              title = candidate.displayName,
-            )
+            val vec = if (embedEnabled) {
+              embedder.embed(
+                text = reindexed.text,
+                task = EmbeddingTask.RETRIEVAL_DOCUMENT,
+                title = candidate.displayName,
+              )
+            } else {
+              null
+            }
             indexedChunks.add(IndexedChunk(reindexed, vec))
           }
         }
@@ -378,8 +472,9 @@ internal constructor(
       }
     }
 
-    val docVector = if (indexedChunks.isNotEmpty()) {
-      VectorMath.meanNormalized(indexedChunks.map { it.vector })
+    val nonNullVectors = indexedChunks.mapNotNull { it.vector }
+    val docVector = if (nonNullVectors.isNotEmpty()) {
+      VectorMath.meanNormalized(nonNullVectors)
     } else {
       null
     }
@@ -404,6 +499,44 @@ internal constructor(
         "pages=$pageCount, chunks=${indexedChunks.size}, deadlines=${deadlines.size}"
     }
     return deadlines.distinctBy { it.id }
+  }
+
+  private suspend fun computeSha256OrNull(id: DocumentId): String? =
+    try {
+      fileStorage.computeSha256(id)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (_: IOException) {
+      null
+    }
+
+  private fun shouldHashForDuplicateDetection(metadata: DocumentMetadata, hasSizeCollision: Boolean): Boolean =
+    metadata.sizeBytes > 0L &&
+      hasSizeCollision &&
+      (metadata.type != DocumentType.OTHER || metadata.sizeBytes <= MAX_OTHER_HASH_BYTES)
+
+  private fun persistMetadataOnly(
+    candidate: DocumentMetadata,
+    sha256: String?,
+    status: ExtractionStatus,
+    imageFingerprint: dev.bongballe.data.files.ImageFingerprint? = null,
+  ) {
+    val metadata = candidate.copy(
+      sha256 = sha256,
+      extractionStatus = status,
+      dHash = imageFingerprint?.dHash,
+      imageWidthPx = imageFingerprint?.widthPx,
+      imageHeightPx = imageFingerprint?.heightPx,
+      pageCount = 0,
+    )
+    store.upsertDocument(
+      document = IndexedDocument(
+        metadata = metadata,
+        documentVector = null,
+        extractedNumbers = emptySet(),
+      ),
+      chunks = emptyList(),
+    )
   }
 
   private fun refreshInsightsAndDossiers(
@@ -446,19 +579,27 @@ internal constructor(
       )
     }
 
+    val staleDocs = allDocs.filter { doc ->
+      !doc.metadata.isTrashed &&
+        doc.metadata.sizeBytes >= CleanupRepository.DEFAULT_LARGE_FILE_BYTES &&
+        nowEpochMillis - doc.metadata.lastModifiedEpochMillis >= CleanupRepository.DEFAULT_STALE_DURATION_MILLIS
+    }
     val totalReclaimable = duplicateGroups.sumOf { it.reclaimableBytes }
-    val savingsInsight = if (totalReclaimable > 0L) {
+    val savingsInsight = if (totalReclaimable > 0L || staleDocs.isNotEmpty()) {
       val id = InsightId("savings:global")
       val prev = existingById[id]
       Insight.StorageSavings(
         id = id,
         status = prev?.status ?: InsightStatus.NEW,
-        documentIds = duplicateGroups.flatMap { it.members.map { m -> m.id } }.distinct(),
+        documentIds = (
+          duplicateGroups.flatMap { it.members.map { m -> m.id } } +
+            staleDocs.map { it.metadata.id }
+          ).distinct(),
         createdAtEpochMillis = prev?.createdAtEpochMillis ?: nowEpochMillis,
         notifiedAtEpochMillis = prev?.notifiedAtEpochMillis,
         reclaimableBytes = totalReclaimable,
         duplicateGroupCount = duplicateGroups.size,
-        staleFileCount = 0,
+        staleFileCount = staleDocs.size,
       )
     } else {
       null
@@ -472,21 +613,48 @@ internal constructor(
     }.distinctBy { it.id }
     store.replaceInsights(combinedInsights)
 
-    val chunksByDoc = allDocs.associate { it.metadata.id to store.getChunksForDocument(it.metadata.id) }
+    // Single vector-free query for leading chunk texts, filtering clustering inputs to text-bearing INDEXED docs.
+    val leadingTextsByDoc = store.getLeadingChunkTextsByDocument(maxChunksPerDoc = 2)
+    val clusterableDocs = allDocs.filter { doc ->
+      doc.metadata.extractionStatus == ExtractionStatus.INDEXED &&
+        (doc.documentVector != null || !leadingTextsByDoc[doc.metadata.id].isNullOrEmpty())
+    }
     val finalDossiers = store.updateDossiers { existingDossiers ->
-      dossierClusterer.buildDossiers(allDocs, chunksByDoc, existingDossiers)
+      dossierClusterer.buildDossiers(
+        documents = clusterableDocs,
+        chunkTextsByDoc = leadingTextsByDoc,
+        existingDossiers = existingDossiers,
+        allActiveDocIds = activeDocIds,
+      )
     }
     logcat(LogPriority.INFO) {
-      "Refreshed insights and dossiers: docs=${allDocs.size}, retainedDeadlines=${retainedDeadlines.size}, " +
-        "freshDeadlines=${freshDeadlines.size}, duplicateGroups=${duplicateGroups.size}, " +
-        "reclaimableBytes=$totalReclaimable, dossiers=${finalDossiers.size}"
+      "Refreshed insights and dossiers: docs=${allDocs.size}, clusterable=${clusterableDocs.size}, " +
+        "retainedDeadlines=${retainedDeadlines.size}, freshDeadlines=${freshDeadlines.size}, " +
+        "duplicateGroups=${duplicateGroups.size}, reclaimableBytes=$totalReclaimable, " +
+        "dossiers=${finalDossiers.size}"
     }
   }
 
+  private fun countDeferredDocuments(docs: List<IndexedDocument>): Pair<Int, Int> {
+    var deferredCamera = 0
+    var pendingOcr = 0
+    for (doc in docs) {
+      if (doc.metadata.extractionStatus == ExtractionStatus.PENDING) {
+        if (isDeferredCameraImage(doc.metadata)) {
+          deferredCamera++
+        } else {
+          pendingOcr++
+        }
+      }
+    }
+    return deferredCamera to pendingOcr
+  }
+
   internal companion object {
-    const val CURRENT_INDEX_VERSION = 3
+    const val CURRENT_INDEX_VERSION = 4
     const val PDF_BATCH_SIZE = 25
     const val MAX_COALESCED_PASSES = 3
+    const val MAX_OTHER_HASH_BYTES = 100L * 1024L * 1024L
 
     fun isDeferredCameraImage(metadata: DocumentMetadata): Boolean {
       if (metadata.type != DocumentType.IMAGE) return false

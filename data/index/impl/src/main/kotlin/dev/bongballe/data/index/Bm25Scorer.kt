@@ -4,56 +4,92 @@ import java.util.Locale
 import kotlin.math.ln
 
 /**
- * Stopword-filtered Okapi BM25 scorer with saturating `score / (score + SATURATION)` normalization
- * so single weak/stopword matches cannot inflate to 1.0 across a candidate set.
+ * Stopword-filtered Okapi BM25 scorer using single-pass Unicode scanning into a reused `IntArray`
+ * (avoiding per-chunk regex, token-list, and map allocations) with saturating
+ * `score / (score + SATURATION)` normalization.
  */
 internal object Bm25Scorer {
   private const val K1 = 1.5
   private const val B = 0.75
   private const val SATURATION = 2.0
-  private val TOKEN_REGEX = Regex("[\\p{L}\\p{Nd}]{2,}")
+  private const val MIN_TOKEN_LENGTH = 2
   private val STOPWORDS = setOf(
     "the", "and", "for", "with", "from", "this", "that", "your", "have", "are",
     "was", "were", "will", "not", "but", "all", "can", "has", "had", "its",
     "into", "than", "then", "them", "they", "their", "our", "out", "you",
   )
 
-  fun scoreNormalized(query: String, documents: List<String>): FloatArray {
+  /** Extracts distinct lowercase Unicode query terms suitable for pre-filtering and BM25 scoring. */
+  fun extractQueryTerms(query: String): List<String> {
+    val rawTerms = LinkedHashSet<String>()
+    forEachToken(query) { token -> rawTerms.add(token) }
+    if (rawTerms.isEmpty()) return emptyList()
+    val filtered = rawTerms.filter { it !in STOPWORDS }
+    return filtered.ifEmpty { rawTerms.toList() }
+  }
+
+  fun scoreNormalized(
+    query: String,
+    documents: List<String>,
+    totalCorpusDocs: Int = documents.size,
+  ): FloatArray {
     if (documents.isEmpty()) return FloatArray(0)
-    val queryTerms = tokenize(query).distinct()
-    if (queryTerms.isEmpty()) return FloatArray(documents.size)
+    val rawTerms = LinkedHashSet<String>()
+    forEachToken(query) { token -> rawTerms.add(token) }
+    if (rawTerms.isEmpty()) return FloatArray(documents.size)
 
-    val tokenizedDocs = documents.map(::tokenize)
-    val avgDocLen = tokenizedDocs.sumOf { it.size }.toDouble() / documents.size.coerceAtLeast(1)
-    if (avgDocLen == 0.0) return FloatArray(documents.size)
+    val filtered = rawTerms.filter { it !in STOPWORDS }
+    val allQueryStopwords = filtered.isEmpty()
+    val queryTerms = if (allQueryStopwords) rawTerms.toList() else filtered
+    val termIndex = HashMap<String, Int>(queryTerms.size)
+    queryTerms.forEachIndexed { idx, term -> termIndex[term] = idx }
 
-    val docFreqs = HashMap<String, Int>(queryTerms.size)
-    for (term in queryTerms) {
-      var df = 0
-      for (tokens in tokenizedDocs) {
-        if (term in tokens) df++
+    val termCount = queryTerms.size
+    val docTermCounts = Array(documents.size) { IntArray(termCount) }
+    val docLengths = IntArray(documents.size)
+    val docFreqs = IntArray(termCount)
+    var totalTokens = 0L
+
+    for (docIdx in documents.indices) {
+      val counts = docTermCounts[docIdx]
+      var len = 0
+      forEachToken(documents[docIdx]) { token ->
+        if (allQueryStopwords || token !in STOPWORDS) {
+          len++
+          val qIdx = termIndex[token]
+          if (qIdx != null) {
+            if (counts[qIdx] == 0) {
+              docFreqs[qIdx]++
+            }
+            counts[qIdx]++
+          }
+        }
       }
-      docFreqs[term] = df
+      docLengths[docIdx] = len
+      totalTokens += len
     }
 
-    val n = documents.size.toDouble()
-    return FloatArray(documents.size) { idx ->
-      val tokens = tokenizedDocs[idx]
-      if (tokens.isEmpty()) {
+    val avgDocLen = totalTokens.toDouble() / documents.size.coerceAtLeast(1)
+    if (avgDocLen == 0.0) return FloatArray(documents.size)
+
+    val corpusN = maxOf(totalCorpusDocs, documents.size).toDouble()
+    val idfValues = DoubleArray(termCount) { qIdx ->
+      val df = docFreqs[qIdx].toDouble()
+      ln((corpusN - df + 0.5) / (df + 0.5) + 1.0)
+    }
+
+    return FloatArray(documents.size) { docIdx ->
+      val len = docLengths[docIdx]
+      if (len == 0) {
         0f
       } else {
-        val tfMap = HashMap<String, Int>()
-        for (token in tokens) {
-          tfMap[token] = (tfMap[token] ?: 0) + 1
-        }
+        val counts = docTermCounts[docIdx]
+        val lengthNorm = K1 * (1.0 - B + B * (len / avgDocLen))
         var raw = 0.0
-        for (term in queryTerms) {
-          val tf = tfMap[term] ?: 0
+        for (qIdx in 0 until termCount) {
+          val tf = counts[qIdx]
           if (tf > 0) {
-            val df = docFreqs[term] ?: 0
-            val idf = ln((n - df + 0.5) / (df + 0.5) + 1.0)
-            val denom = tf + K1 * (1.0 - B + B * (tokens.size / avgDocLen))
-            raw += idf * ((tf * (K1 + 1.0)) / denom)
+            raw += idfValues[qIdx] * ((tf * (K1 + 1.0)) / (tf + lengthNorm))
           }
         }
         if (raw <= 0.0) 0f else (raw / (raw + SATURATION)).toFloat().coerceIn(0f, 1f)
@@ -61,9 +97,25 @@ internal object Bm25Scorer {
     }
   }
 
-  private fun tokenize(text: String): List<String> =
-    TOKEN_REGEX.findAll(text.lowercase(Locale.US))
-      .map { it.value }
-      .filter { it !in STOPWORDS }
-      .toList()
+  private inline fun forEachToken(text: String, consumer: (String) -> Unit) {
+    val n = text.length
+    var i = 0
+    while (i < n) {
+      val cp = text.codePointAt(i)
+      if (Character.isLetterOrDigit(cp)) {
+        val start = i
+        i += Character.charCount(cp)
+        while (i < n) {
+          val nextCp = text.codePointAt(i)
+          if (!Character.isLetterOrDigit(nextCp)) break
+          i += Character.charCount(nextCp)
+        }
+        if (i - start >= MIN_TOKEN_LENGTH) {
+          consumer(text.substring(start, i).lowercase(Locale.ROOT))
+        }
+      } else {
+        i += Character.charCount(cp)
+      }
+    }
+  }
 }

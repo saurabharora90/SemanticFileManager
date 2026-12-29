@@ -2,7 +2,6 @@ package dev.bongballe.data.index
 
 import com.google.common.truth.Truth.assertThat
 import dev.bongballe.data.embedding.VectorMath
-import dev.bongballe.libs.model.DocumentChunk
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.DocumentType
@@ -26,7 +25,7 @@ class DossierClustererEvalTest {
 
     val dossiers = clusterer.buildDossiers(
       documents = listOf(leaseA, leaseB, taxA, taxB, singleton),
-      chunksByDoc = emptyMap(),
+      chunkTextsByDoc = emptyMap(),
       existingDossiers = emptyList(),
     )
 
@@ -39,29 +38,66 @@ class DossierClustererEvalTest {
   }
 
   @Test
-  fun categoryFallback_groupsDocumentsWhenEmbeddingsAreOrthogonal() {
-    val car1 = indexedDoc("Downloads/geico_policy.pdf", unitBasis(256, 10, 0f))
-    val car2 = indexedDoc("Downloads/dmv_registration.pdf", unitBasis(256, 20, 0f))
-    val health1 = indexedDoc("Downloads/clinic_visit.pdf", unitBasis(256, 30, 0f))
-    val health2 = indexedDoc("Downloads/dental_eob.pdf", unitBasis(256, 40, 0f))
+  fun tfIdfFallback_groupsDocumentsBySharedDistinctiveTermsAndDerivesNonUsNames() {
+    val robotics1 = indexedDoc("Projects/servo_controller.pdf", null)
+    val robotics2 = indexedDoc("Projects/servo_firmware.pdf", null)
+    val visa1 = indexedDoc("Travel/schengen_visa_application.pdf", null)
+    val visa2 = indexedDoc("Travel/schengen_visa_receipt.pdf", null)
+    val singleton = indexedDoc("Notes/random_memo.txt", null)
 
     val chunks = mapOf(
-      car1.metadata.id to listOf(chunk(car1.metadata.id, "Auto insurance VIN vehicle coverage")),
-      car2.metadata.id to listOf(chunk(car2.metadata.id, "DMV vehicle registration odometer")),
-      health1.metadata.id to listOf(chunk(health1.metadata.id, "Patient diagnosis clinic prescription")),
-      health2.metadata.id to listOf(chunk(health2.metadata.id, "Dental EOB patient hospital claim")),
+      robotics1.metadata.id to listOf("Brushless servo actuator calibration notes"),
+      robotics2.metadata.id to listOf("Brushless servo actuator firmware changelog"),
+      visa1.metadata.id to listOf("Schengen embassy biometric visa appointment"),
+      visa2.metadata.id to listOf("Schengen embassy visa fee payment confirmation"),
+      singleton.metadata.id to listOf("Unrelated cooking ingredients checklist"),
     )
 
     val dossiers = clusterer.buildDossiers(
-      documents = listOf(car1, car2, health1, health2),
-      chunksByDoc = chunks,
+      documents = listOf(robotics1, robotics2, visa1, visa2, singleton),
+      chunkTextsByDoc = chunks,
       existingDossiers = emptyList(),
     )
 
-    val byName = dossiers.associateBy { it.name }
-    assertThat(byName.keys).containsExactly("Car", "Health")
-    assertThat(byName.getValue("Car").documentIds).containsExactly(car1.metadata.id, car2.metadata.id)
-    assertThat(byName.getValue("Health").documentIds).containsExactly(health1.metadata.id, health2.metadata.id)
+    assertThat(dossiers).hasSize(2)
+    val groups = dossiers.map { it.documentIds.toSet() }
+    assertThat(groups).containsExactly(
+      setOf(robotics1.metadata.id, robotics2.metadata.id),
+      setOf(visa1.metadata.id, visa2.metadata.id),
+    )
+    assertThat(dossiers.any { "Servo" in it.name }).isTrue()
+    assertThat(dossiers.any { "Schengen" in it.name }).isTrue()
+  }
+
+  @Test
+  fun tfIdfFallback_clustersSmallCorpusAndFiltersCameraStopwords() {
+    // n = 3 where all 3 docs share a term must still cluster (maxDf cap only applies for n >= 8).
+    val s1 = indexedDoc("Docs/mortgage_offer.pdf", null)
+    val s2 = indexedDoc("Docs/mortgage_terms.pdf", null)
+    val s3 = indexedDoc("Docs/mortgage_closing.pdf", null)
+    val smallDossiers = clusterer.buildDossiers(
+      documents = listOf(s1, s2, s3),
+      chunkTextsByDoc = mapOf(
+        s1.metadata.id to listOf("mortgage appraisal summary"),
+        s2.metadata.id to listOf("mortgage appraisal conditions"),
+        s3.metadata.id to listOf("mortgage appraisal closing"),
+      ),
+      existingDossiers = emptyList(),
+    )
+    assertThat(smallDossiers).hasSize(1)
+    assertThat(smallDossiers.single().documentIds).hasSize(3)
+
+    // Camera/media filename prefixes must not form junk dossiers.
+    val p1 = indexedDoc("DCIM/Camera/PXL_20260101_001.jpg", null)
+    val p2 = indexedDoc("DCIM/Camera/PXL_20260102_002.jpg", null)
+    val v1 = indexedDoc("DCIM/Camera/VID_20260103_003.mp4", null)
+    val v2 = indexedDoc("DCIM/Camera/VID_20260104_004.mp4", null)
+    val mediaDossiers = clusterer.buildDossiers(
+      documents = listOf(p1, p2, v1, v2),
+      chunkTextsByDoc = emptyMap(),
+      existingDossiers = emptyList(),
+    )
+    assertThat(mediaDossiers).isEmpty()
   }
 
   @Test
@@ -91,7 +127,7 @@ class DossierClustererEvalTest {
 
     val updated = clusterer.buildDossiers(
       documents = listOf(d1, d2, d3, d4, pinnedSolo),
-      chunksByDoc = emptyMap(),
+      chunkTextsByDoc = emptyMap(),
       existingDossiers = existing,
     )
 
@@ -141,7 +177,7 @@ class DossierClustererEvalTest {
     }
   }
 
-  private fun indexedDoc(path: String, vector: FloatArray): IndexedDocument {
+  private fun indexedDoc(path: String, vector: FloatArray?): IndexedDocument {
     val meta = DocumentMetadata(
       id = DocumentId(path),
       displayName = path.substringAfterLast('/'),
@@ -151,17 +187,6 @@ class DossierClustererEvalTest {
     )
     return IndexedDocument(metadata = meta, documentVector = vector)
   }
-
-  private fun chunk(docId: DocumentId, text: String): IndexedChunk =
-    IndexedChunk(
-      chunk = DocumentChunk(
-        documentId = docId,
-        chunkIndex = 0,
-        pageNumber = 1,
-        text = text,
-      ),
-      vector = FloatArray(256).apply { this[0] = 1f },
-    )
 
   private fun unitBasis(dim: Int, axis: Int, angleRad: Float): FloatArray {
     val v = FloatArray(dim)

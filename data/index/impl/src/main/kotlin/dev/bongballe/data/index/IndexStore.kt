@@ -31,15 +31,18 @@ internal class IndexedDocument(
   }
 }
 
-internal class IndexedChunk(val chunk: DocumentChunk, val vector: FloatArray) {
+internal class IndexedChunk(val chunk: DocumentChunk, val vector: FloatArray?) {
   override fun equals(other: Any?): Boolean {
     if (this === other) return true
     if (other !is IndexedChunk) return false
     return chunk == other.chunk && vector.contentEquals(other.vector)
   }
 
-  override fun hashCode(): Int = 31 * chunk.hashCode() + vector.contentHashCode()
+  override fun hashCode(): Int = 31 * chunk.hashCode() + (vector?.contentHashCode() ?: 0)
 }
+
+/** Vector-free chunk text projection for BM25 keyword search and dossier labeling. */
+internal data class ChunkText(val documentId: DocumentId, val pageNumber: Int, val chunkIndex: Int, val text: String)
 
 /**
  * Persistence and vector-search boundary for the semantic index, backed by ObjectBox HNSW (`COSINE`).
@@ -51,6 +54,7 @@ internal interface IndexStore {
   fun getAllDocuments(): List<IndexedDocument>
   fun getDocument(id: DocumentId): IndexedDocument?
   fun upsertDocument(document: IndexedDocument, chunks: List<IndexedChunk>)
+  fun updateDocumentSha256(id: DocumentId, sha256: String)
   fun removeDocument(id: DocumentId)
 
   /**
@@ -59,7 +63,15 @@ internal interface IndexStore {
    */
   fun nearestChunks(queryVector: FloatArray, maxResults: Int): List<Pair<IndexedChunk, Float>>
 
+  fun getAllChunks(): List<IndexedChunk>
   fun getChunksForDocument(id: DocumentId): List<IndexedChunk>
+  fun totalChunkCount(): Long
+  fun findKeywordCandidateChunks(
+    terms: List<String>,
+    matchingDocIds: Set<DocumentId>,
+    maxResults: Int,
+  ): List<ChunkText>
+  fun getLeadingChunkTextsByDocument(maxChunksPerDoc: Int = 2): Map<DocumentId, List<String>>
 
   fun observeInsights(): Flow<List<Insight>>
   fun getAllInsights(): List<Insight>
@@ -71,6 +83,9 @@ internal interface IndexStore {
   fun getAllDossiers(): List<Dossier>
   fun replaceDossiers(dossiers: List<Dossier>)
   fun updateDossiers(transform: (List<Dossier>) -> List<Dossier>): List<Dossier>
+
+  /** Clears document, chunk, and fingerprint boxes while preserving user-owned dossiers and insights. */
+  fun clearIndexForReindex()
 
   fun clearAll()
 }

@@ -26,6 +26,7 @@ internal class ChunkEntity(
   var pageNumber: Int = 1,
   var chunkIndex: Int = 0,
   var text: String = "",
+  var searchText: String = "",
   @HnswIndex(dimensions = EMBEDDING_DIMENSIONS, distanceType = VectorDistanceType.COSINE)
   var vector: FloatArray? = null,
 ) {

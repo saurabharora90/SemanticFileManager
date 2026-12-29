@@ -4,25 +4,29 @@ import dev.bongballe.data.embedding.VectorMath
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.Dossier
 import java.util.Locale
+import kotlin.math.ln
+import kotlin.math.sqrt
 import logcat.LogPriority
 import logcat.logcat
 
 internal interface DossierClusterer {
   fun buildDossiers(
     documents: List<IndexedDocument>,
-    chunksByDoc: Map<DocumentId, List<IndexedChunk>>,
+    chunkTextsByDoc: Map<DocumentId, List<String>>,
     existingDossiers: List<Dossier>,
+    allActiveDocIds: Set<DocumentId> = documents.map { it.metadata.id }.toSet(),
   ): List<Dossier>
 }
 
 /**
- * Embedding-first agglomerative dossier clusterer using a cached `N x N` cosine-similarity matrix
- * with `O(N)` UPGMA updates per merge (`O(N^2 * D)` total, well under `< 200 ms` at `N = 500`).
+ * Embedding-first agglomerative dossier clusterer using a bounded `N x N` cosine-similarity matrix
+ * (capped at `MAX_DENSE_CLUSTER_DOCS`) with `O(N)` UPGMA updates per merge.
  *
- * Documents that do not join an embedding cluster (for example on devices falling back to
- * `DeterministicHashEmbedder`) fall back to deterministic life-domain category grouping
- * (Apartment, Taxes, Car, Health, Travel). User-pinned, user-renamed, and user-merged dossiers are
- * preserved across re-indexes even as membership grows.
+ * Documents that do not join an embedding cluster (for example in keyword-only mode when AICore
+ * is unavailable) fall back to inverted-index sparse TF-IDF agglomerative clustering with top-32
+ * neighbors per document so memory stays strictly bounded on mobile devices. Cluster labels are
+ * derived via c-TF-IDF over filenames and extracted text with Unicode tokenization. User-pinned,
+ * user-renamed, and user-merged dossiers are preserved across re-indexes even as membership grows.
  */
 internal class EmbeddingDossierClusterer(
   private val mergeThreshold: Float = DEFAULT_MERGE_THRESHOLD,
@@ -31,27 +35,34 @@ internal class EmbeddingDossierClusterer(
 
   override fun buildDossiers(
     documents: List<IndexedDocument>,
-    chunksByDoc: Map<DocumentId, List<IndexedChunk>>,
+    chunkTextsByDoc: Map<DocumentId, List<String>>,
     existingDossiers: List<Dossier>,
+    allActiveDocIds: Set<DocumentId>,
   ): List<Dossier> {
-    if (documents.isEmpty()) return emptyList()
+    if (documents.isEmpty() && existingDossiers.isEmpty()) return emptyList()
 
-    val activeDocIds = documents.map { it.metadata.id }.toSet()
     val docsById = documents.associateBy { it.metadata.id }
 
     val embeddingClusters = clusterByEmbeddings(documents)
     val clusteredIds = embeddingClusters.flatten().toSet()
 
     val unclusteredDocs = documents.filter { it.metadata.id !in clusteredIds }
-    val fallbackClusters = clusterByCategoryFallback(unclusteredDocs, chunksByDoc)
+    val fallbackClusters = clusterByTfIdfFallback(unclusteredDocs, chunkTextsByDoc)
 
     val allCandidateClusters = embeddingClusters + fallbackClusters
+    val corpusDf = if (allCandidateClusters.isNotEmpty() || existingDossiers.isNotEmpty()) {
+      computeCorpusDocumentFrequencies(documents, chunkTextsByDoc)
+    } else {
+      emptyMap()
+    }
     val reconciled = reconcileWithExisting(
       candidateClusters = allCandidateClusters,
       docsById = docsById,
-      chunksByDoc = chunksByDoc,
+      chunkTextsByDoc = chunkTextsByDoc,
+      corpusDf = corpusDf,
+      totalDocs = documents.size.coerceAtLeast(1),
       existingDossiers = existingDossiers,
-      activeDocIds = activeDocIds,
+      activeDocIds = allActiveDocIds,
     )
     logcat(LogPriority.DEBUG) {
       "Dossier clustering complete: docs=${documents.size}, embeddingClusters=${embeddingClusters.size}, " +
@@ -61,15 +72,20 @@ internal class EmbeddingDossierClusterer(
   }
 
   private fun clusterByEmbeddings(documents: List<IndexedDocument>): List<List<DocumentId>> {
-    val embedded = documents.filter { it.documentVector != null }
+    val embedded = documents
+      .filter { it.documentVector != null }
+      .let { list ->
+        if (list.size > MAX_DENSE_CLUSTER_DOCS) {
+          list.sortedByDescending { it.metadata.lastModifiedEpochMillis }.take(MAX_DENSE_CLUSTER_DOCS)
+        } else {
+          list
+        }
+      }
     val n = embedded.size
     if (n < minClusterSize) return emptyList()
 
     val vectors = Array(n) { i -> VectorMath.l2Normalize(checkNotNull(embedded[i].documentVector)) }
     val simMatrix = FloatArray(n * n)
-    val bestNeighbor = IntArray(n) { -1 }
-    val bestSim = FloatArray(n) { Float.NEGATIVE_INFINITY }
-
     for (i in 0 until n) {
       val vi = vectors[i]
       val rowOffset = i * n
@@ -77,6 +93,179 @@ internal class EmbeddingDossierClusterer(
         val sim = dotProduct(vi, vectors[j])
         simMatrix[rowOffset + j] = sim
         simMatrix[j * n + i] = sim
+      }
+    }
+    return runUpgma(
+      ids = embedded.map { it.metadata.id },
+      simMatrix = simMatrix,
+      threshold = mergeThreshold,
+    )
+  }
+
+  private fun clusterByTfIdfFallback(
+    unclustered: List<IndexedDocument>,
+    chunkTextsByDoc: Map<DocumentId, List<String>>,
+  ): List<List<DocumentId>> {
+    val bounded = if (unclustered.size > MAX_TFIDF_CLUSTER_DOCS) {
+      unclustered.sortedByDescending { it.metadata.lastModifiedEpochMillis }.take(MAX_TFIDF_CLUSTER_DOCS)
+    } else {
+      unclustered
+    }
+    val n = bounded.size
+    if (n < minClusterSize) return emptyList()
+
+    val docTermWeights = Array(n) { idx ->
+      val doc = bounded[idx]
+      extractWeightedTerms(doc, chunkTextsByDoc[doc.metadata.id].orEmpty(), titleWeight = 2.0)
+    }
+    val dfCounts = HashMap<String, Int>()
+    for (terms in docTermWeights) {
+      for (term in terms.keys) {
+        dfCounts[term] = (dfCounts[term] ?: 0) + 1
+      }
+    }
+    // Only apply upper DF ratio cap when corpus is large enough that shared topic terms aren't pruned.
+    val maxDf = if (n >= MIN_DOCS_FOR_DF_CAP) maxOf(2, (n * MAX_TFIDF_DF_RATIO).toInt()) else n
+    val invertedIndex = HashMap<String, MutableList<Pair<Int, Float>>>()
+    val docTfIdf = Array<Map<String, Float>>(n) { emptyMap() }
+    for (idx in 0 until n) {
+      val raw = HashMap<String, Float>()
+      var normSq = 0.0
+      for ((term, tf) in docTermWeights[idx]) {
+        val df = dfCounts[term] ?: 0
+        if (df in 2..maxDf) {
+          val weight = (tf * ln(1.0 + n.toDouble() / (1.0 + df))).toFloat()
+          if (weight > 0f) {
+            raw[term] = weight
+            normSq += weight * weight
+          }
+        }
+      }
+      if (normSq > 0.0) {
+        val invNorm = (1.0 / sqrt(normSq)).toFloat()
+        val normalized = HashMap<String, Float>(raw.size)
+        for ((term, weight) in raw) {
+          val w = weight * invNorm
+          normalized[term] = w
+          invertedIndex.getOrPut(term) { mutableListOf() }.add(idx to w)
+        }
+        docTfIdf[idx] = normalized
+      }
+    }
+
+    val neighbors = Array(n) { HashMap<Int, Float>() }
+    val pairAccum = HashMap<Int, Float>()
+    for (i in 0 until n) {
+      val selfVec = docTfIdf[i]
+      if (selfVec.isEmpty()) continue
+      pairAccum.clear()
+      for ((term, selfW) in selfVec) {
+        val postings = invertedIndex[term] ?: continue
+        for ((otherIdx, otherW) in postings) {
+          if (otherIdx > i) {
+            pairAccum[otherIdx] = (pairAccum[otherIdx] ?: 0f) + selfW * otherW
+          }
+        }
+      }
+      val topPairs = pairAccum.entries
+        .filter { it.value >= TFIDF_MERGE_THRESHOLD }
+        .sortedByDescending { it.value }
+        .take(MAX_SPARSE_NEIGHBORS)
+      for ((otherIdx, sim) in topPairs) {
+        neighbors[i][otherIdx] = sim
+        neighbors[otherIdx][i] = sim
+      }
+    }
+
+    return runSparseUpgma(
+      ids = bounded.map { it.metadata.id },
+      neighbors = neighbors,
+      threshold = TFIDF_MERGE_THRESHOLD,
+    )
+  }
+
+  private fun runSparseUpgma(
+    ids: List<DocumentId>,
+    neighbors: Array<HashMap<Int, Float>>,
+    threshold: Float,
+  ): List<List<DocumentId>> {
+    val n = ids.size
+    val active = BooleanArray(n) { true }
+    val sizes = IntArray(n) { 1 }
+    val members = Array(n) { i -> mutableListOf(ids[i]) }
+
+    while (true) {
+      var bestA = -1
+      var bestB = -1
+      var maxSim = threshold
+
+      for (i in 0 until n) {
+        if (!active[i]) continue
+        for ((j, sim) in neighbors[i]) {
+          if (j > i && active[j] && sim >= maxSim) {
+            maxSim = sim
+            bestA = i
+            bestB = j
+          }
+        }
+      }
+      if (bestA == -1 || bestB == -1) break
+
+      val sizeA = sizes[bestA]
+      val sizeB = sizes[bestB]
+      val combinedSize = sizeA + sizeB
+      val mapA = neighbors[bestA]
+      val mapB = neighbors[bestB]
+      mapA.remove(bestB)
+      mapB.remove(bestA)
+
+      val touched = HashSet<Int>(mapA.size + mapB.size)
+      touched.addAll(mapA.keys)
+      touched.addAll(mapB.keys)
+
+      for (k in touched) {
+        if (!active[k] || k == bestA || k == bestB) continue
+        val simA = mapA[k] ?: 0f
+        val simB = mapB[k] ?: 0f
+        val updatedSim = (sizeA * simA + sizeB * simB) / combinedSize
+        neighbors[k].remove(bestB)
+        if (updatedSim >= threshold) {
+          mapA[k] = updatedSim
+          neighbors[k][bestA] = updatedSim
+        } else {
+          mapA.remove(k)
+          neighbors[k].remove(bestA)
+        }
+      }
+      mapB.clear()
+      members[bestA].addAll(members[bestB])
+      members[bestB].clear()
+      sizes[bestA] = combinedSize
+      active[bestB] = false
+    }
+
+    return buildList {
+      for (i in 0 until n) {
+        if (active[i] && members[i].size >= minClusterSize) {
+          add(members[i].sortedBy { it.relativePath })
+        }
+      }
+    }
+  }
+
+  private fun runUpgma(
+    ids: List<DocumentId>,
+    simMatrix: FloatArray,
+    threshold: Float,
+  ): List<List<DocumentId>> {
+    val n = ids.size
+    val bestNeighbor = IntArray(n) { -1 }
+    val bestSim = FloatArray(n) { Float.NEGATIVE_INFINITY }
+
+    for (i in 0 until n) {
+      val rowOffset = i * n
+      for (j in i + 1 until n) {
+        val sim = simMatrix[rowOffset + j]
         if (sim > bestSim[i]) {
           bestSim[i] = sim
           bestNeighbor[i] = j
@@ -90,12 +279,12 @@ internal class EmbeddingDossierClusterer(
 
     val active = BooleanArray(n) { true }
     val sizes = IntArray(n) { 1 }
-    val members = Array(n) { i -> mutableListOf(embedded[i].metadata.id) }
+    val members = Array(n) { i -> mutableListOf(ids[i]) }
 
     while (true) {
       var bestA = -1
       var bestB = -1
-      var maxSim = mergeThreshold
+      var maxSim = threshold
 
       for (i in 0 until n) {
         if (!active[i]) continue
@@ -175,25 +364,12 @@ internal class EmbeddingDossierClusterer(
     bestSim[index] = bestVal
   }
 
-  private fun clusterByCategoryFallback(
-    unclustered: List<IndexedDocument>,
-    chunksByDoc: Map<DocumentId, List<IndexedChunk>>,
-  ): List<List<DocumentId>> {
-    if (unclustered.size < minClusterSize) return emptyList()
-    val grouped = LinkedHashMap<String, MutableList<DocumentId>>()
-    for (doc in unclustered) {
-      val category = detectDominantCategory(doc, chunksByDoc[doc.metadata.id].orEmpty()) ?: continue
-      grouped.getOrPut(category) { mutableListOf() }.add(doc.metadata.id)
-    }
-    return grouped.values
-      .filter { it.size >= minClusterSize }
-      .map { list -> list.sortedBy { it.relativePath } }
-  }
-
   private fun reconcileWithExisting(
     candidateClusters: List<List<DocumentId>>,
     docsById: Map<DocumentId, IndexedDocument>,
-    chunksByDoc: Map<DocumentId, List<IndexedChunk>>,
+    chunkTextsByDoc: Map<DocumentId, List<String>>,
+    corpusDf: Map<String, Int>,
+    totalDocs: Int,
     existingDossiers: List<Dossier>,
     activeDocIds: Set<DocumentId>,
   ): List<Dossier> {
@@ -222,7 +398,7 @@ internal class EmbeddingDossierClusterer(
           if (matched.isUserRenamed) {
             matched.name
           } else {
-            deriveClusterName(mergedDocs, docsById, chunksByDoc)
+            deriveClusterName(mergedDocs, docsById, chunkTextsByDoc, corpusDf, totalDocs)
           }
         result.add(
           matched.copy(
@@ -231,7 +407,7 @@ internal class EmbeddingDossierClusterer(
           ),
         )
       } else {
-        val name = deriveClusterName(cluster, docsById, chunksByDoc)
+        val name = deriveClusterName(cluster, docsById, chunkTextsByDoc, corpusDf, totalDocs)
         val stableId = "dossier:${stableSlug(name)}:${cluster.first().relativePath.hashCode().toUInt().toString(16)}"
         result.add(
           Dossier(
@@ -254,7 +430,7 @@ internal class EmbeddingDossierClusterer(
     return result.sortedWith(
       compareByDescending<Dossier> { it.isPinned }
         .thenByDescending { it.documentIds.size }
-        .thenBy { it.name.lowercase(Locale.US) },
+        .thenBy { it.name.lowercase(Locale.ROOT) },
     )
   }
 
@@ -287,72 +463,87 @@ internal class EmbeddingDossierClusterer(
   private fun deriveClusterName(
     docIds: List<DocumentId>,
     docsById: Map<DocumentId, IndexedDocument>,
-    chunksByDoc: Map<DocumentId, List<IndexedChunk>>,
+    chunkTextsByDoc: Map<DocumentId, List<String>>,
+    corpusDf: Map<String, Int>,
+    totalDocs: Int,
   ): String {
-    val categoryVotes = HashMap<String, Int>()
+    val clusterTf = HashMap<String, Double>()
+    val clusterDocFreq = HashMap<String, Int>()
     for (id in docIds) {
-      val doc = docsById[id]
-      val cat = doc?.let { detectDominantCategory(it, chunksByDoc[id].orEmpty()) }
-      if (cat != null) {
-        categoryVotes[cat] = (categoryVotes[cat] ?: 0) + 1
+      val doc = docsById[id] ?: continue
+      val weighted = extractWeightedTerms(doc, chunkTextsByDoc[id].orEmpty(), titleWeight = 3.0)
+      for ((token, tf) in weighted) {
+        clusterTf[token] = (clusterTf[token] ?: 0.0) + tf
+        clusterDocFreq[token] = (clusterDocFreq[token] ?: 0) + 1
       }
     }
-    val topCategory = categoryVotes.maxByOrNull { it.value }
-    if (topCategory != null && topCategory.value * 2 >= docIds.size) {
-      return topCategory.key
+
+    val scored = clusterTf.entries.map { (token, tf) ->
+      val df = corpusDf[token] ?: 0
+      val cTfIdf = tf * ln(1.0 + totalDocs.toDouble() / (1.0 + df))
+      Triple(token, cTfIdf, clusterDocFreq[token] ?: 0)
     }
 
-    val tokenDocCounts = HashMap<String, Int>()
-    for (id in docIds) {
-      val name = docsById[id]?.metadata?.displayName ?: id.relativePath
-      val uniqueTokens =
-        TOKEN_REGEX.findAll(name.lowercase(Locale.US))
-          .map { it.value }
-          .filter { it.length >= 3 && it !in NAME_STOPWORDS && !it.all(Char::isDigit) }
-          .toSet()
-      for (token in uniqueTokens) {
-        tokenDocCounts[token] = (tokenDocCounts[token] ?: 0) + 1
-      }
-    }
-    val topTokens =
-      tokenDocCounts.entries
-        .filter { it.value >= 2 }
-        .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
-        .take(2)
-        .map { entry -> entry.key.replaceFirstChar { it.titlecase(Locale.US) } }
+    val sharedTop = scored
+      .filter { it.third >= 2 }
+      .sortedWith(compareByDescending<Triple<String, Double, Int>> { it.second }.thenBy { it.first })
+      .take(2)
+      .map { formatLabelToken(it.first) }
 
-    return if (topTokens.isNotEmpty()) {
-      topTokens.joinToString(" ")
-    } else {
-      val fallback = docsById[docIds.first()]?.metadata?.displayName?.substringBeforeLast('.') ?: "Documents"
-      fallback.ifBlank { "Documents" }
+    if (sharedTop.isNotEmpty()) {
+      return sharedTop.joinToString(" ")
     }
+    val singleTop = scored
+      .maxWithOrNull(compareBy<Triple<String, Double, Int>> { it.second }.thenByDescending { it.first })
+      ?.first
+      ?.let(::formatLabelToken)
+    if (!singleTop.isNullOrBlank()) {
+      return singleTop
+    }
+    val fallback = docsById[docIds.first()]?.metadata?.displayName?.substringBeforeLast('.') ?: "Documents"
+    return fallback.ifBlank { "Documents" }
   }
 
-  private fun detectDominantCategory(
+  private fun computeCorpusDocumentFrequencies(
+    documents: List<IndexedDocument>,
+    chunkTextsByDoc: Map<DocumentId, List<String>>,
+  ): Map<String, Int> {
+    val df = HashMap<String, Int>()
+    for (doc in documents) {
+      val seen = extractWeightedTerms(doc, chunkTextsByDoc[doc.metadata.id].orEmpty(), titleWeight = 1.0).keys
+      for (token in seen) {
+        df[token] = (df[token] ?: 0) + 1
+      }
+    }
+    return df
+  }
+
+  private fun extractWeightedTerms(
     doc: IndexedDocument,
-    chunks: List<IndexedChunk>,
-  ): String? {
-    val combined = buildString {
-      append(doc.metadata.displayName)
-      append(' ')
-      chunks.take(2).forEach {
-        append(it.chunk.text.take(400))
-        append(' ')
-      }
-    }.lowercase(Locale.US)
-
-    var bestCategory: String? = null
-    var bestHits = 0
-    for ((category, patterns) in CATEGORY_PATTERNS) {
-      val hits = patterns.count { pattern -> pattern.containsMatchIn(combined) }
-      if (hits > bestHits) {
-        bestHits = hits
-        bestCategory = category
+    chunkTexts: List<String>,
+    titleWeight: Double,
+  ): Map<String, Double> {
+    val weights = HashMap<String, Double>()
+    val titleText = doc.metadata.displayName.substringBeforeLast('.')
+    for (token in tokenize(titleText)) {
+      weights[token] = (weights[token] ?: 0.0) + titleWeight
+    }
+    for (text in chunkTexts.take(2)) {
+      for (token in tokenize(text.take(MAX_LABEL_CHUNK_CHARS))) {
+        weights[token] = (weights[token] ?: 0.0) + 1.0
       }
     }
-    return bestCategory
+    return weights
   }
+
+  private fun tokenize(text: String): List<String> =
+    TOKEN_REGEX.findAll(text.lowercase(Locale.ROOT))
+      .map { it.value }
+      .filter { it !in NAME_STOPWORDS && !it.all(Char::isDigit) }
+      .toList()
+
+  private fun formatLabelToken(token: String): String =
+    token.replaceFirstChar { it.titlecase(Locale.ROOT) }
 
   private fun dotProduct(a: FloatArray, b: FloatArray): Float {
     var sum = 0.0f
@@ -364,26 +555,32 @@ internal class EmbeddingDossierClusterer(
   }
 
   private fun stableSlug(name: String): String =
-    name.lowercase(Locale.US).replace(Regex("[^a-z0-9]+"), "_").trim('_').ifEmpty { "dossier" }
+    name.lowercase(Locale.ROOT)
+      .replace(Regex("[^\\p{L}\\p{Nd}]+"), "_")
+      .trim('_')
+      .ifEmpty { "dossier" }
 
   companion object {
     const val DEFAULT_MERGE_THRESHOLD = 0.65f
+    const val TFIDF_MERGE_THRESHOLD = 0.25f
     const val DEFAULT_MIN_CLUSTER_SIZE = 2
+    private const val MAX_DENSE_CLUSTER_DOCS = 1_500
+    private const val MAX_TFIDF_CLUSTER_DOCS = 2_000
+    private const val MAX_SPARSE_NEIGHBORS = 32
+    private const val MIN_DOCS_FOR_DF_CAP = 8
     private const val EXISTING_MATCH_MIN_OVERLAP = 0.5f
+    private const val MAX_TFIDF_DF_RATIO = 0.75
+    private const val MAX_LABEL_CHUNK_CHARS = 400
 
-    private val TOKEN_REGEX = Regex("[a-z0-9]{3,}")
+    private val TOKEN_REGEX = Regex("[\\p{L}\\p{Nd}]{3,}")
     private val NAME_STOPWORDS = setOf(
-      "pdf", "jpg", "jpeg", "png", "docx", "txt", "doc", "scan", "img", "file",
-      "copy", "final", "draft", "new", "the", "and", "for", "with", "from", "document",
+      "pdf", "jpg", "jpeg", "png", "docx", "txt", "doc", "csv", "md", "scan", "img", "file",
+      "pxl", "vid", "dsc", "mvimg", "screenshot", "screenshots", "whatsapp", "audio", "voice",
+      "ptt", "recording", "camera", "photo", "video", "mp4", "mp3", "apk", "zip", "download",
+      "untitled",
+      "copy", "final", "draft", "new", "the", "and", "for", "with", "from", "that", "this",
+      "your", "are", "was", "were", "has", "have", "had", "not", "but", "all", "can", "will",
+      "document", "documents", "page", "date", "total", "amount", "number", "name", "per",
     )
-    private val CATEGORY_PATTERNS: Map<String, List<Regex>> = linkedMapOf(
-      "Apartment" to listOf("lease", "landlord", "tenant", "rent", "apartment", "deposit", "eviction", "renters"),
-      "Taxes" to listOf("1099", "w-2", "w2", "irs", "tax return", "1040", "withholding", "deduction", "taxable"),
-      "Car" to listOf("vehicle", "vin", "auto insurance", "dmv", "odometer", "car", "registration", "geico"),
-      "Health" to listOf("patient", "prescription", "clinic", "hospital", "diagnosis", "immunization", "eob", "dental"),
-      "Travel" to listOf("boarding pass", "flight", "itinerary", "passport", "hotel", "airline", "visa", "reservation"),
-    ).mapValues { (_, keywords) ->
-      keywords.map { keyword -> Regex("\\b${Regex.escape(keyword)}\\b") }
-    }
   }
 }
