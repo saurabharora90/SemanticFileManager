@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.google.common.truth.Truth.assertThat
+import dev.bongballe.data.embedding.EmbedderDescriptor
 import dev.bongballe.data.embedding.EmbedderResolution
 import dev.bongballe.data.embedding.EmbeddingTask
 import dev.bongballe.data.embedding.TextEmbedder
@@ -13,8 +14,10 @@ import dev.bongballe.data.files.ImageFingerprint
 import dev.bongballe.data.files.StorageRootProvider
 import dev.bongballe.data.index.DocumentIndexer
 import dev.bongballe.data.index.IndexSyncTrigger
-import dev.bongballe.data.llm.LlmEngine
+import dev.bongballe.data.llm.DocumentAskRepository
 import dev.bongballe.data.preferences.UserPreferencesRepository
+import dev.bongballe.libs.model.AskAnswer
+import dev.bongballe.libs.model.DocumentComparison
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.IndexProgress
@@ -87,7 +90,8 @@ class SettingsViewModelTest {
     assertThat(vm.uiState.value.statsLoaded).isTrue()
     assertThat(vm.uiState.value.indexStats.totalDocumentCount).isEqualTo(1_482)
     assertThat(vm.uiState.value.localModel.headline).contains("GPU")
-    assertThat(vm.uiState.value.embedderAvailable).isTrue()
+    assertThat(vm.uiState.value.embedderResolution)
+      .isEqualTo(EmbedderResolution.Ready(EmbedderDescriptor("embedding-gemma-256d", 256)))
 
     vm.setOcrEnabled(true)
     advanceUntilIdle()
@@ -124,7 +128,7 @@ class SettingsViewModelTest {
   }
 
   @Test
-  fun folderPicker_filtersSystemDirsAndPreventsRootOrDuplicateExclusion() = runTest(testDispatcher) {
+  fun folderPicker_filtersSystemDirsAndBlocksAncestorCoveredExclusions() = runTest(testDispatcher) {
     val androidDir = File(tempRoot, "Android").apply { mkdirs() }
     File(androidDir, "data").mkdirs()
     File(androidDir, "obb").mkdirs()
@@ -133,6 +137,7 @@ class SettingsViewModelTest {
     File(tempRoot, ".hidden").mkdirs()
     val dcim = File(tempRoot, "DCIM").apply { mkdirs() }
     val work = File(dcim, "Work").apply { mkdirs() }
+    val workInvoices = File(work, "Invoices").apply { mkdirs() }
     File(tempRoot, "Documents").apply { mkdirs() }
 
     val prefs = FakeUserPreferencesRepository(UserPreferences(excludedRelativeDirs = setOf("DCIM/Work")))
@@ -164,6 +169,19 @@ class SettingsViewModelTest {
     assertThat(workPicker.canExcludeHere).isFalse()
     assertThat(workPicker.alreadyExcluded).isTrue()
 
+    // Child directory under an excluded ancestor cannot be added redundantly.
+    vm.openFolderInPicker(workInvoices)
+    advanceUntilIdle()
+    val childPicker = checkNotNull(vm.uiState.value.folderPicker)
+    assertThat(childPicker.currentRelativeDir).isEqualTo("DCIM/Work/Invoices")
+    assertThat(childPicker.canExcludeHere).isFalse()
+    assertThat(childPicker.alreadyExcluded).isTrue()
+    vm.confirmExcludeCurrentFolder()
+    advanceUntilIdle()
+    assertThat(prefs.state.value.excludedRelativeDirs).containsExactly("DCIM/Work")
+
+    vm.navigatePickerUp()
+    advanceUntilIdle()
     vm.navigatePickerUp()
     advanceUntilIdle()
     vm.confirmExcludeCurrentFolder()
@@ -172,7 +190,50 @@ class SettingsViewModelTest {
   }
 
   @Test
-  fun addExcludedFolder_survivesViewModelStoreClear() {
+  fun dismissSheet_cancelsInFlightPickerLoad() = runTest(testDispatcher) {
+    val listGate = CompletableDeferred<Unit>()
+    val listStarted = CompletableDeferred<Unit>()
+    val vm = createViewModel(
+      fileStorage = FakeFileStorageRepository(
+        onListDirectory = {
+          listStarted.complete(Unit)
+          listGate.await()
+        },
+      ),
+    )
+    advanceUntilIdle()
+
+    vm.openExcludeFolderPicker()
+    testScheduler.runCurrent()
+    assertThat(listStarted.isCompleted).isTrue()
+
+    vm.dismissSheet()
+    listGate.complete(Unit)
+    advanceUntilIdle()
+
+    assertThat(vm.uiState.value.activeSheet).isNull()
+    assertThat(vm.uiState.value.folderPicker).isNull()
+  }
+
+  @Test
+  fun progressTransition_completedToCompletedRefreshesStats() = runTest(testDispatcher) {
+    val indexer = FakeDocumentIndexer(stats = IndexStats(totalDocumentCount = 10))
+    val vm = createViewModel(indexer = indexer)
+    advanceUntilIdle()
+    assertThat(indexer.getStatsCalls).isEqualTo(1)
+
+    indexer.emitProgress(IndexProgress.Completed(indexedCount = 1, skippedCount = 9, removedCount = 0))
+    advanceUntilIdle()
+    assertThat(indexer.getStatsCalls).isEqualTo(2)
+
+    // Conflated transition directly from Completed -> Completed still refreshes stats.
+    indexer.emitProgress(IndexProgress.Completed(indexedCount = 2, skippedCount = 9, removedCount = 0))
+    advanceUntilIdle()
+    assertThat(indexer.getStatsCalls).isEqualTo(3)
+  }
+
+  @Test
+  fun addExcludedFolder_survivesViewModelStoreClearAndTriggersSync() {
     runBlocking {
       val gate = CompletableDeferred<Unit>()
       val started = CompletableDeferred<Unit>()
@@ -180,9 +241,10 @@ class SettingsViewModelTest {
         writeStarted = started,
         writeGate = gate,
       )
+      val syncTrigger = RecordingIndexSyncTrigger()
       val store = ViewModelStore()
       val factory = viewModelFactory {
-        initializer { createViewModel(prefs = prefs) }
+        initializer { createViewModel(prefs = prefs, syncTrigger = syncTrigger) }
       }
       val vm = ViewModelProvider(store, factory)[SettingsViewModel::class.java]
       testScheduler.advanceUntilIdle()
@@ -196,6 +258,7 @@ class SettingsViewModelTest {
       testScheduler.advanceUntilIdle()
 
       assertThat(prefs.state.value.excludedRelativeDirs).containsExactly("Documents/Private")
+      assertThat(syncTrigger.immediateSyncCount).isEqualTo(1)
     }
   }
 
@@ -234,13 +297,14 @@ class SettingsViewModelTest {
     prefs: FakeUserPreferencesRepository = FakeUserPreferencesRepository(),
     indexer: FakeDocumentIndexer = FakeDocumentIndexer(),
     syncTrigger: RecordingIndexSyncTrigger = RecordingIndexSyncTrigger(),
+    fileStorage: FakeFileStorageRepository = FakeFileStorageRepository(),
   ): SettingsViewModel = SettingsViewModel(
     userPreferencesRepository = prefs,
     documentIndexer = indexer,
     indexSyncTrigger = syncTrigger,
-    llmEngine = FakeLlmEngine(),
+    documentAskRepository = FakeDocumentAskRepository(),
     textEmbedder = FakeTextEmbedder(),
-    fileStorage = FakeFileStorageRepository(),
+    fileStorage = fileStorage,
     storageRootProvider = object : StorageRootProvider {
       override val externalStorageRoot: File get() = tempRoot
       override val trashDirectory: File get() = File(tempRoot, ".semantic_file_manager_trash")
@@ -297,17 +361,28 @@ class SettingsViewModelTest {
     private val wipeGate: CompletableDeferred<Unit>? = null,
   ) : DocumentIndexer {
     var wipeCount = 0
-    override val progress: StateFlow<IndexProgress> = MutableStateFlow(IndexProgress.Idle)
+    var getStatsCalls = 0
+    private val _progress = MutableStateFlow<IndexProgress>(IndexProgress.Idle)
+    override val progress: StateFlow<IndexProgress> = _progress
+
+    fun emitProgress(next: IndexProgress) {
+      _progress.value = next
+    }
 
     override suspend fun sync(
       excludedRelativeDirs: Set<String>,
       nowEpochMillis: Long,
       syncMode: IndexSyncMode,
       ocrEnabled: Boolean,
+      preferencesProvider: (suspend () -> UserPreferences)?,
+      clockMillis: (() -> Long)?,
       onProgress: (IndexProgress) -> Unit,
     ): IndexProgress.Completed = IndexProgress.Completed(0, 0, 0)
 
-    override suspend fun getStats(): IndexStats = stats
+    override suspend fun getStats(): IndexStats {
+      getStatsCalls++
+      return stats
+    }
 
     override suspend fun wipeIndex() {
       wipeStarted?.complete(Unit)
@@ -329,31 +404,41 @@ class SettingsViewModelTest {
     }
   }
 
-  private class FakeLlmEngine : LlmEngine {
+  private class FakeDocumentAskRepository : DocumentAskRepository {
     override suspend fun checkAvailability(): LlmAvailability =
       LlmAvailability.Ready(modelName = "Gemma 4 E2B", backend = "GPU")
 
-    override suspend fun generate(prompt: String, maxOutputTokens: Int): String = ""
+    override suspend fun ask(
+      question: String,
+      dossierId: String?,
+      maxContextChunks: Int,
+    ): AskAnswer = error("Unused in test")
 
-    override fun close() = Unit
+    override suspend fun compareVersions(previousId: DocumentId, latestId: DocumentId): DocumentComparison =
+      error("Unused in test")
+
+    override suspend fun suggestDossierLabel(documentTitles: List<String>, excerpts: List<String>): String? = null
   }
 
   private class FakeTextEmbedder : TextEmbedder {
     override suspend fun resolveDescriptor(allowDownload: Boolean): EmbedderResolution =
-      EmbedderResolution.Unavailable
+      EmbedderResolution.Ready(EmbedderDescriptor("embedding-gemma-256d", 256))
 
     override suspend fun isAvailable(): Boolean = true
 
     override suspend fun embed(text: String, task: EmbeddingTask, title: String?): FloatArray = FloatArray(0)
   }
 
-  private class FakeFileStorageRepository : FileStorageRepository {
+  private class FakeFileStorageRepository(private val onListDirectory: (suspend () -> Unit)? = null) :
+    FileStorageRepository {
     override suspend fun scanDocuments(excludedRelativeDirs: Set<String>): List<DocumentMetadata> = emptyList()
     override fun resolveFile(id: DocumentId): File = error("Unused in test")
     override suspend fun computeSha256(id: DocumentId): String = error("Unused in test")
     override suspend fun computeImageFingerprint(id: DocumentId): ImageFingerprint? = null
-    override suspend fun listDirectory(directory: File): List<File> =
-      directory.listFiles()?.toList().orEmpty()
+    override suspend fun listDirectory(directory: File): List<File> {
+      onListDirectory?.invoke()
+      return directory.listFiles()?.toList().orEmpty()
+    }
     override suspend fun renameFile(file: File, newName: String): File? = null
     override suspend fun moveFile(file: File, targetDirectory: File): File? = null
     override suspend fun copyFile(file: File, targetDirectory: File): File? = null

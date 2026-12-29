@@ -7,13 +7,12 @@ import dev.bongballe.data.files.FileStorageRepository
 import dev.bongballe.data.files.StorageRootProvider
 import dev.bongballe.data.index.DocumentIndexer
 import dev.bongballe.data.index.IndexSyncTrigger
-import dev.bongballe.data.llm.LlmEngine
+import dev.bongballe.data.llm.DocumentAskRepository
 import dev.bongballe.data.preferences.UserPreferencesRepository
 import dev.bongballe.libs.base.DispatcherType
 import dev.bongballe.libs.base.qualifier.WithDispatcherType
 import dev.bongballe.libs.base.qualifier.WithScope
 import dev.bongballe.libs.model.IndexProgress
-import dev.bongballe.libs.model.LlmAvailability
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.ContributesIntoMap
 import dev.zacsweers.metro.Inject
@@ -21,19 +20,17 @@ import dev.zacsweers.metrox.viewmodel.ViewModelKey
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicLong
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import logcat.LogPriority
-import logcat.asLog
 import logcat.logcat
 
 @ContributesIntoMap(AppScope::class)
@@ -42,7 +39,7 @@ class SettingsViewModel internal constructor(
   private val userPreferencesRepository: UserPreferencesRepository,
   private val documentIndexer: DocumentIndexer,
   private val indexSyncTrigger: IndexSyncTrigger,
-  private val llmEngine: LlmEngine,
+  private val documentAskRepository: DocumentAskRepository,
   private val textEmbedder: TextEmbedder,
   private val fileStorage: FileStorageRepository,
   private val storageRootProvider: StorageRootProvider,
@@ -56,7 +53,7 @@ class SettingsViewModel internal constructor(
     userPreferencesRepository: UserPreferencesRepository,
     documentIndexer: DocumentIndexer,
     indexSyncTrigger: IndexSyncTrigger,
-    llmEngine: LlmEngine,
+    documentAskRepository: DocumentAskRepository,
     textEmbedder: TextEmbedder,
     fileStorage: FileStorageRepository,
     storageRootProvider: StorageRootProvider,
@@ -66,7 +63,7 @@ class SettingsViewModel internal constructor(
     userPreferencesRepository = userPreferencesRepository,
     documentIndexer = documentIndexer,
     indexSyncTrigger = indexSyncTrigger,
-    llmEngine = llmEngine,
+    documentAskRepository = documentAskRepository,
     textEmbedder = textEmbedder,
     fileStorage = fileStorage,
     storageRootProvider = storageRootProvider,
@@ -80,6 +77,7 @@ class SettingsViewModel internal constructor(
   val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
 
   private var lastProgress: IndexProgress = IndexProgress.Idle
+  private var pickerLoadJob: Job? = null
 
   init {
     if (autoLoad) {
@@ -91,31 +89,26 @@ class SettingsViewModel internal constructor(
 
   private fun observeState() {
     viewModelScope.launch {
-      userPreferencesRepository.preferences
-        .catch { error ->
-          if (error is CancellationException) throw error
-          logcat(LOG_TAG, LogPriority.WARN) { "Preferences stream failed: ${error.asLog()}" }
+      userPreferencesRepository.preferences.collect { prefs ->
+        _uiState.update { state ->
+          state.copy(
+            preferences = prefs,
+            folderPicker = state.folderPicker?.let { picker ->
+              val alreadyExcluded = picker.currentRelativeDir != null &&
+                isExcludedOrCoveredByAncestor(picker.currentRelativeDir, prefs.excludedRelativeDirs)
+              picker.copy(
+                alreadyExcluded = alreadyExcluded,
+                canExcludeHere = picker.currentRelativeDir != null && !alreadyExcluded,
+              )
+            },
+          )
         }
-        .collect { prefs ->
-          _uiState.update { state ->
-            state.copy(
-              preferences = prefs,
-              folderPicker = state.folderPicker?.let { picker ->
-                val alreadyExcluded = picker.currentRelativeDir != null &&
-                  picker.currentRelativeDir in prefs.excludedRelativeDirs
-                picker.copy(
-                  alreadyExcluded = alreadyExcluded,
-                  canExcludeHere = picker.currentRelativeDir != null && !alreadyExcluded,
-                )
-              },
-            )
-          }
-        }
+      }
     }
 
     viewModelScope.launch {
       documentIndexer.progress.collect { progress ->
-        val finishedPass = progress is IndexProgress.Completed && lastProgress !is IndexProgress.Completed
+        val finishedPass = progress is IndexProgress.Completed && progress != lastProgress
         lastProgress = progress
         _uiState.update { it.copy(indexProgress = progress) }
         if (finishedPass) {
@@ -125,43 +118,23 @@ class SettingsViewModel internal constructor(
     }
   }
 
-  @Suppress("TooGenericExceptionCaught")
   fun refreshStats() {
     viewModelScope.launch {
-      try {
-        val stats = documentIndexer.getStats()
-        _uiState.update { it.copy(indexStats = stats, statsLoaded = true) }
-      } catch (ce: CancellationException) {
-        throw ce
-      } catch (e: RuntimeException) {
-        logcat(LOG_TAG, LogPriority.WARN) { "Failed to load index stats: ${e.asLog()}" }
-      }
+      val stats = documentIndexer.getStats()
+      _uiState.update { it.copy(indexStats = stats, statsLoaded = true) }
     }
   }
 
-  @Suppress("TooGenericExceptionCaught")
   fun loadCapabilities() {
     viewModelScope.launch {
-      val modelSummary = try {
-        val availability = llmEngine.checkAvailability()
-        formatLocalModelSummary(availability)
-      } catch (ce: CancellationException) {
-        throw ce
-      } catch (e: RuntimeException) {
-        logcat(LOG_TAG, LogPriority.WARN) { "LLM availability check failed: ${e.asLog()}" }
-        formatLocalModelSummary(LlmAvailability.Error(e.message ?: "Unable to check model status"))
+      val availability = documentAskRepository.checkAvailability()
+      val resolution = textEmbedder.resolveDescriptor(allowDownload = false)
+      _uiState.update {
+        it.copy(
+          localModel = formatLocalModelSummary(availability),
+          embedderResolution = resolution,
+        )
       }
-
-      val embedderReady = try {
-        textEmbedder.isAvailable()
-      } catch (ce: CancellationException) {
-        throw ce
-      } catch (e: RuntimeException) {
-        logcat(LOG_TAG, LogPriority.WARN) { "Embedder availability check failed: ${e.asLog()}" }
-        false
-      }
-
-      _uiState.update { it.copy(localModel = modelSummary, embedderAvailable = embedderReady) }
     }
   }
 
@@ -170,9 +143,11 @@ class SettingsViewModel internal constructor(
       appScope.async {
         userPreferencesRepository.setOcrEnabled(enabled)
         logcat(LOG_TAG, LogPriority.INFO) { "Settings updated ocrEnabled=$enabled" }
+        if (enabled) {
+          indexSyncTrigger.requestImmediateSync()
+        }
       }.await()
       if (enabled) {
-        indexSyncTrigger.requestImmediateSync()
         showMessage("OCR enabled. Scanning images and scans.")
       } else {
         showMessage("OCR paused for future scans.")
@@ -235,6 +210,8 @@ class SettingsViewModel internal constructor(
   }
 
   fun dismissSheet() {
+    pickerLoadJob?.cancel()
+    pickerLoadJob = null
     _uiState.update { it.copy(activeSheet = null, folderPicker = null) }
   }
 
@@ -255,7 +232,11 @@ class SettingsViewModel internal constructor(
   }
 
   fun confirmExcludeCurrentFolder() {
-    val relativeDir = _uiState.value.folderPicker?.currentRelativeDir ?: return
+    val picker = _uiState.value.folderPicker ?: return
+    val relativeDir = picker.currentRelativeDir ?: return
+    if (!picker.canExcludeHere) return
+    pickerLoadJob?.cancel()
+    pickerLoadJob = null
     _uiState.update { it.copy(activeSheet = SettingsSheet.ExcludedFolders, folderPicker = null) }
     addExcludedFolder(relativeDir)
   }
@@ -265,8 +246,8 @@ class SettingsViewModel internal constructor(
       appScope.async {
         userPreferencesRepository.addExcludedDir(relativeDir)
         logcat(LOG_TAG, LogPriority.INFO) { "Excluded folder added: path=$relativeDir" }
+        indexSyncTrigger.requestImmediateSync()
       }.await()
-      indexSyncTrigger.requestImmediateSync()
       showMessage("Excluded $relativeDir")
     }
   }
@@ -276,8 +257,8 @@ class SettingsViewModel internal constructor(
       appScope.async {
         userPreferencesRepository.removeExcludedDir(relativeDir)
         logcat(LOG_TAG, LogPriority.INFO) { "Excluded folder removed: path=$relativeDir" }
+        indexSyncTrigger.requestImmediateSync()
       }.await()
-      indexSyncTrigger.requestImmediateSync()
       showMessage("Removed $relativeDir")
     }
   }
@@ -310,9 +291,10 @@ class SettingsViewModel internal constructor(
   }
 
   private fun loadPickerDirectory(directory: File) {
-    viewModelScope.launch {
+    pickerLoadJob?.cancel()
+    pickerLoadJob = viewModelScope.launch {
       val root = storageRootProvider.externalStorageRoot
-      val state = withContext(ioDispatcher) {
+      val loaded = withContext(ioDispatcher) {
         val canonicalRoot = safeCanonical(root)
         val canonicalDir = safeCanonical(directory)
         val safeDir = if (canonicalDir.path == canonicalRoot.path ||
@@ -326,18 +308,31 @@ class SettingsViewModel internal constructor(
         val subdirs = fileStorage.listDirectory(safeDir)
           .filter { entry -> entry.isDirectory && !isSystemExcludedDir(canonicalRoot, entry) }
           .sortedBy { it.name.lowercase() }
-        val excluded = _uiState.value.preferences.excludedRelativeDirs
-        val alreadyExcluded = relativeDir != null && relativeDir in excluded
-        ExcludeFolderPickerState(
-          currentDirectory = safeDir,
+        LoadedPickerDirectory(
+          safeDir = safeDir,
           breadcrumbs = buildBreadcrumbs(canonicalRoot, safeDir),
           subdirectories = subdirs,
-          currentRelativeDir = relativeDir,
-          canExcludeHere = relativeDir != null && !alreadyExcluded,
-          alreadyExcluded = alreadyExcluded,
+          relativeDir = relativeDir,
         )
       }
-      _uiState.update { it.copy(folderPicker = state) }
+      _uiState.update { current ->
+        if (current.activeSheet != SettingsSheet.ExcludeFolderPicker) {
+          current
+        } else {
+          val alreadyExcluded = loaded.relativeDir != null &&
+            isExcludedOrCoveredByAncestor(loaded.relativeDir, current.preferences.excludedRelativeDirs)
+          current.copy(
+            folderPicker = ExcludeFolderPickerState(
+              currentDirectory = loaded.safeDir,
+              breadcrumbs = loaded.breadcrumbs,
+              subdirectories = loaded.subdirectories,
+              currentRelativeDir = loaded.relativeDir,
+              canExcludeHere = loaded.relativeDir != null && !alreadyExcluded,
+              alreadyExcluded = alreadyExcluded,
+            ),
+          )
+        }
+      }
     }
   }
 
@@ -373,7 +368,19 @@ class SettingsViewModel internal constructor(
     file.absoluteFile
   }
 
-  private companion object {
+  private data class LoadedPickerDirectory(
+    val safeDir: File,
+    val breadcrumbs: List<SettingsBreadcrumb>,
+    val subdirectories: List<File>,
+    val relativeDir: String?,
+  )
+
+  internal companion object {
     const val LOG_TAG = "SettingsViewModel"
+
+    fun isExcludedOrCoveredByAncestor(relativeDir: String, excludedDirs: Set<String>): Boolean =
+      excludedDirs.any { excluded ->
+        relativeDir == excluded || relativeDir.startsWith("$excluded/")
+      }
   }
 }

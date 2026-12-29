@@ -8,6 +8,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
+import dev.bongballe.data.embedding.EmbedderResolution
 import dev.bongballe.libs.screenshot.setContentWithTheme
 import org.junit.Rule
 import org.junit.Test
@@ -83,19 +84,34 @@ class SettingsUiTest {
   }
 
   @Test
-  fun indexInspectorSheet_triggersScanAllFilesNow() {
+  fun indexInspectorSheet_formatsCountsAndTriggersScanAllFilesNow() {
     var scanned = 0
 
     composeTestRule.setContentWithTheme {
       IndexInspectorSheetContent(
         stats = SettingsTestFixtures.sampleStats,
         progress = SettingsTestFixtures.readyUiState.indexProgress,
+        embedderResolution = SettingsTestFixtures.readyUiState.embedderResolution,
         onScanAllFilesNow = { scanned++ },
         onClose = {},
       )
     }
+    composeTestRule.onNodeWithText("1,310").assertIsDisplayed()
+    composeTestRule.onNodeWithText("8,940").assertIsDisplayed()
     composeTestRule.onNodeWithText("Scan all files now").performClick()
     assertThat(scanned).isEqualTo(1)
+  }
+
+  @Test
+  fun embedderStatusFormatting_staysConsistentAcrossModelAndInspectorSheets() {
+    assertThat(formatEmbedderStatusForModelSheet(EmbedderResolution.TransientError(), null))
+      .isEqualTo("Pending model download (BM25 active)")
+    assertThat(formatEmbedderStatusForInspector(EmbedderResolution.TransientError(), null))
+      .isEqualTo("Pending download (BM25)")
+    assertThat(formatEmbedderStatusForModelSheet(EmbedderResolution.Unavailable, null))
+      .isEqualTo("Keyword-only (BM25)")
+    assertThat(formatEmbedderStatusForInspector(EmbedderResolution.Unavailable, null))
+      .isEqualTo("Keyword-only (BM25)")
   }
 
   @Test

@@ -17,7 +17,7 @@ import org.robolectric.annotation.GraphicsMode
 @OptIn(ExperimentalMaterial3Api::class)
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(qualifiers = "w412dp-h560dp-xhdpi")
+@Config(qualifiers = "w412dp-h640dp-xhdpi")
 class ExcludedFoldersSheetScreenshotTest {
 
   @get:Rule
@@ -31,7 +31,15 @@ class ExcludedFoldersSheetScreenshotTest {
     composeTestRule.setContentWithTheme {
       SfmModalBottomSheet(onDismissRequest = {}) {
         ExcludedFoldersSheetContent(
-          excludedDirs = listOf("DCIM/Work", "Download/Archive"),
+          excludedDirs = listOf(
+            "DCIM/Work",
+            "Download/Archive",
+            "Documents/Drafts",
+            "Pictures/Screenshots",
+            "Movies/Raw",
+            "Music/Podcasts",
+            "Backups/Old",
+          ),
           onAddFolder = {},
           onRemoveFolder = {},
           onClose = {},

@@ -13,7 +13,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ShortNavigationBar
 import androidx.compose.material3.ShortNavigationBarItem
 import androidx.compose.material3.ShortNavigationBarItemDefaults
@@ -27,6 +26,7 @@ import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.ui.NavDisplay
 import dev.bongballe.libs.design.SfmCommandBar
 import dev.bongballe.libs.design.SfmCommandBarDefaults
+import dev.bongballe.libs.design.SfmNestedScaffold
 import dev.bongballe.libs.design.SfmOutlinedButton
 import dev.bongballe.libs.design.SfmTopBar
 import dev.bongballe.libs.design.SfmTopBarDefaults
@@ -42,14 +42,14 @@ fun AppShell(
   indexProgress: IndexProgress,
   onOpenCommandSearch: () -> Unit,
   filesContent: @Composable (PaddingValues, () -> Unit, Modifier) -> Unit,
-  settingsContent: @Composable (PaddingValues, () -> Unit, Modifier) -> Unit,
+  settingsContent: @Composable (() -> Unit, Modifier) -> Unit,
   modifier: Modifier = Modifier,
   onScanPhotosNow: () -> Unit = {},
   hideBottomChrome: Boolean = false,
 ) {
   val colors = MaterialTheme.colorScheme
 
-  Scaffold(
+  SfmNestedScaffold(
     modifier = modifier.fillMaxSize(),
     containerColor = colors.surface,
     contentColor = colors.onSurface,
@@ -93,11 +93,8 @@ fun AppShell(
       }
       entry<AppRoute.Settings> {
         settingsContent(
-          innerPadding,
           { navigationState.goBack() },
-          Modifier
-            .fillMaxSize()
-            .consumeWindowInsets(innerPadding),
+          Modifier.fillMaxSize(),
         )
       }
     }

@@ -1,5 +1,6 @@
 package dev.bongballe.features.settings
 
+import dev.bongballe.data.embedding.EmbedderResolution
 import dev.bongballe.libs.model.LlmAvailability
 import java.text.NumberFormat
 import java.util.Locale
@@ -17,9 +18,14 @@ internal fun formatSettingsByteSize(bytes: Long): String {
   }
 }
 
+internal fun formatIntegerCount(value: Number): String {
+  val safe = value.toLong().coerceAtLeast(0L)
+  return NumberFormat.getIntegerInstance(Locale.US).format(safe)
+}
+
 internal fun formatFileCount(count: Int): String {
   val safe = count.coerceAtLeast(0)
-  val formatted = NumberFormat.getIntegerInstance(Locale.US).format(safe)
+  val formatted = formatIntegerCount(safe)
   return if (safe == 1) "$formatted file" else "$formatted files"
 }
 
@@ -30,6 +36,28 @@ internal fun formatExcludedFolderCount(count: Int): String {
     1 -> "1 folder"
     else -> "$safe folders"
   }
+}
+
+internal fun formatEmbedderStatusForModelSheet(
+  resolution: EmbedderResolution?,
+  indexedSignature: String?,
+): String = when {
+  indexedSignature != null -> "Active ($indexedSignature)"
+  resolution is EmbedderResolution.Ready -> "Ready (${resolution.descriptor.modelSignature})"
+  resolution is EmbedderResolution.TransientError -> "Pending model download (BM25 active)"
+  resolution is EmbedderResolution.Unavailable -> "Keyword-only (BM25)"
+  else -> "Checking..."
+}
+
+internal fun formatEmbedderStatusForInspector(
+  resolution: EmbedderResolution?,
+  indexedSignature: String?,
+): String = when {
+  indexedSignature != null -> indexedSignature
+  resolution is EmbedderResolution.Ready -> "Ready (pending next scan)"
+  resolution is EmbedderResolution.TransientError -> "Pending download (BM25)"
+  resolution is EmbedderResolution.Unavailable -> "Keyword-only (BM25)"
+  else -> "Checking..."
 }
 
 internal fun formatLocalModelSummary(availability: LlmAvailability): LocalModelSummary = when (availability) {

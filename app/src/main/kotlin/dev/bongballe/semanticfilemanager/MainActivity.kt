@@ -35,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
@@ -90,7 +91,7 @@ class MainActivity(
     setContent {
       val context = LocalContext.current
       var hasAllFilesAccess by remember { mutableStateOf(Environment.isExternalStorageManager()) }
-      var notificationsGranted by remember { mutableStateOf(hasNotificationPermission(context)) }
+      var notificationsEnabled by remember { mutableStateOf(areNotificationsEnabled(context)) }
       var showCommandSheet by remember { mutableStateOf(false) }
       var commandSheetContext by remember { mutableStateOf<String?>(null) }
       var shareCleanTarget by remember { mutableStateOf<DocumentId?>(null) }
@@ -99,8 +100,8 @@ class MainActivity(
       val indexProgress by documentIndexer.progress.collectAsStateWithLifecycle()
       val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
-      ) { granted ->
-        notificationsGranted = granted || hasNotificationPermission(context)
+      ) {
+        notificationsEnabled = areNotificationsEnabled(context)
       }
 
       LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
@@ -111,7 +112,7 @@ class MainActivity(
           }
           hasAllFilesAccess = granted
         }
-        notificationsGranted = hasNotificationPermission(context)
+        notificationsEnabled = areNotificationsEnabled(context)
         if (granted) {
           logcat(LogPriority.DEBUG) { "Ensuring periodic and MediaStore observer sync on resume" }
           workScheduler.schedulePeriodicSync()
@@ -127,7 +128,7 @@ class MainActivity(
           workScheduler.ensureMediaStoreObserverScheduled()
           if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             !requestedNotifications &&
-            !hasNotificationPermission(context)
+            !hasNotificationRuntimePermission(context)
           ) {
             logcat(LogPriority.INFO) { "Requesting POST_NOTIFICATIONS runtime permission" }
             requestedNotifications = true
@@ -186,11 +187,10 @@ class MainActivity(
                   modifier = filesModifier,
                 )
               },
-              settingsContent = { settingsPadding, onBack, settingsModifier ->
+              settingsContent = { onBack, settingsModifier ->
                 SettingsScreen(
-                  contentPadding = settingsPadding,
                   onBack = onBack,
-                  notificationsGranted = notificationsGranted,
+                  notificationsGranted = notificationsEnabled,
                   onOpenNotificationSettings = { openNotificationSettings(context) },
                   modifier = settingsModifier,
                 )
@@ -257,7 +257,10 @@ private fun PlaceholderBottomSheet(
   }
 }
 
-private fun hasNotificationPermission(context: Context): Boolean =
+private fun areNotificationsEnabled(context: Context): Boolean =
+  NotificationManagerCompat.from(context).areNotificationsEnabled()
+
+private fun hasNotificationRuntimePermission(context: Context): Boolean =
   Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
     ContextCompat.checkSelfPermission(
       context,

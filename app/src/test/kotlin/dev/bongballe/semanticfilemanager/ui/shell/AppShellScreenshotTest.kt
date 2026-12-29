@@ -38,7 +38,7 @@ class AppShellScreenshotTest {
             indexProgress = IndexProgress.Completed(indexedCount = 128, skippedCount = 42, removedCount = 0),
             onOpenCommandSearch = {},
             filesContent = { _, _, _ -> },
-            settingsContent = { _, _, _ -> },
+            settingsContent = { _, _ -> },
           )
         }
       }

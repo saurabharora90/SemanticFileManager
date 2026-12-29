@@ -68,8 +68,8 @@ class AppShellUiTest {
             Text("Files Content Stub")
           }
         },
-        settingsContent = { innerPadding, onBack, settingsModifier ->
-          Column(modifier = settingsModifier.padding(innerPadding)) {
+        settingsContent = { onBack, settingsModifier ->
+          Column(modifier = settingsModifier) {
             TopLevelHeader(title = "Settings Stub", onOpenSettings = onBack)
           }
         },
@@ -111,7 +111,7 @@ class AppShellUiTest {
         onOpenCommandSearch = {},
         hideBottomChrome = true,
         filesContent = { _, _, _ -> Text("Files Content") },
-        settingsContent = { _, _, _ -> Text("Settings Content") },
+        settingsContent = { _, _ -> Text("Settings Content") },
       )
     }
 
@@ -137,7 +137,7 @@ class AppShellUiTest {
         onOpenCommandSearch = {},
         onScanPhotosNow = { scanClicks++ },
         filesContent = { _, _, _ -> Text("Files Content") },
-        settingsContent = { _, _, _ -> Text("Settings Content") },
+        settingsContent = { _, _ -> Text("Settings Content") },
       )
     }
 

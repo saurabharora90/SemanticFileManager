@@ -4,19 +4,29 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.bongballe.data.embedding.EmbedderResolution
 import dev.bongballe.libs.design.SfmBadgeTone
 import dev.bongballe.libs.design.SfmFolderPickerContent
 import dev.bongballe.libs.design.SfmFolderPickerDefaults
@@ -34,7 +44,8 @@ import java.io.File
 @Composable
 internal fun LocalAiModelSheetContent(
   localModel: LocalModelSummary,
-  embedderAvailable: Boolean?,
+  embedderResolution: EmbedderResolution?,
+  indexedEmbedderSignature: String?,
   onClose: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -52,15 +63,15 @@ internal fun LocalAiModelSheetContent(
     LocalModelStatusTone.Unavailable -> "Unavailable"
     LocalModelStatusTone.Error -> "Error"
   }
-  val embedderLabel = when (embedderAvailable) {
-    true -> "Semantic embeddings ready"
-    false -> "Keyword-only search mode (BM25)"
-    null -> "Checking embedding engine..."
-  }
+  val embedderLabel = formatEmbedderStatusForModelSheet(
+    resolution = embedderResolution,
+    indexedSignature = indexedEmbedderSignature,
+  )
 
   Column(
     modifier = modifier
       .fillMaxWidth()
+      .verticalScroll(rememberScrollState())
       .padding(horizontal = 24.dp)
       .padding(bottom = 28.dp),
     verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -100,6 +111,7 @@ internal fun LocalAiModelSheetContent(
 internal fun IndexInspectorSheetContent(
   stats: IndexStats,
   progress: IndexProgress,
+  embedderResolution: EmbedderResolution?,
   onScanAllFilesNow: () -> Unit,
   onClose: () -> Unit,
   modifier: Modifier = Modifier,
@@ -107,17 +119,22 @@ internal fun IndexInspectorSheetContent(
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
   val statusText = when (progress) {
-    is IndexProgress.Scanning -> "Scanning storage (${progress.discoveredCount} found)"
-    is IndexProgress.Indexing -> "Indexing ${progress.processedCount} of ${progress.totalCount}"
+    is IndexProgress.Scanning -> "Scanning storage (${formatIntegerCount(progress.discoveredCount)} found)"
+    is IndexProgress.Indexing ->
+      "Indexing ${formatIntegerCount(progress.processedCount)} of ${formatIntegerCount(progress.totalCount)}"
     is IndexProgress.Completed -> "Up to date"
     is IndexProgress.Failed -> "Paused: ${progress.message}"
     IndexProgress.Idle -> "Ready"
   }
-  val embeddingLabel = stats.embedderSignature ?: "Keyword-only (BM25)"
+  val embeddingLabel = formatEmbedderStatusForInspector(
+    resolution = embedderResolution,
+    indexedSignature = stats.embedderSignature,
+  )
 
   Column(
     modifier = modifier
       .fillMaxWidth()
+      .verticalScroll(rememberScrollState())
       .padding(horizontal = 24.dp)
       .padding(bottom = 28.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -132,19 +149,22 @@ internal fun IndexInspectorSheetContent(
     SfmGroupedCard(containerColor = colors.surfaceContainerHigh) {
       InspectorStatRow("Status", statusText)
       SfmGroupedCardDefaults.Divider(color = colors.surfaceContainerLow)
-      InspectorStatRow("Indexed documents", stats.indexedDocumentCount.toString())
+      InspectorStatRow("Indexed documents", formatIntegerCount(stats.indexedDocumentCount))
       SfmGroupedCardDefaults.Divider(color = colors.surfaceContainerLow)
-      InspectorStatRow("Metadata only", stats.metadataOnlyCount.toString())
+      InspectorStatRow("Metadata only", formatIntegerCount(stats.metadataOnlyCount))
       SfmGroupedCardDefaults.Divider(color = colors.surfaceContainerLow)
-      InspectorStatRow("Pending camera photos", stats.pendingCameraCount.toString())
+      InspectorStatRow("Pending camera photos", formatIntegerCount(stats.pendingCameraCount))
       SfmGroupedCardDefaults.Divider(color = colors.surfaceContainerLow)
-      InspectorStatRow("Pending OCR models", stats.pendingOcrModelCount.toString())
+      InspectorStatRow("Pending OCR models", formatIntegerCount(stats.pendingOcrModelCount))
       SfmGroupedCardDefaults.Divider(color = colors.surfaceContainerLow)
-      InspectorStatRow("Failed extractions", stats.failedDocumentCount.toString())
+      InspectorStatRow("Failed extractions", formatIntegerCount(stats.failedDocumentCount))
       SfmGroupedCardDefaults.Divider(color = colors.surfaceContainerLow)
-      InspectorStatRow("Text chunks", stats.totalChunkCount.toString())
+      InspectorStatRow("Text chunks", formatIntegerCount(stats.totalChunkCount))
       SfmGroupedCardDefaults.Divider(color = colors.surfaceContainerLow)
-      InspectorStatRow("Dossiers · Active insights", "${stats.dossierCount} · ${stats.activeInsightCount}")
+      InspectorStatRow(
+        "Dossiers · Active insights",
+        "${formatIntegerCount(stats.dossierCount)} · ${formatIntegerCount(stats.activeInsightCount)}",
+      )
       SfmGroupedCardDefaults.Divider(color = colors.surfaceContainerLow)
       InspectorStatRow("Embeddings", embeddingLabel)
     }
@@ -179,12 +199,18 @@ private fun InspectorStatRow(label: String, value: String) {
       text = label,
       style = typography.bodyMedium,
       color = colors.onSurfaceVariant,
+      maxLines = 2,
+      overflow = TextOverflow.Ellipsis,
       modifier = Modifier.weight(1f),
     )
     Text(
       text = value,
       style = typography.titleSmallEmphasized,
       color = colors.onSurface,
+      maxLines = 2,
+      overflow = TextOverflow.Ellipsis,
+      textAlign = TextAlign.End,
+      modifier = Modifier.widthIn(max = 176.dp),
     )
   }
 }
@@ -223,19 +249,30 @@ internal fun ExcludedFoldersSheetContent(
         modifier = Modifier.padding(vertical = 8.dp),
       )
     } else {
-      SfmGroupedCard(containerColor = colors.surfaceContainerHigh) {
-        excludedDirs.forEachIndexed { index, dir ->
-          if (index > 0) {
-            SfmGroupedCardDefaults.Divider(color = colors.surfaceContainerLow)
+      Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.extraLarge,
+        color = colors.surfaceContainerHigh,
+        contentColor = colors.onSurface,
+      ) {
+        LazyColumn(
+          modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 280.dp),
+        ) {
+          itemsIndexed(excludedDirs, key = { _, dir -> dir }) { index, dir ->
+            if (index > 0) {
+              SfmGroupedCardDefaults.Divider(color = colors.surfaceContainerLow)
+            }
+            SfmGroupedItem(
+              headlineContent = { SfmGroupedItemDefaults.Headline(dir, maxLines = 1) },
+              trailingContent = {
+                TextButton(onClick = { onRemoveFolder(dir) }) {
+                  Text(text = "Remove")
+                }
+              },
+            )
           }
-          SfmGroupedItem(
-            headlineContent = { SfmGroupedItemDefaults.Headline(dir, maxLines = 1) },
-            trailingContent = {
-              TextButton(onClick = { onRemoveFolder(dir) }) {
-                Text(text = "Remove")
-              }
-            },
-          )
         }
       }
     }

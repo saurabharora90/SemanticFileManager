@@ -18,7 +18,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -38,6 +37,7 @@ import dev.bongballe.libs.design.SfmGroupedCardDefaults
 import dev.bongballe.libs.design.SfmGroupedItem
 import dev.bongballe.libs.design.SfmGroupedItemDefaults
 import dev.bongballe.libs.design.SfmModalBottomSheet
+import dev.bongballe.libs.design.SfmNestedScaffold
 import dev.bongballe.libs.design.SfmOutlinedButton
 import dev.bongballe.libs.design.SfmSectionHeader
 import dev.bongballe.libs.design.SfmSectionHeaderDefaults
@@ -50,7 +50,6 @@ import java.io.File
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
-  contentPadding: PaddingValues,
   onBack: () -> Unit,
   notificationsGranted: Boolean,
   onOpenNotificationSettings: () -> Unit,
@@ -66,7 +65,7 @@ fun SettingsScreen(
     viewModel.dismissSnackbar()
   }
 
-  Scaffold(
+  SfmNestedScaffold(
     modifier = modifier.fillMaxSize(),
     containerColor = MaterialTheme.colorScheme.surface,
     contentColor = MaterialTheme.colorScheme.onSurface,
@@ -86,10 +85,8 @@ fun SettingsScreen(
       onDeadlineRemindersChange = viewModel::setDeadlineRemindersEnabled,
       onDuplicateAlertsChange = viewModel::setDuplicateAlertsEnabled,
       onWeeklyStorageDigestChange = viewModel::setWeeklyStorageDigestEnabled,
-      modifier = Modifier
-        .fillMaxSize()
-        .padding(scaffoldPadding)
-        .padding(contentPadding),
+      contentPadding = scaffoldPadding,
+      modifier = Modifier.fillMaxSize(),
     )
   }
 
@@ -122,6 +119,7 @@ internal fun SettingsScreenContent(
   onDuplicateAlertsChange: (Boolean) -> Unit,
   onWeeklyStorageDigestChange: (Boolean) -> Unit,
   modifier: Modifier = Modifier,
+  contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
   val colors = MaterialTheme.colorScheme
   val indexSummary = formatIndexSummary(uiState)
@@ -131,6 +129,7 @@ internal fun SettingsScreenContent(
     modifier = modifier
       .fillMaxSize()
       .verticalScroll(rememberScrollState())
+      .padding(contentPadding)
       .padding(horizontal = 16.dp, vertical = 12.dp),
     verticalArrangement = Arrangement.spacedBy(20.dp),
   ) {
@@ -217,6 +216,7 @@ internal fun SettingsScreenContent(
       }
     }
 
+    // Persisted proactively for the upcoming notification publisher PR.
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
       SfmSectionHeader(title = { SfmSectionHeaderDefaults.Title("Proactive insights") })
       if (!notificationsGranted) {
@@ -382,7 +382,8 @@ private fun SettingsActiveOverlay(
     SettingsSheet.LocalAiModel -> SfmModalBottomSheet(onDismissRequest = onDismiss) {
       LocalAiModelSheetContent(
         localModel = uiState.localModel,
-        embedderAvailable = uiState.embedderAvailable,
+        embedderResolution = uiState.embedderResolution,
+        indexedEmbedderSignature = uiState.indexStats.embedderSignature,
         onClose = onDismiss,
       )
     }
@@ -390,6 +391,7 @@ private fun SettingsActiveOverlay(
       IndexInspectorSheetContent(
         stats = uiState.indexStats,
         progress = uiState.indexProgress,
+        embedderResolution = uiState.embedderResolution,
         onScanAllFilesNow = onScanAllFilesNow,
         onClose = onDismiss,
       )
