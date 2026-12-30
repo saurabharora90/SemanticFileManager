@@ -34,6 +34,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
+import androidx.core.graphics.createBitmap
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
 import dev.bongballe.libs.model.DocumentId
@@ -457,7 +458,7 @@ class FilesUiTest {
     val tempDir = Files.createTempDirectory("sfm_grid_img_test").toFile()
     try {
       val pngFile = File(tempDir, "Sunset.png")
-      val bitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+      val bitmap = createBitmap(64, 64)
       bitmap.eraseColor(Color.RED)
       pngFile.outputStream().use { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, out) }
       bitmap.recycle()
