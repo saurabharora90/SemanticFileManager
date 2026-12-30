@@ -1,11 +1,13 @@
 package dev.bongballe.features.files
 
+import android.content.Context
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -22,13 +24,13 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -58,8 +60,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
@@ -78,6 +83,12 @@ import dev.bongballe.libs.design.SfmStatusBadge
 import dev.bongballe.libs.design.SfmTonalButton
 import dev.bongballe.libs.model.DocumentType
 import java.io.File
+
+private const val GRID_COLUMN_COUNT = 3
+private val GRID_TILE_SPACING = 8.dp
+private const val GRID_SELECTED_SCALE = 0.88f
+private const val CACHE_TIER_COMPACT = "compact"
+private const val CACHE_TIER_GRID = "grid"
 
 @Composable
 internal fun BreadcrumbStorageBar(
@@ -171,6 +182,10 @@ internal fun FoldersLensList(
   listState: LazyListState = rememberLazyListState(),
 ) {
   val motion = MaterialTheme.motionScheme
+  val context = LocalContext.current
+  val isPreview = LocalInspectionMode.current
+  val folderRows = remember(folders) { folders.chunked(GRID_COLUMN_COUNT) }
+  val fileRows = remember(files) { files.chunked(GRID_COLUMN_COUNT) }
 
   LazyColumn(
     state = listState,
@@ -184,7 +199,7 @@ internal fun FoldersLensList(
     verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {
     if (folders.isNotEmpty()) {
-      item(key = "header_folders") {
+      item(key = "header_folders", contentType = "section_header") {
         SectionHeaderRow(
           title = "Folders",
           trailingContent = {
@@ -201,7 +216,11 @@ internal fun FoldersLensList(
         )
       }
       if (viewMode == FilesViewMode.LIST) {
-        items(folders, key = { "dir:${it.relativePath}" }) { folder ->
+        items(
+          items = folders,
+          key = { "dir:${it.relativePath}" },
+          contentType = { "folder_row" },
+        ) { folder ->
           FolderListRow(
             item = folder,
             nowEpochMillis = nowEpochMillis,
@@ -218,40 +237,40 @@ internal fun FoldersLensList(
           )
         }
       } else {
-        val folderRows = folders.chunked(2)
-        items(folderRows, key = { pair -> "dir-grid:${pair.joinToString { it.relativePath }}" }) { pair ->
+        items(
+          items = folderRows,
+          key = { row -> "dir-grid:${row.joinToString("|") { it.relativePath }}" },
+          contentType = { "folder_grid_row" },
+        ) { row ->
           Row(
             modifier = Modifier
               .fillMaxWidth()
-              .height(IntrinsicSize.Max)
               .animateItem(
                 fadeInSpec = motion.defaultEffectsSpec(),
                 placementSpec = motion.defaultSpatialSpec(),
                 fadeOutSpec = motion.defaultEffectsSpec(),
               ),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(GRID_TILE_SPACING),
           ) {
-            pair.forEach { folder ->
+            row.forEach { folder ->
               FolderGridCard(
                 item = folder,
-                nowEpochMillis = nowEpochMillis,
+                onClick = { onFolderClick(folder) },
                 isSelectionMode = isSelectionMode,
                 isSelected = folder.relativePath in selectedPaths,
-                onClick = { onFolderClick(folder) },
                 onLongClick = { onItemLongClick(folder) },
-                onMoreClick = { onMoreClick(folder) },
-                modifier = Modifier
-                  .weight(1f)
-                  .fillMaxHeight(),
+                modifier = Modifier.weight(1f),
               )
             }
-            if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
+            repeat(GRID_COLUMN_COUNT - row.size) {
+              Spacer(modifier = Modifier.weight(1f))
+            }
           }
         }
       }
     }
     if (files.isNotEmpty()) {
-      item(key = "header_files") {
+      item(key = "header_files", contentType = "section_header") {
         SectionHeaderRow(
           title = "Files",
           trailingContent = if (folders.isEmpty()) {
@@ -274,7 +293,11 @@ internal fun FoldersLensList(
         )
       }
       if (viewMode == FilesViewMode.LIST) {
-        items(files, key = { "file:${it.relativePath}" }) { file ->
+        items(
+          items = files,
+          key = { "file:${it.relativePath}" },
+          contentType = { "file_row" },
+        ) { file ->
           FileListRow(
             item = file,
             nowEpochMillis = nowEpochMillis,
@@ -283,6 +306,8 @@ internal fun FoldersLensList(
             onClick = { onFileClick(file) },
             onLongClick = { onItemLongClick(file) },
             onMoreClick = { onMoreClick(file) },
+            context = context,
+            isPreview = isPreview,
             modifier = Modifier.animateItem(
               fadeInSpec = motion.defaultEffectsSpec(),
               placementSpec = motion.defaultSpatialSpec(),
@@ -291,40 +316,42 @@ internal fun FoldersLensList(
           )
         }
       } else {
-        val rows = files.chunked(2)
-        items(rows, key = { pair -> "grid:${pair.joinToString { it.relativePath }}" }) { pair ->
+        items(
+          items = fileRows,
+          key = { row -> "grid:${row.joinToString("|") { it.relativePath }}" },
+          contentType = { "file_grid_row" },
+        ) { row ->
           Row(
             modifier = Modifier
               .fillMaxWidth()
-              .height(IntrinsicSize.Max)
               .animateItem(
                 fadeInSpec = motion.defaultEffectsSpec(),
                 placementSpec = motion.defaultSpatialSpec(),
                 fadeOutSpec = motion.defaultEffectsSpec(),
               ),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(GRID_TILE_SPACING),
           ) {
-            pair.forEach { file ->
+            row.forEach { file ->
               FileGridCard(
                 item = file,
-                nowEpochMillis = nowEpochMillis,
                 isSelectionMode = isSelectionMode,
                 isSelected = file.relativePath in selectedPaths,
+                context = context,
+                isPreview = isPreview,
                 onClick = { onFileClick(file) },
                 onLongClick = { onItemLongClick(file) },
-                onMoreClick = { onMoreClick(file) },
-                modifier = Modifier
-                  .weight(1f)
-                  .fillMaxHeight(),
+                modifier = Modifier.weight(1f),
               )
             }
-            if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
+            repeat(GRID_COLUMN_COUNT - row.size) {
+              Spacer(modifier = Modifier.weight(1f))
+            }
           }
         }
       }
     }
     if (folders.isEmpty() && files.isEmpty()) {
-      item(key = "empty_folder") {
+      item(key = "empty_folder", contentType = "empty_state") {
         EmptyStateCard(
           iconRes = R.drawable.ic_files_folder_outlined,
           title = "This folder is empty",
@@ -416,16 +443,21 @@ private fun SortOrderSelector(
 }
 
 @Composable
-private fun SelectionCheckIndicator(isSelected: Boolean) {
+private fun SelectionCheckIndicator(
+  isSelected: Boolean,
+  unselectedFillColor: Color = Color.Transparent,
+  unselectedBorderColor: Color = MaterialTheme.colorScheme.outline,
+  selectedBorderColor: Color = MaterialTheme.colorScheme.primary,
+) {
   val colors = MaterialTheme.colorScheme
   val motion = MaterialTheme.motionScheme
   val fillColor = animateColorAsState(
-    targetValue = if (isSelected) colors.primary else Color.Transparent,
+    targetValue = if (isSelected) colors.primary else unselectedFillColor,
     animationSpec = motion.fastEffectsSpec(),
     label = "selectionCheckFill",
   )
   val borderColor = animateColorAsState(
-    targetValue = if (isSelected) colors.primary else colors.outline,
+    targetValue = if (isSelected) selectedBorderColor else unselectedBorderColor,
     animationSpec = motion.fastEffectsSpec(),
     label = "selectionCheckBorder",
   )
@@ -588,11 +620,82 @@ internal fun FolderListRow(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
+private fun GridTileFrame(
+  isSelectionMode: Boolean,
+  isSelected: Boolean,
+  useDarkOverlayCheck: Boolean,
+  onClick: () -> Unit,
+  onLongClick: () -> Unit,
+  modifier: Modifier = Modifier,
+  content: @Composable BoxScope.() -> Unit,
+) {
+  val colors = MaterialTheme.colorScheme
+  val motion = MaterialTheme.motionScheme
+  val outerShape = MaterialTheme.shapes.large
+  val innerShape = MaterialTheme.shapes.medium
+  val frameColor = animateColorAsState(
+    targetValue = if (isSelected) colors.primaryContainer else Color.Transparent,
+    animationSpec = motion.fastEffectsSpec(),
+    label = "gridTileFrameColor",
+  )
+  val contentScale = animateFloatAsState(
+    targetValue = if (isSelected) GRID_SELECTED_SCALE else 1f,
+    animationSpec = motion.fastSpatialSpec(),
+    label = "gridTileContentScale",
+  )
+  val borderModifier = if (isSelected) {
+    Modifier.border(width = 1.5.dp, color = colors.primary, shape = outerShape)
+  } else {
+    Modifier
+  }
+
+  Box(
+    modifier = modifier
+      .aspectRatio(1f)
+      .clip(outerShape)
+      .drawBehind { drawRect(color = frameColor.value) }
+      .then(borderModifier)
+      .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+  ) {
+    Box(
+      modifier = Modifier
+        .fillMaxSize()
+        .graphicsLayer {
+          val scale = contentScale.value
+          scaleX = scale
+          scaleY = scale
+          shape = if (isSelected) innerShape else outerShape
+          clip = true
+        },
+      content = content,
+    )
+    AnimatedVisibility(
+      visible = isSelectionMode,
+      enter = fadeIn(motion.fastEffectsSpec()) + scaleIn(motion.fastSpatialSpec(), initialScale = 0.6f),
+      exit = fadeOut(motion.fastEffectsSpec()) + scaleOut(motion.fastSpatialSpec(), targetScale = 0.6f),
+      modifier = Modifier
+        .align(Alignment.TopStart)
+        .padding(6.dp),
+      label = "gridSelectionCheck",
+    ) {
+      SelectionCheckIndicator(
+        isSelected = isSelected,
+        unselectedFillColor = if (useDarkOverlayCheck) {
+          Color.Black.copy(alpha = 0.28f)
+        } else {
+          colors.surfaceContainerLowest.copy(alpha = 0.85f)
+        },
+        unselectedBorderColor = if (useDarkOverlayCheck) Color.White else colors.outline,
+        selectedBorderColor = colors.surfaceContainerLowest,
+      )
+    }
+  }
+}
+
+@Composable
 internal fun FolderGridCard(
   item: FileEntryItem,
-  nowEpochMillis: Long,
   onClick: () -> Unit,
-  onMoreClick: () -> Unit,
   modifier: Modifier = Modifier,
   isSelectionMode: Boolean = false,
   isSelected: Boolean = false,
@@ -600,116 +703,71 @@ internal fun FolderGridCard(
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
-  val motion = MaterialTheme.motionScheme
   val countLabel = item.childCount?.let { count -> if (count == 1) "1 item" else "$count items" }
   val sizeLabel = item.sizeBytes?.let(::formatByteSize)
-  val primaryMeta = listOfNotNull(countLabel, sizeLabel).joinToString(" · ")
-  val dateLabel = formatRelativeDate(item.lastModifiedEpochMillis, nowEpochMillis)
-  val containerColor by animateColorAsState(
-    targetValue = if (isSelected) colors.primaryContainer else colors.surfaceContainerLow,
-    animationSpec = motion.fastEffectsSpec(),
-    label = "folderGridContainerColor",
-  )
-  val contentColor by animateColorAsState(
-    targetValue = if (isSelected) colors.onPrimaryContainer else colors.onSurface,
-    animationSpec = motion.fastEffectsSpec(),
-    label = "folderGridContentColor",
-  )
-  val subtitleColor by animateColorAsState(
-    targetValue = if (isSelected) colors.onPrimaryContainer.copy(alpha = 0.8f) else colors.onSurfaceVariant,
-    animationSpec = motion.fastEffectsSpec(),
-    label = "folderGridSubtitleColor",
-  )
-  val iconContainerColor by animateColorAsState(
-    targetValue = if (isSelected) colors.primary.copy(alpha = 0.16f) else colors.tertiaryContainer,
-    animationSpec = motion.fastEffectsSpec(),
-    label = "folderGridIconContainerColor",
-  )
-  val iconTint by animateColorAsState(
-    targetValue = if (isSelected) colors.onPrimaryContainer else colors.onTertiaryContainer,
-    animationSpec = motion.fastEffectsSpec(),
-    label = "folderGridIconTint",
-  )
 
-  Surface(
-    modifier = modifier
-      .fillMaxWidth()
-      .clip(MaterialTheme.shapes.largeIncreased)
-      .combinedClickable(onClick = onClick, onLongClick = onLongClick),
-    shape = MaterialTheme.shapes.largeIncreased,
-    color = containerColor,
-    contentColor = contentColor,
+  GridTileFrame(
+    isSelectionMode = isSelectionMode,
+    isSelected = isSelected,
+    useDarkOverlayCheck = false,
+    onClick = onClick,
+    onLongClick = onLongClick,
+    modifier = modifier,
   ) {
     Column(
-      modifier = Modifier.padding(12.dp),
-      verticalArrangement = Arrangement.spacedBy(8.dp),
+      modifier = Modifier
+        .fillMaxSize()
+        .background(colors.surfaceContainerLow)
+        .padding(horizontal = 8.dp, vertical = 7.dp),
     ) {
       Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.Top,
-        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier
+          .fillMaxWidth()
+          .defaultMinSize(minHeight = 16.dp)
+          .padding(start = if (isSelectionMode) 28.dp else 0.dp),
+        horizontalArrangement = Arrangement.End,
       ) {
-        Box(
-          modifier = Modifier
-            .size(48.dp)
-            .clip(MaterialTheme.shapes.medium)
-            .background(iconContainerColor),
-          contentAlignment = Alignment.Center,
-        ) {
-          Icon(
-            painter = painterResource(id = R.drawable.ic_files_folder),
-            contentDescription = null,
-            tint = iconTint,
-            modifier = Modifier.size(26.dp),
+        if (sizeLabel != null) {
+          Text(
+            text = sizeLabel,
+            style = typography.labelSmallEmphasized,
+            color = colors.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
           )
         }
-        AnimatedContent(
-          targetState = isSelectionMode,
-          transitionSpec = {
-            (fadeIn(motion.fastEffectsSpec()) + scaleIn(motion.fastSpatialSpec(), initialScale = 0.6f)) togetherWith
-              (fadeOut(motion.fastEffectsSpec()) + scaleOut(motion.fastSpatialSpec(), targetScale = 0.6f))
-          },
-          label = "folderGridSelectionSlot",
-        ) { selecting ->
-          if (selecting) {
-            Box(modifier = Modifier.size(32.dp), contentAlignment = Alignment.Center) {
-              SelectionCheckIndicator(isSelected = isSelected)
-            }
-          } else {
-            IconButton(onClick = onMoreClick, modifier = Modifier.size(32.dp)) {
-              Icon(
-                painter = painterResource(id = R.drawable.ic_files_more_vert),
-                contentDescription = "More actions for ${item.name}",
-                tint = colors.onSurfaceVariant,
-                modifier = Modifier.size(20.dp),
-              )
-            }
-          }
-        }
       }
-      Text(
-        text = item.name,
-        style = typography.titleSmallEmphasized,
-        maxLines = 2,
-        overflow = TextOverflow.Ellipsis,
-      )
-      Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        if (primaryMeta.isNotEmpty()) {
+      Box(
+        modifier = Modifier
+          .weight(1f)
+          .fillMaxWidth(),
+        contentAlignment = Alignment.Center,
+      ) {
+        Icon(
+          painter = painterResource(id = R.drawable.ic_files_folder),
+          contentDescription = null,
+          tint = colors.tertiary,
+          modifier = Modifier.size(36.dp),
+        )
+      }
+      Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+          text = item.name,
+          style = typography.labelMediumEmphasized,
+          color = colors.onSurface,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        if (countLabel != null) {
           Text(
-            text = primaryMeta,
-            style = typography.bodySmall,
-            color = subtitleColor,
+            text = countLabel,
+            style = typography.labelSmall,
+            color = colors.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
           )
         }
-        Text(
-          text = dateLabel,
-          style = typography.bodySmall,
-          color = subtitleColor,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
       }
     }
   }
@@ -727,6 +785,8 @@ internal fun FileListRow(
   isSelected: Boolean = false,
   onLongClick: () -> Unit = {},
   showParentPill: Boolean = false,
+  context: Context = LocalContext.current,
+  isPreview: Boolean = LocalInspectionMode.current,
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
@@ -789,7 +849,12 @@ internal fun FileListRow(
           Spacer(modifier = Modifier.width(10.dp))
         }
       }
-      FileThumbnailOrIcon(item = item, modifier = Modifier.size(40.dp))
+      FileThumbnailOrIcon(
+        item = item,
+        context = context,
+        isPreview = isPreview,
+        modifier = Modifier.size(40.dp),
+      )
       Spacer(modifier = Modifier.width(10.dp))
       Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(
@@ -848,96 +913,233 @@ internal fun FileListRow(
   }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun FileGridCard(
   item: FileEntryItem,
-  nowEpochMillis: Long,
+  isSelectionMode: Boolean,
+  isSelected: Boolean,
+  context: Context,
+  isPreview: Boolean,
   onClick: () -> Unit,
-  onMoreClick: () -> Unit,
+  onLongClick: () -> Unit,
   modifier: Modifier = Modifier,
-  isSelectionMode: Boolean = false,
-  isSelected: Boolean = false,
-  onLongClick: () -> Unit = {},
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
-  val motion = MaterialTheme.motionScheme
-  val dateLabel = formatRelativeDate(item.lastModifiedEpochMillis, nowEpochMillis)
-  val containerColor by animateColorAsState(
-    targetValue = if (isSelected) colors.primaryContainer else colors.surfaceContainerLow,
-    animationSpec = motion.fastEffectsSpec(),
-    label = "gridCardContainerColor",
-  )
-  val contentColor by animateColorAsState(
-    targetValue = if (isSelected) colors.onPrimaryContainer else colors.onSurface,
-    animationSpec = motion.fastEffectsSpec(),
-    label = "gridCardContentColor",
-  )
-  val subtitleColor by animateColorAsState(
-    targetValue = if (isSelected) colors.onPrimaryContainer.copy(alpha = 0.8f) else colors.onSurfaceVariant,
-    animationSpec = motion.fastEffectsSpec(),
-    label = "gridCardSubtitleColor",
-  )
+  val outerShape = MaterialTheme.shapes.large
+  val visualKind = remember(item.name, item.documentType) {
+    FileVisualKind.resolve(item.name, item.documentType)
+  }
+  val sizeBytes = item.sizeBytes ?: 0L
+  val fileExists = remember(item.file, item.lastModifiedEpochMillis, sizeBytes) {
+    item.file.exists()
+  }
+  val showAsyncPreview = !isPreview && visualKind.supportsThumbnailPreview && fileExists
+  var previewLoaded by remember(item.relativePath, item.lastModifiedEpochMillis, sizeBytes) {
+    mutableStateOf(false)
+  }
+  val showFileName = !previewLoaded || (visualKind != FileVisualKind.IMAGE && visualKind != FileVisualKind.VIDEO)
+  val hasBottomOverlay = showFileName || item.badge != null
+  val paperBorderModifier = if (previewLoaded && visualKind.isDocumentPaperPreview && !isSelected) {
+    Modifier.border(width = 1.dp, color = colors.outlineVariant.copy(alpha = 0.6f), shape = outerShape)
+  } else {
+    Modifier
+  }
 
-  Surface(
-    modifier = modifier
-      .fillMaxWidth()
-      .clip(MaterialTheme.shapes.largeIncreased)
-      .combinedClickable(onClick = onClick, onLongClick = onLongClick),
-    shape = MaterialTheme.shapes.largeIncreased,
-    color = containerColor,
-    contentColor = contentColor,
+  GridTileFrame(
+    isSelectionMode = isSelectionMode,
+    isSelected = isSelected,
+    useDarkOverlayCheck = previewLoaded,
+    onClick = onClick,
+    onLongClick = onLongClick,
+    modifier = modifier,
   ) {
-    Column(
-      modifier = Modifier.padding(12.dp),
-      verticalArrangement = Arrangement.spacedBy(8.dp),
+    Box(
+      modifier = Modifier
+        .fillMaxSize()
+        .background(colors.surfaceContainerLow)
+        .then(paperBorderModifier),
     ) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.Top,
-        horizontalArrangement = Arrangement.SpaceBetween,
+      if (showAsyncPreview) {
+        val request = rememberFilePreviewRequest(
+          context = context,
+          item = item,
+          visualKind = visualKind,
+          cacheTier = CACHE_TIER_GRID,
+        )
+        AsyncImage(
+          model = request,
+          contentDescription = if (showFileName) null else item.name,
+          contentScale = ContentScale.Crop,
+          alignment = if (visualKind.isDocumentPaperPreview) Alignment.TopCenter else Alignment.Center,
+          onSuccess = { previewLoaded = true },
+          onError = { previewLoaded = false },
+          modifier = Modifier.fillMaxSize(),
+        )
+      }
+      if (previewLoaded) {
+        GridPreviewScrim(includeBottomScrim = hasBottomOverlay)
+      }
+      if (previewLoaded && visualKind == FileVisualKind.VIDEO) {
+        Box(
+          modifier = Modifier
+            .align(Alignment.Center)
+            .size(36.dp)
+            .clip(CircleShape)
+            .background(Color.White.copy(alpha = 0.92f)),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            painter = painterResource(id = R.drawable.ic_files_play),
+            contentDescription = null,
+            tint = colors.onSurface,
+            modifier = Modifier.size(20.dp),
+          )
+        }
+      }
+      Column(
+        modifier = Modifier
+          .fillMaxSize()
+          .padding(horizontal = 8.dp, vertical = 7.dp),
       ) {
-        FileThumbnailOrIcon(item = item, modifier = Modifier.size(48.dp))
-        AnimatedContent(
-          targetState = isSelectionMode,
-          transitionSpec = {
-            (fadeIn(motion.fastEffectsSpec()) + scaleIn(motion.fastSpatialSpec(), initialScale = 0.6f)) togetherWith
-              (fadeOut(motion.fastEffectsSpec()) + scaleOut(motion.fastSpatialSpec(), targetScale = 0.6f))
-          },
-          label = "gridSelectionSlot",
-        ) { selecting ->
-          if (selecting) {
-            Box(modifier = Modifier.size(32.dp), contentAlignment = Alignment.Center) {
-              SelectionCheckIndicator(isSelected = isSelected)
-            }
-          } else {
-            IconButton(onClick = onMoreClick, modifier = Modifier.size(32.dp)) {
-              Icon(
-                painter = painterResource(id = R.drawable.ic_files_more_vert),
-                contentDescription = "More actions for ${item.name}",
-                tint = colors.onSurfaceVariant,
-                modifier = Modifier.size(20.dp),
-              )
-            }
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 16.dp)
+            .padding(start = if (isSelectionMode) 28.dp else 0.dp),
+          horizontalArrangement = Arrangement.End,
+        ) {
+          item.sizeBytes?.let { bytes ->
+            Text(
+              text = formatByteSize(bytes),
+              style = typography.labelSmallEmphasized,
+              color = if (previewLoaded) Color.White else colors.onSurfaceVariant,
+              maxLines = 1,
+              softWrap = false,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+        }
+        Box(
+          modifier = Modifier
+            .weight(1f)
+            .fillMaxWidth(),
+          contentAlignment = Alignment.Center,
+        ) {
+          if (!previewLoaded) {
+            FileTypeIconBadge(
+              type = item.documentType,
+              fileName = item.name,
+              modifier = Modifier.size(40.dp),
+            )
+          }
+        }
+        Column(
+          modifier = Modifier.fillMaxWidth(),
+          verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+          item.badge?.let { badge -> GridSemanticBadgePill(badge = badge) }
+          if (showFileName) {
+            Text(
+              text = item.name,
+              style = typography.labelMediumEmphasized,
+              color = if (previewLoaded) Color.White else colors.onSurface,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
           }
         }
       }
-      Text(
-        text = item.name,
-        style = typography.titleSmallEmphasized,
-        maxLines = 2,
-        overflow = TextOverflow.Ellipsis,
-      )
-      Text(
-        text = listOfNotNull(item.sizeBytes?.let(::formatByteSize), dateLabel).joinToString(" · "),
-        style = typography.bodySmall,
-        color = subtitleColor,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-      )
-      item.badge?.let { badge -> SemanticFileBadgePill(badge = badge) }
     }
+  }
+}
+
+@Composable
+private fun GridPreviewScrim(
+  includeBottomScrim: Boolean,
+  modifier: Modifier = Modifier,
+) {
+  Box(
+    modifier = modifier
+      .fillMaxSize()
+      .drawWithCache {
+        val topBrush = Brush.verticalGradient(
+          0.0f to Color.Black.copy(alpha = 0.60f),
+          0.20f to Color.Black.copy(alpha = 0.24f),
+          0.40f to Color.Black.copy(alpha = 0.0f),
+        )
+        val bottomBrush = if (includeBottomScrim) {
+          Brush.verticalGradient(
+            0.52f to Color.Black.copy(alpha = 0.0f),
+            0.76f to Color.Black.copy(alpha = 0.28f),
+            1.0f to Color.Black.copy(alpha = 0.72f),
+          )
+        } else {
+          null
+        }
+        onDrawBehind {
+          drawRect(brush = topBrush)
+          if (bottomBrush != null) {
+            drawRect(brush = bottomBrush)
+          }
+        }
+      },
+  )
+}
+
+@Composable
+private fun GridSemanticBadgePill(
+  badge: FileBadge,
+  modifier: Modifier = Modifier,
+) {
+  val colors = MaterialTheme.colorScheme
+  val (containerColor, contentColor) = when (badge.kind) {
+    FileBadgeKind.DEADLINE -> colors.tertiaryContainer to colors.onTertiaryContainer
+    FileBadgeKind.DUPLICATE -> colors.error to colors.onError
+  }
+  Surface(
+    modifier = modifier,
+    shape = CircleShape,
+    color = containerColor,
+    contentColor = contentColor,
+  ) {
+    Text(
+      text = badge.label,
+      style = MaterialTheme.typography.labelSmallEmphasized,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+      modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+    )
+  }
+}
+
+@Composable
+private fun rememberFilePreviewRequest(
+  context: Context,
+  item: FileEntryItem,
+  visualKind: FileVisualKind,
+  cacheTier: String,
+): ImageRequest {
+  val sizeBytes = item.sizeBytes ?: 0L
+  return remember(context, item.file, visualKind, item.lastModifiedEpochMillis, sizeBytes, cacheTier) {
+    val data: Any = if (visualKind == FileVisualKind.IMAGE) {
+      item.file
+    } else {
+      FilePreviewRequest(
+        file = item.file,
+        kind = visualKind,
+        lastModifiedEpochMillis = item.lastModifiedEpochMillis,
+        sizeBytes = sizeBytes,
+        sizeTier = cacheTier,
+      )
+    }
+    val cacheKey =
+      "preview:${visualKind.name}:${item.file.absolutePath}:${item.lastModifiedEpochMillis}:$sizeBytes:$cacheTier"
+    ImageRequest.Builder(context)
+      .data(data)
+      .memoryCacheKey(cacheKey)
+      .crossfade(true)
+      .build()
   }
 }
 
@@ -945,10 +1147,11 @@ internal fun FileGridCard(
 internal fun FileThumbnailOrIcon(
   item: FileEntryItem,
   modifier: Modifier = Modifier,
+  context: Context = LocalContext.current,
+  isPreview: Boolean = LocalInspectionMode.current,
 ) {
   val colors = MaterialTheme.colorScheme
   val shape = MaterialTheme.shapes.medium
-  val isPreview = LocalInspectionMode.current
   val visualKind = remember(item.name, item.documentType) {
     FileVisualKind.resolve(item.name, item.documentType)
   }
@@ -977,30 +1180,17 @@ internal fun FileThumbnailOrIcon(
       modifier = Modifier.fillMaxSize(),
     )
     if (showAsyncPreview) {
-      val context = LocalContext.current
-      val request = remember(context, item.file, visualKind, item.lastModifiedEpochMillis, sizeBytes) {
-        val data: Any = if (visualKind == FileVisualKind.IMAGE) {
-          item.file
-        } else {
-          FilePreviewRequest(
-            file = item.file,
-            kind = visualKind,
-            lastModifiedEpochMillis = item.lastModifiedEpochMillis,
-            sizeBytes = sizeBytes,
-          )
-        }
-        val cacheKey =
-          "preview:${visualKind.name}:${item.file.absolutePath}:${item.lastModifiedEpochMillis}:$sizeBytes"
-        ImageRequest.Builder(context)
-          .data(data)
-          .memoryCacheKey(cacheKey)
-          .crossfade(true)
-          .build()
-      }
+      val request = rememberFilePreviewRequest(
+        context = context,
+        item = item,
+        visualKind = visualKind,
+        cacheTier = CACHE_TIER_COMPACT,
+      )
       AsyncImage(
         model = request,
         contentDescription = null,
         contentScale = ContentScale.Crop,
+        alignment = if (visualKind.isDocumentPaperPreview) Alignment.TopCenter else Alignment.Center,
         onSuccess = { previewLoaded = true },
         onError = { previewLoaded = false },
         modifier = Modifier.fillMaxSize(),

@@ -958,6 +958,34 @@ class FilesViewModelTest {
   }
 
   @Test
+  fun singleSelectedItem_andOpenActionSheet_clearsSelectionAndExposesOnlySingleItem() {
+    val vm = createViewModel()
+    vm.navigateToDirectory(File(storageRoot, "Download"))
+    settle()
+
+    val lease = vm.uiState.value.files.first { it.name == "Lease_2027.pdf" }
+    val notes = vm.uiState.value.files.first { it.name == "Notes.txt" }
+
+    assertThat(vm.uiState.value.singleSelectedItem).isNull()
+
+    vm.startSelection(lease)
+    assertThat(vm.uiState.value.singleSelectedItem?.relativePath).isEqualTo(lease.relativePath)
+
+    vm.toggleSelection(notes)
+    assertThat(vm.uiState.value.selectedPaths).hasSize(2)
+    assertThat(vm.uiState.value.singleSelectedItem).isNull()
+
+    vm.toggleSelection(notes)
+    val single = vm.uiState.value.singleSelectedItem
+    assertThat(single?.relativePath).isEqualTo(lease.relativePath)
+
+    vm.openActionSheet(checkNotNull(single))
+    assertThat(vm.uiState.value.actionSheetItem?.relativePath).isEqualTo(lease.relativePath)
+    assertThat(vm.uiState.value.selectedPaths).isEmpty()
+    assertThat(vm.uiState.value.isSelectionMode).isFalse()
+  }
+
+  @Test
   fun folderSorting_followsNameNewestAndLargestWithNullsLastAndPersistsAcrossNavigation() {
     File(storageRoot, "EmptyFolder").mkdirs()
     File(storageRoot, "Android/data").mkdirs()

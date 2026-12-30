@@ -123,7 +123,7 @@ class FileThumbnailAndVisualKindTest {
   }
 
   @Test
-  fun filePreviewRequest_cacheKeyIncludesModifiedTimeAndSize() {
+  fun filePreviewRequest_cacheKeyIncludesModifiedTimeSizeAndSizeTier() {
     val file = File(tempDir, "report.pdf")
     val base = FilePreviewRequest(
       file = file,
@@ -133,9 +133,39 @@ class FileThumbnailAndVisualKindTest {
     )
     val modified = base.copy(lastModifiedEpochMillis = 2_000L)
     val resized = base.copy(sizeBytes = 1_024L)
+    val gridTier = base.copy(sizeTier = "grid")
 
+    assertThat(base.sizeTier).isEqualTo(FilePreviewRequest.DEFAULT_SIZE_TIER)
     assertThat(base.cacheKey()).isNotEqualTo(modified.cacheKey())
     assertThat(base.cacheKey()).isNotEqualTo(resized.cacheKey())
     assertThat(modified.cacheKey()).isNotEqualTo(resized.cacheKey())
+    assertThat(base.cacheKey()).isNotEqualTo(gridTier.cacheKey())
+  }
+
+  @Test
+  fun computePdfRenderSize_preservesAspectRatioAndBoundsExtremeSizes() {
+    val portraitA4 = FilePreviewRenderer.computePdfRenderSize(pageWidth = 595, pageHeight = 842, targetMinSidePx = 300)
+    assertThat(portraitA4.width).isEqualTo(300)
+    assertThat(portraitA4.height).isEqualTo(425)
+
+    val landscape = FilePreviewRenderer.computePdfRenderSize(pageWidth = 842, pageHeight = 595, targetMinSidePx = 300)
+    assertThat(landscape.width).isEqualTo(425)
+    assertThat(landscape.height).isEqualTo(300)
+
+    val extremeTall = FilePreviewRenderer.computePdfRenderSize(
+      pageWidth = 100,
+      pageHeight = 1_000,
+      targetMinSidePx = 300,
+    )
+    assertThat(extremeTall.height).isEqualTo(600)
+    assertThat(extremeTall.width).isEqualTo(60)
+
+    val cappedMax = FilePreviewRenderer.computePdfRenderSize(pageWidth = 200, pageHeight = 800, targetMinSidePx = 600)
+    assertThat(cappedMax.height).isEqualTo(1_024)
+    assertThat(cappedMax.width).isEqualTo(256)
+
+    val zeroOrNegative = FilePreviewRenderer.computePdfRenderSize(pageWidth = 0, pageHeight = -5, targetMinSidePx = 256)
+    assertThat(zeroOrNegative.width).isEqualTo(256)
+    assertThat(zeroOrNegative.height).isEqualTo(256)
   }
 }

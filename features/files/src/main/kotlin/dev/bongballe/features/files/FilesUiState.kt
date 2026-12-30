@@ -171,6 +171,9 @@ data class FilesUiState(
       visibleSelectableItems.filter { it.relativePath in selectedPaths }
     }
 
+  val singleSelectedItem: FileEntryItem?
+    get() = selectedItems.singleOrNull()
+
   val hasSelectedFiles: Boolean
     get() = selectedItems.any { !it.isDirectory }
 
