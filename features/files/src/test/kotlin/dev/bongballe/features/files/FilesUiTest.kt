@@ -9,10 +9,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -199,6 +201,8 @@ class FilesUiTest {
     assertThat(taxBounds.top).isEqualTo(receiptsBounds.top)
     assertThat(receiptsBounds.left.value).isGreaterThan(taxBounds.left.value)
 
+    composeTestRule.onNodeWithText("8 items · 14.2 MB").assertIsDisplayed()
+    composeTestRule.onNodeWithText("24 items · 38.6 MB").assertIsDisplayed()
     composeTestRule.onNodeWithContentDescription("More actions for Tax Returns").assertIsDisplayed()
     composeTestRule.onNodeWithText("Tax Returns").performTouchInput { longClick() }
     composeTestRule.onNodeWithText("1 selected").assertIsDisplayed()
@@ -331,6 +335,84 @@ class FilesUiTest {
     composeTestRule.onNodeWithText("Project 15").assertIsDisplayed()
   }
 
+  @Test
+  fun filesContent_folderRowsAndDetailsShowSizeAndOmitWhenUnknown() {
+    val unknownFolder = sampleFolders()[0].copy(
+      name = "Restricted",
+      relativePath = "Android/data",
+      sizeBytes = null,
+    )
+    val state = sampleFilesUiState().copy(
+      folders = listOf(sampleFolders()[0], unknownFolder),
+    )
+
+    composeTestRule.setContentWithTheme {
+      TestFilesHost(initialState = state)
+    }
+
+    composeTestRule.onNodeWithText("8 items · 14.2 MB · Yesterday").assertIsDisplayed()
+    composeTestRule.onNodeWithText("8 items · Yesterday").assertIsDisplayed()
+
+    // Known-size folder shows size in action sheet and details dialog.
+    composeTestRule.onNodeWithContentDescription("More actions for Tax Returns").performClick()
+    composeTestRule.onNodeWithText("Folder · 8 items · 14.2 MB · Download · Yesterday").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Folder details").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("Items").assertIsDisplayed()
+    composeTestRule.onNodeWithText("8 items").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Size").assertIsDisplayed()
+    composeTestRule.onNodeWithText("14.2 MB").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Done").performClick()
+
+    // Unknown-size folder omits size in action sheet and details dialog.
+    composeTestRule.onNodeWithContentDescription("More actions for Restricted").performClick()
+    composeTestRule.onNodeWithText("Folder · 8 items · Download · Yesterday").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Folder details").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("Items").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Size").assertDoesNotExist()
+    composeTestRule.onNodeWithText("Done").performClick()
+  }
+
+  @Test
+  fun filesContent_sortPillAppearsOnFoldersHeaderAndFilesOnlyHeader() {
+    var selectedSort: FilesSortOrder? = null
+    val foldersOnlyState = sampleFilesUiState().copy(files = emptyList())
+
+    composeTestRule.setContentWithTheme {
+      TestFilesHost(
+        initialState = foldersOnlyState,
+        onSortSelect = { selectedSort = it },
+      )
+    }
+
+    composeTestRule.onNode(hasText("Folders") and !hasClickAction()).assertIsDisplayed()
+    composeTestRule.onAllNodes(hasText("Files")).assertCountEquals(1)
+    composeTestRule.onNodeWithText("Name").performClick()
+    composeTestRule.onNodeWithText("Largest").performClick()
+    assertThat(selectedSort).isEqualTo(FilesSortOrder.LARGEST)
+    composeTestRule.onNodeWithText("Largest").assertIsDisplayed()
+  }
+
+  @Test
+  fun filesContent_sortPillAppearsOnFilesHeaderWhenNoFoldersExist() {
+    var selectedSort: FilesSortOrder? = null
+    val filesOnlyState = sampleFilesUiState().copy(folders = emptyList())
+
+    composeTestRule.setContentWithTheme {
+      TestFilesHost(
+        initialState = filesOnlyState,
+        onSortSelect = { selectedSort = it },
+      )
+    }
+
+    composeTestRule.onNode(hasText("Folders") and !hasClickAction()).assertDoesNotExist()
+    composeTestRule.onAllNodes(hasText("Files")).assertCountEquals(2)
+    composeTestRule.onNodeWithText("Name").performClick()
+    composeTestRule.onNodeWithText("Newest").performClick()
+    assertThat(selectedSort).isEqualTo(FilesSortOrder.NEWEST)
+  }
+
   @Composable
   private fun TestFilesHost(
     initialState: FilesUiState = sampleFilesUiState(),
@@ -341,6 +423,7 @@ class FilesUiTest {
     onBatchTrash: () -> Unit = {},
     onPinToggle: () -> Unit = {},
     onAskDossier: () -> Unit = {},
+    onSortSelect: (FilesSortOrder) -> Unit = {},
   ) {
     var state by remember { mutableStateOf(initialState) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -354,7 +437,10 @@ class FilesUiTest {
         val next = if (state.viewMode == FilesViewMode.LIST) FilesViewMode.GRID else FilesViewMode.LIST
         state = state.copy(viewMode = next)
       },
-      onSortSelect = {},
+      onSortSelect = { order ->
+        onSortSelect(order)
+        state = state.copy(sortOrder = order)
+      },
       onBreadcrumbClick = {},
       onFolderClick = {},
       onFileClick = {},
@@ -388,7 +474,7 @@ class FilesUiTest {
       onSheetCopy = {},
       onSheetAddToDossier = {},
       onSheetRemoveFromDossier = {},
-      onSheetDetails = {},
+      onSheetDetails = { item -> state = state.copy(actionSheetItem = null, detailsTarget = item) },
       onSheetTrash = { item ->
         onTrash(item)
         state = state.copy(actionSheetItem = null)
@@ -398,7 +484,7 @@ class FilesUiTest {
         state = state.copy(renameTarget = null)
       },
       onRenameDismiss = { state = state.copy(renameTarget = null) },
-      onDetailsDismiss = {},
+      onDetailsDismiss = { state = state.copy(detailsTarget = null) },
       onAddToExistingDossier = { _, _ -> },
       onCreateDossierWithItem = { _, _ -> },
       onAddToDossierDismiss = {},

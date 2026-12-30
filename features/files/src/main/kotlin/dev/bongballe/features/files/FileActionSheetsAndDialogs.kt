@@ -56,11 +56,10 @@ internal fun FileActionSheetContent(
   val typeLabel = if (item.isDirectory) "Folder" else documentTypeLabel(item)
   val metaParts = buildList {
     add(typeLabel)
-    if (!item.isDirectory) {
-      add(formatByteSize(item.sizeBytes))
-    } else {
+    if (item.isDirectory) {
       item.childCount?.let { count -> add(if (count == 1) "1 item" else "$count items") }
     }
+    item.sizeBytes?.let { add(formatByteSize(it)) }
     if (item.parentLabel.isNotBlank()) add(item.parentLabel)
     add(formatRelativeDate(item.lastModifiedEpochMillis, nowEpochMillis))
   }
@@ -381,12 +380,13 @@ internal fun FileDetailsDialog(
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         DetailLine(label = "Type", value = typeText)
-        if (!target.isDirectory) {
-          DetailLine(label = "Size", value = formatByteSize(target.sizeBytes))
-        } else {
+        if (target.isDirectory) {
           target.childCount?.let { count ->
             DetailLine(label = "Items", value = if (count == 1) "1 item" else "$count items")
           }
+        }
+        target.sizeBytes?.let { bytes ->
+          DetailLine(label = "Size", value = formatByteSize(bytes))
         }
         DetailLine(label = "Location", value = target.relativePath)
         DetailLine(label = "Modified", value = modifiedText)

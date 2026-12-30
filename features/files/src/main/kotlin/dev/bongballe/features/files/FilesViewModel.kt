@@ -111,6 +111,7 @@ class FilesViewModel internal constructor(
   private var badgesByDocumentId: Map<DocumentId, FileBadge> = emptyMap()
   private var dossierNamesByDocumentId: Map<DocumentId, String> = emptyMap()
   private var cachedScannedDocs: List<DocumentMetadata> = emptyList()
+  private var folderSizesByRelativePath: Map<String, Long> = emptyMap()
   private var hasLoadedScannedDocs = false
   private var lastIndexProgress: IndexProgress = IndexProgress.Idle
   private var currentDirectoryJob: Job? = null
@@ -195,8 +196,9 @@ class FilesViewModel internal constructor(
     _uiState.update { state ->
       state.copy(
         sortOrder = order,
-        files = sortFiles(state.files, order),
-        typeFiles = sortFiles(state.typeFiles, order),
+        folders = sortEntries(state.folders, order),
+        files = sortEntries(state.files, order),
+        typeFiles = sortEntries(state.typeFiles, order),
       )
     }
   }
@@ -241,7 +243,7 @@ class FilesViewModel internal constructor(
       val now = clockMillis()
       val filtered = filterDocsByCategory(cachedScannedDocs, bucket).map { it.toFileEntryItem() }
       _uiState.update { state ->
-        state.copy(typeFiles = sortFiles(filtered, state.sortOrder), nowEpochMillis = now)
+        state.copy(typeFiles = sortEntries(filtered, state.sortOrder), nowEpochMillis = now)
       }
     } else {
       _uiState.update { it.copy(typeFiles = emptyList()) }
@@ -619,7 +621,7 @@ class FilesViewModel internal constructor(
     scannedBucketsJob?.cancel()
     trashJob?.cancel()
     inFlightTrashIds.addAll(affectedDocIds)
-    cachedScannedDocs = cachedScannedDocs.filterNot { it.id in affectedDocIds }
+    setScannedDocs(cachedScannedDocs.filterNot { it.id in affectedDocIds })
 
     val optimisticTrashed = eligible.map { item ->
       val docId = checkNotNull(item.documentId)
@@ -629,7 +631,7 @@ class FilesViewModel internal constructor(
           displayName = item.name,
           originalPath = item.relativePath,
           trashedAtEpochMillis = now,
-          sizeBytes = item.sizeBytes,
+          sizeBytes = item.sizeBytes ?: 0L,
           isDirectory = item.isDirectory,
         ),
         documentType = if (item.isDirectory) DocumentType.OTHER else item.documentType,
@@ -642,8 +644,11 @@ class FilesViewModel internal constructor(
       val nextTrashed = optimisticTrashed + state.trashedItems.filterNot { it.document.id in targetIds }
       val nextActiveDossier = state.activeDossierId?.let { id -> updatedDossiers.firstOrNull { it.id == id } }
       val nextActiveDossierId = nextActiveDossier?.id
+      val nextFolders = state.folders
+        .filterNot { it.relativePath in targetPaths }
+        .map { it.withFolderSize() }
       state.copy(
-        folders = state.folders.filterNot { it.relativePath in targetPaths },
+        folders = sortEntries(nextFolders, state.sortOrder),
         files = state.files.filterNot { it.relativePath in targetPaths },
         typeFiles = state.typeFiles.filterNot { entry ->
           entry.relativePath in targetPaths ||
@@ -790,12 +795,12 @@ class FilesViewModel internal constructor(
         restoredDirectory = foundDirectory
         if (restoredDocs.isNotEmpty()) {
           val restoredDocIds = restoredDocs.map { it.id }.toSet()
-          cachedScannedDocs = cachedScannedDocs.filterNot { it.id in restoredDocIds } + restoredDocs
+          setScannedDocs(cachedScannedDocs.filterNot { it.id in restoredDocIds } + restoredDocs)
           val updatedNow = clockMillis()
           val updatedTypeSummaries = buildTypeSummaries(cachedScannedDocs)
           _uiState.update { state ->
             val activeTypeFiles = state.selectedType?.let { selected ->
-              sortFiles(
+              sortEntries(
                 filterDocsByCategory(cachedScannedDocs, selected).map { it.toFileEntryItem() },
                 state.sortOrder,
               )
@@ -806,6 +811,7 @@ class FilesViewModel internal constructor(
             )
             val activeDossier = state.activeDossierId?.let { id -> updatedDossiers.firstOrNull { it.id == id } }
             state.copy(
+              folders = sortEntries(state.folders.map { it.withFolderSize() }, state.sortOrder),
               typeSummaries = updatedTypeSummaries,
               typeFiles = activeTypeFiles,
               dossiers = updatedDossiers,
@@ -937,6 +943,9 @@ class FilesViewModel internal constructor(
         "Loaded directory: name=${snapshot.directory.name}, folders=${snapshot.folders.size}, " +
           "files=${snapshot.files.size}, elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
       }
+      val visibleFolders = snapshot.folders
+        .filterNot { it.documentId in inFlightTrashIds }
+        .map { it.withFolderSize() }
       val visibleFiles = snapshot.files.filterNot { it.documentId in inFlightTrashIds }
       _uiState.update { state ->
         state.copy(
@@ -949,8 +958,8 @@ class FilesViewModel internal constructor(
           isAtStorageRoot = snapshot.isAtRoot,
           breadcrumbs = snapshot.breadcrumbs,
           freeSpaceLabel = snapshot.freeSpaceLabel,
-          folders = snapshot.folders,
-          files = sortFiles(visibleFiles, state.sortOrder),
+          folders = sortEntries(visibleFolders, state.sortOrder),
+          files = sortEntries(visibleFiles, state.sortOrder),
           isLoading = false,
           nowEpochMillis = snapshot.now,
         )
@@ -987,7 +996,7 @@ class FilesViewModel internal constructor(
       val diskIds = rawDocs.map { it.id }.toSet()
       purgedDocIds.removeAll(diskIds)
       val docs = rawDocs.filterNot { it.id in inFlightTrashIds }
-      cachedScannedDocs = docs
+      setScannedDocs(docs)
       hasLoadedScannedDocs = true
       val now = clockMillis()
       val typeSummaries = buildTypeSummaries(docs)
@@ -1002,9 +1011,12 @@ class FilesViewModel internal constructor(
         )
         val activeDossier = state.activeDossierId?.let { id -> rebuiltDossiers.firstOrNull { it.id == id } }
         val activeTypeFiles = state.selectedType?.let { selected ->
-          sortFiles(filterDocsByCategory(docs, selected).map { it.toFileEntryItem() }, state.sortOrder)
+          sortEntries(filterDocsByCategory(docs, selected).map { it.toFileEntryItem() }, state.sortOrder)
         }.orEmpty()
         state.copy(
+          folders = sortEntries(state.folders.map { it.withFolderSize() }, state.sortOrder),
+          actionSheetItem = state.actionSheetItem?.withFolderSize(),
+          detailsTarget = state.detailsTarget?.withFolderSize(),
           typeSummaries = typeSummaries,
           typeFiles = activeTypeFiles,
           dossiers = rebuiltDossiers,
@@ -1187,7 +1199,7 @@ class FilesViewModel internal constructor(
       name = name,
       isDirectory = false,
       documentType = docType,
-      sizeBytes = 0L,
+      sizeBytes = null,
       childCount = null,
       lastModifiedEpochMillis = 0L,
       parentLabel = parent,
@@ -1210,14 +1222,14 @@ class FilesViewModel internal constructor(
     } else {
       null
     }
-    val childCount = if (file.isDirectory) file.listFiles { _, name -> !name.startsWith(".") }?.size ?: 0 else null
+    val childCount = if (file.isDirectory) file.listFiles { _, name -> !name.startsWith(".") }?.size else null
     return FileEntryItem(
       file = file,
       documentId = docId,
       name = file.name,
       isDirectory = file.isDirectory,
       documentType = if (file.isDirectory) DocumentType.OTHER else DocumentTypeResolver.resolve(file.name),
-      sizeBytes = if (file.isDirectory) 0L else file.length().coerceAtLeast(0L),
+      sizeBytes = if (file.isDirectory) null else file.length().coerceAtLeast(0L),
       childCount = childCount,
       lastModifiedEpochMillis = file.lastModified(),
       parentLabel = parentName,
@@ -1281,11 +1293,39 @@ class FilesViewModel internal constructor(
     return segments
   }
 
-  private fun sortFiles(items: List<FileEntryItem>, order: FilesSortOrder): List<FileEntryItem> =
+  private fun setScannedDocs(docs: List<DocumentMetadata>) {
+    cachedScannedDocs = docs
+    folderSizesByRelativePath = computeFolderSizes(docs)
+  }
+
+  private fun isExcludedDirectory(relativePath: String): Boolean =
+    FileStorageRepository.DEFAULT_EXCLUDED_RELATIVE_DIRS.any { excluded ->
+      relativePath == excluded || relativePath.startsWith("$excluded/")
+    }
+
+  private fun FileEntryItem.withFolderSize(): FileEntryItem {
+    if (!isDirectory) return this
+    val resolvedSize = when {
+      documentId == null || childCount == null || isExcludedDirectory(relativePath) -> null
+      hasLoadedScannedDocs -> folderSizesByRelativePath[relativePath] ?: 0L
+      childCount == 0 -> 0L
+      else -> null
+    }
+    return if (resolvedSize == sizeBytes) this else copy(sizeBytes = resolvedSize)
+  }
+
+  private fun sortEntries(items: List<FileEntryItem>, order: FilesSortOrder): List<FileEntryItem> =
     when (order) {
       FilesSortOrder.NAME -> items.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
-      FilesSortOrder.NEWEST -> items.sortedByDescending { it.lastModifiedEpochMillis }
-      FilesSortOrder.LARGEST -> items.sortedByDescending { it.sizeBytes }
+      FilesSortOrder.NEWEST -> items.sortedWith(
+        compareByDescending<FileEntryItem> { it.lastModifiedEpochMillis }
+          .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name },
+      )
+      FilesSortOrder.LARGEST -> items.sortedWith(
+        compareByDescending<FileEntryItem> { it.sizeBytes != null }
+          .thenByDescending { it.sizeBytes ?: Long.MIN_VALUE }
+          .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name },
+      )
     }
 
   private fun buildBadgesMap(insights: List<Insight>, nowEpochMillis: Long): Map<DocumentId, FileBadge> {
@@ -1379,4 +1419,21 @@ internal fun resolveDisplayParentLabel(
     return sourceLabel.ifBlank { leafParent }
   }
   return leafParent
+}
+
+internal fun computeFolderSizes(documents: List<DocumentMetadata>): Map<String, Long> {
+  if (documents.isEmpty()) return emptyMap()
+  val sizes = HashMap<String, Long>()
+  for (doc in documents) {
+    val bytes = doc.sizeBytes
+    if (bytes <= 0L) continue
+    val path = doc.id.relativePath
+    var slashIndex = path.lastIndexOf('/')
+    while (slashIndex > 0) {
+      val dirPath = path.substring(0, slashIndex)
+      sizes[dirPath] = (sizes[dirPath] ?: 0L) + bytes
+      slashIndex = path.lastIndexOf('/', startIndex = slashIndex - 1)
+    }
+  }
+  return sizes
 }
