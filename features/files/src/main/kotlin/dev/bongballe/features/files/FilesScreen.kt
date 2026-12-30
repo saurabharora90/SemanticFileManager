@@ -302,25 +302,24 @@ internal fun FilesContent(
   onEmptyTrashDismiss: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  val allVisibleSelected = remember(
-    state.isSelectionMode,
-    state.activeLens,
-    state.folders,
-    state.files,
-    state.selectedType,
-    state.typeFiles,
-    state.activeDossier,
-    state.activeDossierFilter,
-    state.selectedPaths,
-  ) {
-    if (!state.isSelectionMode) {
-      false
-    } else {
+  val activeDossier = state.activeDossier
+  val allVisibleSelected = if (!state.isSelectionMode) {
+    false
+  } else {
+    remember(
+      state.activeLens,
+      state.folders,
+      state.files,
+      state.selectedType,
+      state.typeFiles,
+      activeDossier,
+      state.activeDossierFilter,
+      state.selectedPaths,
+    ) {
       val visible = state.visibleSelectableItems
       visible.isNotEmpty() && visible.all { it.relativePath in state.selectedPaths }
     }
   }
-  val activeDossier = state.activeDossier
   val motion = MaterialTheme.motionScheme
   val dossiersListState = rememberLazyListState()
   val typesSummaryListState = rememberLazyListState()
@@ -754,6 +753,7 @@ private fun FilesMainColumn(
                 onMoreClick = onMoreClick,
                 onSortSelect = onSortSelect,
                 listState = listState,
+                isLoading = state.isLoading,
                 modifier = Modifier.fillMaxSize(),
               )
             }

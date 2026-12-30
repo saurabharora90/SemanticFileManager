@@ -299,4 +299,91 @@ class FileThumbnailAndVisualKindTest {
         imageLoader.shutdown()
       }
     }
+
+  @Test
+  fun fileThumbnailFetcher_honorsOptionsDiskCacheKey(): Unit = kotlinx.coroutines.runBlocking {
+    val context = org.robolectric.RuntimeEnvironment.getApplication()
+    val cacheDir = File(tempDir, "custom_key_disk_cache")
+    val diskCache = coil3.disk.DiskCache.Builder()
+      .directory(cacheDir)
+      .maxSizeBytes(10L * 1024L * 1024L)
+      .cleanupCoroutineContext(kotlinx.coroutines.Dispatchers.IO)
+      .build()
+    try {
+      val textFile = File(tempDir, "custom_key_note.txt").apply {
+        writeText("Lease Addendum\nEffective January 2027")
+      }
+      val request = FilePreviewRequest(
+        file = textFile,
+        kind = FileVisualKind.TEXT,
+        lastModifiedEpochMillis = 1_000L,
+        sizeBytes = textFile.length(),
+      )
+      val size = coil3.size.Size(coil3.size.Dimension(120), coil3.size.Dimension(120))
+      val v1Options = coil3.request.Options(context = context, size = size, diskCacheKey = "custom:v1")
+      val v1Fetcher = FileThumbnailFetcher(
+        request = request,
+        options = v1Options,
+        renderContext = kotlinx.coroutines.Dispatchers.Unconfined,
+        diskIoContext = kotlinx.coroutines.Dispatchers.Unconfined,
+        diskCache = diskCache,
+      )
+      assertThat(v1Fetcher.fetch()).isInstanceOf(coil3.fetch.ImageFetchResult::class.java)
+
+      assertThat(textFile.delete()).isTrue()
+      val cachedV1 = v1Fetcher.fetch()
+      assertThat(cachedV1).isInstanceOf(coil3.fetch.SourceFetchResult::class.java)
+      (cachedV1 as coil3.fetch.SourceFetchResult).source.close()
+
+      val v2Fetcher = FileThumbnailFetcher(
+        request = request,
+        options = coil3.request.Options(context = context, size = size, diskCacheKey = "custom:v2"),
+        renderContext = kotlinx.coroutines.Dispatchers.Unconfined,
+        diskIoContext = kotlinx.coroutines.Dispatchers.Unconfined,
+        diskCache = diskCache,
+      )
+      assertThat(v2Fetcher.fetch()).isNull()
+    } finally {
+      diskCache.shutdown()
+    }
+  }
+
+  @Test
+  fun fileThumbnailFetcher_fallsBackToRenderWhenDiskCacheReadThrowsIoException(): Unit =
+    kotlinx.coroutines.runBlocking {
+      val context = org.robolectric.RuntimeEnvironment.getApplication()
+      val textFile = File(tempDir, "fallback_note.txt").apply {
+        writeText("Receipt\nTotal paid: 42.50")
+      }
+      val failingCache = object : coil3.disk.DiskCache {
+        override val size: Long = 0L
+        override val maxSize: Long = 1024L
+        override val directory: okio.Path = okio.Path.Companion.run { tempDir.absolutePath.toPath() }
+        override val fileSystem: okio.FileSystem = okio.FileSystem.SYSTEM
+        override fun openSnapshot(key: String): coil3.disk.DiskCache.Snapshot =
+          throw java.io.IOException("corrupt journal")
+        override fun openEditor(key: String): coil3.disk.DiskCache.Editor? = null
+        override fun remove(key: String): Boolean = false
+        override fun clear() = Unit
+        override fun shutdown() = Unit
+      }
+      val fetcher = FileThumbnailFetcher(
+        request = FilePreviewRequest(
+          file = textFile,
+          kind = FileVisualKind.TEXT,
+          lastModifiedEpochMillis = 1_000L,
+          sizeBytes = textFile.length(),
+        ),
+        options = coil3.request.Options(
+          context = context,
+          size = coil3.size.Size(coil3.size.Dimension(120), coil3.size.Dimension(120)),
+        ),
+        renderContext = kotlinx.coroutines.Dispatchers.Unconfined,
+        diskIoContext = kotlinx.coroutines.Dispatchers.Unconfined,
+        diskCache = failingCache,
+      )
+
+      val result = fetcher.fetch()
+      assertThat(result).isInstanceOf(coil3.fetch.ImageFetchResult::class.java)
+    }
 }

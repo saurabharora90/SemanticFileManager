@@ -25,7 +25,11 @@ interface FileStorageRepository {
   val hasFreshScanSnapshot: Boolean
     get() = false
 
-  /** Resolves a [DocumentId] to its [File] on disk, rejecting path traversal attempts. */
+  /**
+   * Resolves a [DocumentId] to its [File] on disk, enforcing lexical path containment against the
+   * canonical storage root (avoiding per-file symlink resolution). Mutating operations
+   * (`trashDocument`, `restoreDocument`, `moveFile`, `copyFile`) verify canonical symlink containment.
+   */
   fun resolveFile(id: DocumentId): File
 
   suspend fun computeSha256(id: DocumentId): String

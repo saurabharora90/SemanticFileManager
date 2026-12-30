@@ -43,6 +43,7 @@ internal constructor(
   private val ioContext: CoroutineContext,
   private val directoryDeleter: (File) -> Boolean = { it.deleteRecursively() },
   private val fileRenamer: (File, File) -> Boolean = { src, dst -> src.renameTo(dst) },
+  private val onBeforeWalk: (suspend () -> Unit)? = null,
 ) : FileStorageRepository {
 
   @Inject
@@ -75,12 +76,12 @@ internal constructor(
 
   override suspend fun getScannedDocuments(forceRefresh: Boolean): List<DocumentMetadata> =
     withContext(ioContext) {
-      val minGen = if (forceRefresh) invalidateSnapshot() else 0L
+      val minGen = if (forceRefresh) invalidateSnapshot() else mutationGeneration.get()
       while (true) {
         coroutineContext.ensureActive()
         when (val current = checkNotNull(snapshotState.get())) {
           is SnapshotState.Ready -> {
-            if (current.snapshot.isFresh && (!forceRefresh || current.snapshot.generation >= minGen)) {
+            if (current.snapshot.isFresh && current.snapshot.generation >= minGen) {
               return@withContext current.snapshot.documents
             }
             val loading = SnapshotState.Loading(
@@ -94,7 +95,7 @@ internal constructor(
           }
           is SnapshotState.Loading -> {
             val outcome = current.deferred.await()
-            if (outcome is ScanOutcome.Success && (!forceRefresh || current.startGen >= minGen)) {
+            if (outcome is ScanOutcome.Success && current.startGen >= minGen) {
               return@withContext outcome.documents
             }
           }
@@ -184,6 +185,7 @@ internal constructor(
     val root = canonicalStorageRoot
     val rootPath = canonicalStorageRootPath
     if (!root.isDirectory) return emptyList()
+    onBeforeWalk?.invoke()
     val callerContext = coroutineContext
     val results = mutableListOf<DocumentMetadata>()
 

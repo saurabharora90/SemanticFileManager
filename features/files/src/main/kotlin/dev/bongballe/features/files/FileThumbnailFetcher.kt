@@ -82,10 +82,11 @@ class FileThumbnailFetcher(
 
   override suspend fun fetch(): FetchResult? {
     val targetPx = resolveTargetSizePx(options)
-    val diskKey = "${request.cacheKey()}:$targetPx"
+    val baseDiskKey = options.diskCacheKey ?: request.cacheKey()
+    val diskKey = "$baseDiskKey:$targetPx"
 
     if (options.diskCachePolicy.readEnabled && diskCache != null) {
-      val snapshot = withContext(diskIoContext) { diskCache.openSnapshot(diskKey) }
+      val snapshot = withContext(diskIoContext) { openDiskCacheSnapshot(diskCache, diskKey) }
       if (snapshot != null) {
         var handedOff = false
         try {
@@ -135,6 +136,13 @@ class FileThumbnailFetcher(
       isSampled = true,
       dataSource = DataSource.DISK,
     )
+  }
+
+  private fun openDiskCacheSnapshot(cache: DiskCache, key: String): DiskCache.Snapshot? = try {
+    cache.openSnapshot(key)
+  } catch (e: IOException) {
+    logcat(LogPriority.DEBUG) { "Thumbnail disk cache read failed for ${request.file.name}: ${e.asLog()}" }
+    null
   }
 
   private fun writeBitmapToDiskCache(cache: DiskCache, key: String, bitmap: Bitmap) {

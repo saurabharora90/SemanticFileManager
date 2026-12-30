@@ -106,7 +106,7 @@ internal fun DossiersLensContent(
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
     if (reclaimableBytes > 0L) {
-      item(key = "reclaimable_banner") {
+      item(key = "reclaimable_banner", contentType = "reclaimable_banner") {
         Surface(
           onClick = onReviewReclaimable,
           modifier = Modifier
@@ -146,7 +146,12 @@ internal fun DossiersLensContent(
     }
 
     if (dossiers.isEmpty()) {
-      item(key = "empty_dossiers") {
+      val emptyContentType = if (indexProgress is IndexProgress.Scanning || indexProgress is IndexProgress.Indexing) {
+        "indexing_card"
+      } else {
+        "empty_state"
+      }
+      item(key = "empty_dossiers", contentType = emptyContentType) {
         if (indexProgress is IndexProgress.Scanning || indexProgress is IndexProgress.Indexing) {
           DossiersIndexingCard(
             progress = indexProgress,
@@ -171,7 +176,7 @@ internal fun DossiersLensContent(
       }
     } else {
       val featured = dossiers.first()
-      item(key = "featured:${featured.id}") {
+      item(key = "featured:${featured.id}", contentType = "featured_dossier") {
         FeaturedDossierCard(
           dossier = featured,
           onClick = { onDossierClick(featured) },
@@ -184,7 +189,11 @@ internal fun DossiersLensContent(
           animatedVisibilityScope = animatedVisibilityScope,
         )
       }
-      itemsIndexed(restRows, key = { _, pair -> "row:${pair.joinToString { it.id }}" }) { rowIndex, pair ->
+      itemsIndexed(
+        restRows,
+        key = { _, pair -> "row:${pair.joinToString { it.id }}" },
+        contentType = { _, pair -> if (pair.size == 1) "single_dossier_row" else "pair_dossier_row" },
+      ) { rowIndex, pair ->
         val itemModifier = Modifier.animateItem(
           fadeInSpec = motion.defaultEffectsSpec(),
           placementSpec = motion.defaultSpatialSpec(),

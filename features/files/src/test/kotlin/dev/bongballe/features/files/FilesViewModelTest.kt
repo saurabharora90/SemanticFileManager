@@ -1494,6 +1494,133 @@ class FilesViewModelTest {
       .containsExactly(FileTypeCategory.PDFS, FileTypeCategory.IMAGES, FileTypeCategory.TEXT_NOTES)
   }
 
+  @Test
+  fun loadTrash_completingAfterDossiersAndScanDoesNotClobberDossiers() {
+    val trashGate = CompletableDeferred<Unit>()
+    fakeStorage.onBeforeListTrash = { trashGate.await() }
+    val leaseId = DocumentId("Download/Lease_2027.pdf")
+    fakeDossiers.dossiersFlow.value = listOf(
+      Dossier(id = "dos-lease", name = "Lease", documentIds = listOf(leaseId)),
+    )
+
+    val vm = createViewModel()
+    settle()
+
+    val dossiersBeforeTrash = vm.uiState.value.dossiers
+    assertThat(dossiersBeforeTrash).hasSize(1)
+    assertThat(dossiersBeforeTrash.single().files.single().sizeBytes)
+      .isEqualTo("lease content".length.toLong())
+
+    trashGate.complete(Unit)
+    settle()
+
+    val dossiersAfterTrash = vm.uiState.value.dossiers
+    assertThat(dossiersAfterTrash).hasSize(1)
+    assertThat(dossiersAfterTrash.single().id).isEqualTo("dos-lease")
+    assertThat(dossiersAfterTrash.single().files.single().sizeBytes)
+      .isEqualTo("lease content".length.toLong())
+  }
+
+  @Test
+  fun rapidConsecutiveTrash_preservesBothOptimisticRemovalsOnWorkerDispatcher() {
+    val workerExecutor = Executors.newSingleThreadExecutor { runnable ->
+      Thread(runnable, "sfm-rapid-trash-test")
+    }
+    val workerDispatcher = workerExecutor.asCoroutineDispatcher()
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val writeStarted = CountDownLatch(1)
+    val allowWriteToFinish = CountDownLatch(1)
+    fakeStorage.onBeforeTrash = {
+      writeStarted.countDown()
+      check(allowWriteToFinish.await(5, TimeUnit.SECONDS)) { "Timed out waiting for trash write" }
+    }
+    try {
+      val vm = createViewModel(appScope = appScope, defaultDispatcher = workerDispatcher)
+      vm.navigateToDirectory(File(storageRoot, "Download"))
+      awaitUntil {
+        vm.uiState.value.files.any { it.name == "Lease_2027.pdf" } &&
+          vm.uiState.value.typeSummaries.isNotEmpty()
+      }
+
+      val lease = vm.uiState.value.files.first { it.name == "Lease_2027.pdf" }
+      val notes = vm.uiState.value.files.first { it.name == "Notes.txt" }
+      val initialPdfCount = vm.uiState.value.typeSummaries.first { it.bucket == FileTypeCategory.PDFS }.fileCount
+
+      vm.trashItem(lease)
+      vm.trashItem(notes)
+
+      assertThat(writeStarted.await(5, TimeUnit.SECONDS)).isTrue()
+      awaitUntil {
+        vm.uiState.value.trashedItems.map { it.document.displayName }
+          .containsAll(listOf("Lease_2027.pdf", "Notes.txt"))
+      }
+      assertThat(vm.uiState.value.files.map { it.name }).doesNotContain("Lease_2027.pdf")
+      assertThat(vm.uiState.value.files.map { it.name }).doesNotContain("Notes.txt")
+      assertThat(vm.uiState.value.typeSummaries.first { it.bucket == FileTypeCategory.PDFS }.fileCount)
+        .isEqualTo(initialPdfCount - 1)
+      assertThat(vm.uiState.value.typeSummaries.none { it.bucket == FileTypeCategory.TEXT_NOTES }).isTrue()
+    } finally {
+      allowWriteToFinish.countDown()
+      appScope.cancel()
+      workerDispatcher.close()
+      workerExecutor.shutdownNow()
+    }
+  }
+
+  @Test
+  fun setSortOrder_whileSelectTypeInFlight_commitsLatestSortOrder() {
+    File(storageRoot, "Download/Big.pdf").writeText("b".repeat(1_000))
+    File(storageRoot, "Download/Aaa_Small.pdf").writeText("s".repeat(10))
+    val workerExecutor = Executors.newSingleThreadExecutor { runnable ->
+      Thread(runnable, "sfm-sort-race-test")
+    }
+    val workerDispatcher = workerExecutor.asCoroutineDispatcher()
+    val resolveStarted = CountDownLatch(1)
+    val releaseResolve = CountDownLatch(1)
+    val gateArmed = java.util.concurrent.atomic.AtomicBoolean(false)
+    try {
+      fakeStorage.onResolveFile = { docId ->
+        if (gateArmed.compareAndSet(true, false) && docId.relativePath.endsWith(".pdf")) {
+          resolveStarted.countDown()
+          check(releaseResolve.await(5, TimeUnit.SECONDS)) { "Timed out waiting for resolve gate" }
+        }
+      }
+      val vm = createViewModel(defaultDispatcher = workerDispatcher)
+      awaitUntil { vm.uiState.value.typeSummaries.isNotEmpty() }
+
+      gateArmed.set(true)
+      vm.selectLens(FilesLens.TYPES)
+      vm.selectType(FileTypeCategory.PDFS)
+      awaitUntil { resolveStarted.count == 0L }
+
+      vm.setSortOrder(FilesSortOrder.LARGEST)
+      releaseResolve.countDown()
+
+      awaitUntil { !vm.uiState.value.isLoadingTypeFiles && vm.uiState.value.typeFiles.isNotEmpty() }
+      assertThat(vm.uiState.value.sortOrder).isEqualTo(FilesSortOrder.LARGEST)
+      assertThat(vm.uiState.value.typeFiles.first().name).isEqualTo("Big.pdf")
+      assertThat(vm.uiState.value.typeFiles.last().name).isEqualTo("Aaa_Small.pdf")
+    } finally {
+      releaseResolve.countDown()
+      workerDispatcher.close()
+      workerExecutor.shutdownNow()
+    }
+  }
+
+  @Test
+  fun indexProgressCompleted_reusesAlreadyAppliedFreshSnapshotWithoutRescan() {
+    fakeStorage.useSnapshotCaching = true
+    val vm = createViewModel()
+    settle()
+    assertThat(fakeStorage.scanCount).isEqualTo(1)
+
+    // Coalesced cold-start case: IndexProgress.Completed arrives with the same fresh snapshot version.
+    fakeIndexer.emitProgress(IndexProgress.Completed(indexedCount = 1, skippedCount = 0, removedCount = 0))
+    settle()
+    assertThat(fakeStorage.scanCount).isEqualTo(1)
+    assertThat(vm.uiState.value.typeSummaries).isNotEmpty()
+  }
+
   private fun awaitUntil(timeoutMs: Long = 5_000L, condition: () -> Boolean) {
     val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
     while (!condition()) {
@@ -1538,6 +1665,7 @@ class FilesViewModelTest {
       private set
     var snapshotVersion: Long = 0L
     var onBeforeScan: (suspend () -> Unit)? = null
+    var onBeforeListTrash: (suspend () -> Unit)? = null
     var onResolveFile: ((DocumentId) -> Unit)? = null
     var onBeforeTrash: ((DocumentId) -> Unit)? = null
     var onAfterTrash: ((DocumentId) -> Unit)? = null
@@ -1640,7 +1768,10 @@ class FilesViewModelTest {
       return restored
     }
 
-    override suspend fun listTrashedDocuments(): List<TrashedDocument> = trashed.values.map { it.first }
+    override suspend fun listTrashedDocuments(): List<TrashedDocument> {
+      onBeforeListTrash?.invoke()
+      return trashed.values.map { it.first }
+    }
 
     override suspend fun purgeExpiredTrash(nowEpochMillis: Long, retentionMillis: Long): Int {
       onBeforePurge?.invoke()

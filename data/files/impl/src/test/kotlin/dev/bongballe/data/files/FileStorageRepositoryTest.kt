@@ -331,4 +331,48 @@ class FileStorageRepositoryTest {
     val scanned = repository.scanDocuments()
     assertThat(scanned.map { it.id.relativePath }).containsExactly("Documents/inside.txt")
   }
+
+  @Test
+  fun getScannedDocuments_doesNotReturnPreMutationSnapshotWhenMutationInterleavesInFlightScan(): Unit = runBlocking {
+    val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
+    val first = File(docsDir, "first.pdf").apply { writeText("one") }
+    val walkCount = java.util.concurrent.atomic.AtomicInteger(0)
+    val firstWalkStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val releaseFirstWalk = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val ioRepo = DefaultFileStorageRepository(
+      rootProvider = object : StorageRootProvider {
+        override val externalStorageRoot: File = storageRoot
+        override val trashDirectory: File = trashDir
+      },
+      fileHasher = FileHasher(),
+      imageFingerprinter = object : ImageFingerprinter {
+        override fun fingerprint(file: File): ImageFingerprint? = null
+      },
+      ioContext = Dispatchers.IO,
+      onBeforeWalk = {
+        if (walkCount.incrementAndGet() == 1) {
+          firstWalkStarted.complete(Unit)
+          releaseFirstWalk.await()
+        }
+      },
+    )
+
+    kotlinx.coroutines.coroutineScope {
+      val caller1 = async { ioRepo.getScannedDocuments(forceRefresh = false) }
+      firstWalkStarted.await()
+
+      assertThat(ioRepo.renameFile(first, "renamed.pdf")).isNotNull()
+
+      val caller2 = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+        ioRepo.getScannedDocuments(forceRefresh = false)
+      }
+      kotlinx.coroutines.yield()
+      releaseFirstWalk.complete(Unit)
+
+      caller1.await()
+      val caller2Docs = caller2.await()
+      assertThat(caller2Docs.map { it.id.relativePath }).containsExactly("Documents/renamed.pdf")
+      assertThat(ioRepo.hasFreshScanSnapshot).isTrue()
+    }
+  }
 }

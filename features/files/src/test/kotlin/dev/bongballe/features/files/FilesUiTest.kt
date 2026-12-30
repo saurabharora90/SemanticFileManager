@@ -37,6 +37,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.core.graphics.createBitmap
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import coil3.ImageLoader
+import coil3.SingletonImageLoader
+import coil3.annotation.DelicateCoilApi
 import com.google.common.truth.Truth.assertThat
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentType
@@ -45,9 +48,11 @@ import dev.bongballe.libs.screenshot.setContentWithTheme
 import dev.bongballe.libs.theme.SemanticFileManagerTheme
 import java.io.File
 import java.nio.file.Files
+import kotlinx.coroutines.Dispatchers
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -454,9 +459,18 @@ class FilesUiTest {
     assertThat(selectedSort).isEqualTo(FilesSortOrder.NEWEST)
   }
 
+  @OptIn(DelicateCoilApi::class)
   @Test
   fun filesContent_gridLoadedImageHidesFilenameAndExposesContentDescription() {
     val tempDir = Files.createTempDirectory("sfm_grid_img_test").toFile()
+    val imageLoader = ImageLoader.Builder(RuntimeEnvironment.getApplication())
+      .diskCache { null }
+      .components {
+        add(FilePreviewKeyer())
+        add(FileThumbnailFetcher.Factory(Dispatchers.IO))
+      }
+      .build()
+    SingletonImageLoader.setUnsafe(imageLoader)
     try {
       val pngFile = File(tempDir, "Sunset.png")
       val bitmap = createBitmap(64, 64)
@@ -499,6 +513,8 @@ class FilesUiTest {
       composeTestRule.onNodeWithText("Sunset.png").assertDoesNotExist()
       composeTestRule.onNodeWithText(formatByteSize(imageSize)).assertIsDisplayed()
     } finally {
+      SingletonImageLoader.reset()
+      imageLoader.shutdown()
       tempDir.deleteRecursively()
     }
   }
