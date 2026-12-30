@@ -11,6 +11,9 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.util.Xml
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.withClip
+import androidx.core.graphics.withTranslation
 import coil3.ImageLoader
 import coil3.asImage
 import coil3.decode.DataSource
@@ -138,7 +141,7 @@ internal object FilePreviewRenderer {
           val scale = targetMaxPx.toFloat() / maxOf(pageW, pageH).toFloat()
           val outW = (pageW * scale).roundToInt().coerceAtLeast(1)
           val outH = (pageH * scale).roundToInt().coerceAtLeast(1)
-          val bitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+          val bitmap = createBitmap(outW, outH)
           Canvas(bitmap).drawColor(Color.WHITE)
           page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
           bitmap
@@ -266,7 +269,7 @@ internal object FilePreviewRenderer {
 
     val widthPx = targetMaxPx.coerceAtLeast(96)
     val heightPx = widthPx
-    val bitmap = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
+    val bitmap = createBitmap(widthPx, heightPx)
     val canvas = Canvas(bitmap)
     canvas.drawColor(Color.WHITE)
 
@@ -292,10 +295,9 @@ internal object FilePreviewRenderer {
       .setMaxLines(2)
       .setIncludePad(false)
       .build()
-    canvas.save()
-    canvas.translate(padX, yOffset)
-    titleLayout.draw(canvas)
-    canvas.restore()
+    canvas.withTranslation(padX, yOffset) {
+      titleLayout.draw(this)
+    }
     yOffset += titleLayout.height + heightPx * 0.05f
 
     val rulePaint = Paint().apply {
@@ -317,11 +319,11 @@ internal object FilePreviewRenderer {
         .setMaxLines(12)
         .setIncludePad(false)
         .build()
-      canvas.save()
-      canvas.clipRect(padX, yOffset, widthPx - padX, heightPx - heightPx * 0.06f)
-      canvas.translate(padX, yOffset)
-      bodyLayout.draw(canvas)
-      canvas.restore()
+      canvas.withClip(padX, yOffset, widthPx - padX, heightPx - heightPx * 0.06f) {
+        withTranslation(padX, yOffset) {
+          bodyLayout.draw(this)
+        }
+      }
     }
     return bitmap
   }
