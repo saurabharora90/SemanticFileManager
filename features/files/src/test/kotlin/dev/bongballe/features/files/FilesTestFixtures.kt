@@ -9,6 +9,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.unit.dp
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentType
+import dev.bongballe.libs.model.IndexProgress
 import dev.bongballe.libs.model.TrashedDocument
 import dev.bongballe.libs.theme.SemanticFileManagerTheme
 import java.io.File
@@ -157,6 +158,7 @@ internal fun sampleFilesUiState(
   viewMode: FilesViewMode = FilesViewMode.LIST,
   selectedPaths: Set<String> = emptySet(),
   activeDossierId: String? = null,
+  indexProgress: IndexProgress = IndexProgress.Idle,
 ): FilesUiState = FilesUiState(
   activeLens = activeLens,
   viewMode = viewMode,
@@ -170,10 +172,10 @@ internal fun sampleFilesUiState(
   folders = sampleFolders(),
   files = sampleFiles(),
   typeSummaries = listOf(
-    BucketSummary(TypeBucket.PDFS, 31, 88_100_000L),
-    BucketSummary(TypeBucket.IMAGES, 42, 46_200_000L),
-    BucketSummary(TypeBucket.WORD_DOCS, 5, 6_800_000L),
-    BucketSummary(TypeBucket.TEXT_NOTES, 8, 920_000L),
+    BucketSummary(FileTypeCategory.PDFS, 31, 88_100_000L),
+    BucketSummary(FileTypeCategory.IMAGES, 42, 46_200_000L),
+    BucketSummary(FileTypeCategory.DOCUMENTS, 5, 6_800_000L),
+    BucketSummary(FileTypeCategory.TEXT_NOTES, 8, 920_000L),
   ),
   trashedItems = listOf(
     TrashedEntryItem(
@@ -228,6 +230,7 @@ internal fun sampleFilesUiState(
   activeDossierId = activeDossierId,
   selectedPaths = selectedPaths,
   isLoading = false,
+  indexProgress = indexProgress,
   nowEpochMillis = TEST_NOW_MILLIS,
 )
 

@@ -23,6 +23,7 @@ import com.github.takahirom.roborazzi.captureRoboImage
 import com.google.common.truth.Truth.assertThat
 import dev.bongballe.libs.screenshot.BongBalleRoborazziRule
 import dev.bongballe.libs.screenshot.setContentWithTheme
+import dev.bongballe.libs.theme.SemanticFileManagerTheme
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -68,6 +69,35 @@ class SfmBottomSheetTest {
 
     composeTestRule.onNodeWithText("Custom state sheet").assertIsDisplayed()
     assertThat(capturedState?.currentValue).isEqualTo(SheetValue.Expanded)
+  }
+
+  @Test
+  fun startsHiddenAndAnimatesToExpanded() {
+    var capturedState: SheetState? = null
+    composeTestRule.mainClock.autoAdvance = false
+    try {
+      composeTestRule.setContent {
+        SemanticFileManagerTheme(dynamicColor = false) {
+          val state = rememberSfmBottomSheetState()
+          capturedState = state
+          SfmModalBottomSheet(
+            onDismissRequest = {},
+            sheetState = state,
+          ) {
+            Text("Animated sheet")
+          }
+        }
+      }
+
+      assertThat(capturedState?.currentValue).isEqualTo(SheetValue.Hidden)
+
+      composeTestRule.mainClock.autoAdvance = true
+      composeTestRule.waitForIdle()
+      assertThat(capturedState?.currentValue).isEqualTo(SheetValue.Expanded)
+      composeTestRule.onNodeWithText("Animated sheet").assertIsDisplayed()
+    } finally {
+      composeTestRule.mainClock.autoAdvance = true
+    }
   }
 
   @Test
