@@ -26,7 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import dev.bongballe.data.embedding.EmbedderResolution
+import dev.bongballe.data.embedding.EmbedderStatus
 import dev.bongballe.libs.design.SfmBadgeTone
 import dev.bongballe.libs.design.SfmFolderPickerContent
 import dev.bongballe.libs.design.SfmFolderPickerDefaults
@@ -44,7 +44,7 @@ import java.io.File
 @Composable
 internal fun LocalAiModelSheetContent(
   localModel: LocalModelSummary,
-  embedderResolution: EmbedderResolution?,
+  embedderStatus: EmbedderStatus?,
   indexedEmbedderSignature: String?,
   onClose: () -> Unit,
   modifier: Modifier = Modifier,
@@ -64,7 +64,7 @@ internal fun LocalAiModelSheetContent(
     LocalModelStatusTone.Error -> "Error"
   }
   val embedderLabel = formatEmbedderStatusForModelSheet(
-    resolution = embedderResolution,
+    status = embedderStatus,
     indexedSignature = indexedEmbedderSignature,
   )
 
@@ -111,7 +111,7 @@ internal fun LocalAiModelSheetContent(
 internal fun IndexInspectorSheetContent(
   stats: IndexStats,
   progress: IndexProgress,
-  embedderResolution: EmbedderResolution?,
+  embedderStatus: EmbedderStatus?,
   onScanAllFilesNow: () -> Unit,
   onClose: () -> Unit,
   modifier: Modifier = Modifier,
@@ -127,7 +127,7 @@ internal fun IndexInspectorSheetContent(
     IndexProgress.Idle -> "Ready"
   }
   val embeddingLabel = formatEmbedderStatusForInspector(
-    resolution = embedderResolution,
+    status = embedderStatus,
     indexedSignature = stats.embedderSignature,
   )
 

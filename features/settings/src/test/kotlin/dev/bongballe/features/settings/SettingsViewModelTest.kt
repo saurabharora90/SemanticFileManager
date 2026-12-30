@@ -7,6 +7,8 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.google.common.truth.Truth.assertThat
 import dev.bongballe.data.embedding.EmbedderDescriptor
 import dev.bongballe.data.embedding.EmbedderResolution
+import dev.bongballe.data.embedding.EmbedderStatus
+import dev.bongballe.data.embedding.EmbeddingQuotaExceededException
 import dev.bongballe.data.embedding.EmbeddingTask
 import dev.bongballe.data.embedding.TextEmbedder
 import dev.bongballe.data.files.FileStorageRepository
@@ -90,8 +92,8 @@ class SettingsViewModelTest {
     assertThat(vm.uiState.value.statsLoaded).isTrue()
     assertThat(vm.uiState.value.indexStats.totalDocumentCount).isEqualTo(1_482)
     assertThat(vm.uiState.value.localModel.headline).contains("GPU")
-    assertThat(vm.uiState.value.embedderResolution)
-      .isEqualTo(EmbedderResolution.Ready(EmbedderDescriptor("embedding-gemma-256d", 256)))
+    assertThat(vm.uiState.value.embedderStatus)
+      .isEqualTo(EmbedderStatus.Ready(EmbedderDescriptor("embedding-gemma-256d", 256)))
 
     vm.setOcrEnabled(true)
     advanceUntilIdle()
@@ -263,6 +265,46 @@ class SettingsViewModelTest {
   }
 
   @Test
+  fun loadCapabilities_updatesLocalModelIndependentlyWhenEmbedderProbeSuspends() = runTest(testDispatcher) {
+    val probeStarted = CompletableDeferred<Unit>()
+    val probeGate = CompletableDeferred<Unit>()
+    val embedder = FakeTextEmbedder(
+      onCheckStatus = {
+        probeStarted.complete(Unit)
+        probeGate.await()
+        EmbedderStatus.Ready(EmbedderDescriptor("embedding-gemma-256d", 256))
+      },
+    )
+    val vm = createViewModel(textEmbedder = embedder)
+    testScheduler.runCurrent()
+
+    assertThat(probeStarted.isCompleted).isTrue()
+    assertThat(vm.uiState.value.localModel.tone).isEqualTo(LocalModelStatusTone.Ready)
+    assertThat(vm.uiState.value.embedderStatus).isNull()
+
+    probeGate.complete(Unit)
+    advanceUntilIdle()
+
+    assertThat(vm.uiState.value.embedderStatus)
+      .isEqualTo(EmbedderStatus.Ready(EmbedderDescriptor("embedding-gemma-256d", 256)))
+    assertThat(embedder.resolveDescriptorCalls).isEqualTo(0)
+  }
+
+  @Test
+  fun loadCapabilities_handlesQuotaExceededWithoutCrashing() = runTest(testDispatcher) {
+    val embedder = FakeTextEmbedder(
+      onCheckStatus = {
+        throw EmbeddingQuotaExceededException("Quota exceeded", retryDelayMillis = 60_000L)
+      },
+    )
+    val vm = createViewModel(textEmbedder = embedder)
+    advanceUntilIdle()
+
+    assertThat(vm.uiState.value.embedderStatus).isEqualTo(EmbedderStatus.QuotaExceeded)
+    assertThat(embedder.resolveDescriptorCalls).isEqualTo(0)
+  }
+
+  @Test
   fun confirmWipeIndex_survivesViewModelStoreClear() {
     runBlocking {
       val gate = CompletableDeferred<Unit>()
@@ -298,12 +340,13 @@ class SettingsViewModelTest {
     indexer: FakeDocumentIndexer = FakeDocumentIndexer(),
     syncTrigger: RecordingIndexSyncTrigger = RecordingIndexSyncTrigger(),
     fileStorage: FakeFileStorageRepository = FakeFileStorageRepository(),
+    textEmbedder: FakeTextEmbedder = FakeTextEmbedder(),
   ): SettingsViewModel = SettingsViewModel(
     userPreferencesRepository = prefs,
     documentIndexer = indexer,
     indexSyncTrigger = syncTrigger,
     documentAskRepository = FakeDocumentAskRepository(),
-    textEmbedder = FakeTextEmbedder(),
+    textEmbedder = textEmbedder,
     fileStorage = fileStorage,
     storageRootProvider = object : StorageRootProvider {
       override val externalStorageRoot: File get() = tempRoot
@@ -420,9 +463,19 @@ class SettingsViewModelTest {
     override suspend fun suggestDossierLabel(documentTitles: List<String>, excerpts: List<String>): String? = null
   }
 
-  private class FakeTextEmbedder : TextEmbedder {
-    override suspend fun resolveDescriptor(allowDownload: Boolean): EmbedderResolution =
-      EmbedderResolution.Ready(EmbedderDescriptor("embedding-gemma-256d", 256))
+  private class FakeTextEmbedder(
+    private val onCheckStatus: suspend () -> EmbedderStatus = {
+      EmbedderStatus.Ready(EmbedderDescriptor("embedding-gemma-256d", 256))
+    },
+  ) : TextEmbedder {
+    var resolveDescriptorCalls = 0
+
+    override suspend fun resolveDescriptor(allowDownload: Boolean): EmbedderResolution {
+      resolveDescriptorCalls++
+      return EmbedderResolution.Ready(EmbedderDescriptor("embedding-gemma-256d", 256))
+    }
+
+    override suspend fun checkStatus(): EmbedderStatus = onCheckStatus()
 
     override suspend fun isAvailable(): Boolean = true
 

@@ -2,6 +2,8 @@ package dev.bongballe.features.settings
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import dev.bongballe.data.embedding.EmbedderStatus
+import dev.bongballe.data.embedding.EmbeddingQuotaExceededException
 import dev.bongballe.data.embedding.TextEmbedder
 import dev.bongballe.data.files.FileStorageRepository
 import dev.bongballe.data.files.StorageRootProvider
@@ -78,6 +80,8 @@ class SettingsViewModel internal constructor(
 
   private var lastProgress: IndexProgress = IndexProgress.Idle
   private var pickerLoadJob: Job? = null
+  private var localModelLoadJob: Job? = null
+  private var embedderStatusLoadJob: Job? = null
 
   init {
     if (autoLoad) {
@@ -126,15 +130,23 @@ class SettingsViewModel internal constructor(
   }
 
   fun loadCapabilities() {
-    viewModelScope.launch {
+    localModelLoadJob?.cancel()
+    localModelLoadJob = viewModelScope.launch {
       val availability = documentAskRepository.checkAvailability()
-      val resolution = textEmbedder.resolveDescriptor(allowDownload = false)
-      _uiState.update {
-        it.copy(
-          localModel = formatLocalModelSummary(availability),
-          embedderResolution = resolution,
-        )
+      _uiState.update { it.copy(localModel = formatLocalModelSummary(availability)) }
+    }
+    refreshEmbedderStatus()
+  }
+
+  private fun refreshEmbedderStatus() {
+    embedderStatusLoadJob?.cancel()
+    embedderStatusLoadJob = viewModelScope.launch {
+      val status = try {
+        textEmbedder.checkStatus()
+      } catch (_: EmbeddingQuotaExceededException) {
+        EmbedderStatus.QuotaExceeded
       }
+      _uiState.update { it.copy(embedderStatus = status) }
     }
   }
 
@@ -199,6 +211,7 @@ class SettingsViewModel internal constructor(
   fun openIndexInspectorSheet() {
     _uiState.update { it.copy(activeSheet = SettingsSheet.IndexInspector) }
     refreshStats()
+    refreshEmbedderStatus()
   }
 
   fun openExcludedFoldersSheet() {

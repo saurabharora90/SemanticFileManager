@@ -382,7 +382,7 @@ private fun SettingsActiveOverlay(
     SettingsSheet.LocalAiModel -> SfmModalBottomSheet(onDismissRequest = onDismiss) {
       LocalAiModelSheetContent(
         localModel = uiState.localModel,
-        embedderResolution = uiState.embedderResolution,
+        embedderStatus = uiState.embedderStatus,
         indexedEmbedderSignature = uiState.indexStats.embedderSignature,
         onClose = onDismiss,
       )
@@ -391,7 +391,7 @@ private fun SettingsActiveOverlay(
       IndexInspectorSheetContent(
         stats = uiState.indexStats,
         progress = uiState.indexProgress,
-        embedderResolution = uiState.embedderResolution,
+        embedderStatus = uiState.embedderStatus,
         onScanAllFilesNow = onScanAllFilesNow,
         onClose = onDismiss,
       )

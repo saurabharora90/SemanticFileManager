@@ -1,6 +1,6 @@
 package dev.bongballe.features.settings
 
-import dev.bongballe.data.embedding.EmbedderResolution
+import dev.bongballe.data.embedding.EmbedderStatus
 import dev.bongballe.libs.model.IndexProgress
 import dev.bongballe.libs.model.IndexStats
 import dev.bongballe.libs.model.LlmAvailability
@@ -52,7 +52,7 @@ data class SettingsUiState(
     detail = "Inspecting local model availability on this device.",
     tone = LocalModelStatusTone.Checking,
   ),
-  val embedderResolution: EmbedderResolution? = null,
+  val embedderStatus: EmbedderStatus? = null,
   val activeSheet: SettingsSheet? = null,
   val folderPicker: ExcludeFolderPickerState? = null,
   val snackbarMessage: SettingsSnackbarMessage? = null,

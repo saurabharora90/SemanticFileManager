@@ -1,7 +1,7 @@
 package dev.bongballe.features.settings
 
 import dev.bongballe.data.embedding.EmbedderDescriptor
-import dev.bongballe.data.embedding.EmbedderResolution
+import dev.bongballe.data.embedding.EmbedderStatus
 import dev.bongballe.libs.model.IndexProgress
 import dev.bongballe.libs.model.IndexStats
 import dev.bongballe.libs.model.LlmAvailability
@@ -35,7 +35,7 @@ internal object SettingsTestFixtures {
     indexStats = sampleStats,
     statsLoaded = true,
     localModel = formatLocalModelSummary(LlmAvailability.Ready(modelName = "Gemma 4 E2B", backend = "GPU")),
-    embedderResolution = EmbedderResolution.Ready(EmbedderDescriptor("embedding-gemma-256d", 256)),
+    embedderStatus = EmbedderStatus.Ready(EmbedderDescriptor("embedding-gemma-256d", 256)),
   )
 
   val unavailableUiState = SettingsUiState(
@@ -59,6 +59,6 @@ internal object SettingsTestFixtures {
     localModel = formatLocalModelSummary(
       LlmAvailability.ModelNotInstalled("/data/local/models/gemma-4-e2b.litertlm"),
     ),
-    embedderResolution = EmbedderResolution.Unavailable,
+    embedderStatus = EmbedderStatus.Unavailable,
   )
 }

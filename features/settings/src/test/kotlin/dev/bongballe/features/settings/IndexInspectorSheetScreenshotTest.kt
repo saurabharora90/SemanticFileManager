@@ -33,7 +33,7 @@ class IndexInspectorSheetScreenshotTest {
         IndexInspectorSheetContent(
           stats = SettingsTestFixtures.sampleStats,
           progress = SettingsTestFixtures.readyUiState.indexProgress,
-          embedderResolution = SettingsTestFixtures.readyUiState.embedderResolution,
+          embedderStatus = SettingsTestFixtures.readyUiState.embedderStatus,
           onScanAllFilesNow = {},
           onClose = {},
         )

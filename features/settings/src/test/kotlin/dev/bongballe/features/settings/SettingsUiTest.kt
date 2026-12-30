@@ -8,7 +8,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
-import dev.bongballe.data.embedding.EmbedderResolution
+import dev.bongballe.data.embedding.EmbedderDescriptor
+import dev.bongballe.data.embedding.EmbedderStatus
 import dev.bongballe.libs.screenshot.setContentWithTheme
 import org.junit.Rule
 import org.junit.Test
@@ -91,7 +92,7 @@ class SettingsUiTest {
       IndexInspectorSheetContent(
         stats = SettingsTestFixtures.sampleStats,
         progress = SettingsTestFixtures.readyUiState.indexProgress,
-        embedderResolution = SettingsTestFixtures.readyUiState.embedderResolution,
+        embedderStatus = SettingsTestFixtures.readyUiState.embedderStatus,
         onScanAllFilesNow = { scanned++ },
         onClose = {},
       )
@@ -104,13 +105,34 @@ class SettingsUiTest {
 
   @Test
   fun embedderStatusFormatting_staysConsistentAcrossModelAndInspectorSheets() {
-    assertThat(formatEmbedderStatusForModelSheet(EmbedderResolution.TransientError(), null))
+    val ready = EmbedderStatus.Ready(EmbedderDescriptor("embedding-gemma-256d", 256))
+    assertThat(formatEmbedderStatusForModelSheet(ready, "embedding-gemma-256d"))
+      .isEqualTo("Active (embedding-gemma-256d)")
+    assertThat(formatEmbedderStatusForInspector(ready, "embedding-gemma-256d"))
+      .isEqualTo("embedding-gemma-256d")
+    assertThat(formatEmbedderStatusForModelSheet(ready, null))
+      .isEqualTo("Ready (embedding-gemma-256d)")
+    assertThat(formatEmbedderStatusForInspector(ready, null))
+      .isEqualTo("Ready (pending next scan)")
+    assertThat(formatEmbedderStatusForModelSheet(EmbedderStatus.DownloadPending, null))
       .isEqualTo("Pending model download (BM25 active)")
-    assertThat(formatEmbedderStatusForInspector(EmbedderResolution.TransientError(), null))
+    assertThat(formatEmbedderStatusForInspector(EmbedderStatus.DownloadPending, null))
       .isEqualTo("Pending download (BM25)")
-    assertThat(formatEmbedderStatusForModelSheet(EmbedderResolution.Unavailable, null))
+    assertThat(formatEmbedderStatusForModelSheet(EmbedderStatus.Downloading, null))
+      .isEqualTo("Downloading model (BM25 active)")
+    assertThat(formatEmbedderStatusForInspector(EmbedderStatus.Downloading, null))
+      .isEqualTo("Downloading (BM25)")
+    assertThat(formatEmbedderStatusForModelSheet(EmbedderStatus.QuotaExceeded, null))
+      .isEqualTo("Temporarily paused (quota limit; BM25 active)")
+    assertThat(formatEmbedderStatusForInspector(EmbedderStatus.QuotaExceeded, null))
+      .isEqualTo("Paused: quota (BM25)")
+    assertThat(formatEmbedderStatusForModelSheet(EmbedderStatus.TransientError(), null))
+      .isEqualTo("Temporarily unavailable (BM25 active)")
+    assertThat(formatEmbedderStatusForInspector(EmbedderStatus.TransientError(), null))
+      .isEqualTo("Temporarily unavailable (BM25)")
+    assertThat(formatEmbedderStatusForModelSheet(EmbedderStatus.Unavailable, null))
       .isEqualTo("Keyword-only (BM25)")
-    assertThat(formatEmbedderStatusForInspector(EmbedderResolution.Unavailable, null))
+    assertThat(formatEmbedderStatusForInspector(EmbedderStatus.Unavailable, null))
       .isEqualTo("Keyword-only (BM25)")
   }
 

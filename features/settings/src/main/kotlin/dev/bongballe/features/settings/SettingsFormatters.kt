@@ -1,6 +1,6 @@
 package dev.bongballe.features.settings
 
-import dev.bongballe.data.embedding.EmbedderResolution
+import dev.bongballe.data.embedding.EmbedderStatus
 import dev.bongballe.libs.model.LlmAvailability
 import java.text.NumberFormat
 import java.util.Locale
@@ -39,24 +39,30 @@ internal fun formatExcludedFolderCount(count: Int): String {
 }
 
 internal fun formatEmbedderStatusForModelSheet(
-  resolution: EmbedderResolution?,
+  status: EmbedderStatus?,
   indexedSignature: String?,
 ): String = when {
   indexedSignature != null -> "Active ($indexedSignature)"
-  resolution is EmbedderResolution.Ready -> "Ready (${resolution.descriptor.modelSignature})"
-  resolution is EmbedderResolution.TransientError -> "Pending model download (BM25 active)"
-  resolution is EmbedderResolution.Unavailable -> "Keyword-only (BM25)"
+  status is EmbedderStatus.Ready -> "Ready (${status.descriptor.modelSignature})"
+  status is EmbedderStatus.DownloadPending -> "Pending model download (BM25 active)"
+  status is EmbedderStatus.Downloading -> "Downloading model (BM25 active)"
+  status is EmbedderStatus.QuotaExceeded -> "Temporarily paused (quota limit; BM25 active)"
+  status is EmbedderStatus.TransientError -> "Temporarily unavailable (BM25 active)"
+  status is EmbedderStatus.Unavailable -> "Keyword-only (BM25)"
   else -> "Checking..."
 }
 
 internal fun formatEmbedderStatusForInspector(
-  resolution: EmbedderResolution?,
+  status: EmbedderStatus?,
   indexedSignature: String?,
 ): String = when {
   indexedSignature != null -> indexedSignature
-  resolution is EmbedderResolution.Ready -> "Ready (pending next scan)"
-  resolution is EmbedderResolution.TransientError -> "Pending download (BM25)"
-  resolution is EmbedderResolution.Unavailable -> "Keyword-only (BM25)"
+  status is EmbedderStatus.Ready -> "Ready (pending next scan)"
+  status is EmbedderStatus.DownloadPending -> "Pending download (BM25)"
+  status is EmbedderStatus.Downloading -> "Downloading (BM25)"
+  status is EmbedderStatus.QuotaExceeded -> "Paused: quota (BM25)"
+  status is EmbedderStatus.TransientError -> "Temporarily unavailable (BM25)"
+  status is EmbedderStatus.Unavailable -> "Keyword-only (BM25)"
   else -> "Checking..."
 }
 
