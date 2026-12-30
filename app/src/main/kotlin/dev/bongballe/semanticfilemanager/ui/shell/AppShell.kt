@@ -76,6 +76,7 @@ fun AppShell(
   filesContent: @Composable (PaddingValues, () -> Unit, Modifier) -> Unit,
   settingsContent: @Composable (() -> Unit, Modifier) -> Unit,
   modifier: Modifier = Modifier,
+  cleanupContent: @Composable (String?, () -> Unit, Modifier) -> Unit = { _, _, _ -> },
   onScanPhotosNow: () -> Unit = {},
   hideBottomChrome: Boolean = false,
 ) {
@@ -109,6 +110,35 @@ fun AppShell(
       }
     },
   ) { innerPadding ->
+    val detailTransitionMetadata = metadata {
+      put(NavDisplay.TransitionKey) {
+        (
+          fadeIn(motion.defaultEffectsSpec()) +
+            slideInHorizontally(motion.defaultSpatialSpec()) { it / 5 }
+          ) togetherWith (
+          fadeOut(motion.fastEffectsSpec()) +
+            slideOutHorizontally(motion.defaultSpatialSpec()) { -it / 10 }
+          )
+      }
+      put(NavDisplay.PopTransitionKey) {
+        (
+          fadeIn(motion.defaultEffectsSpec()) +
+            slideInHorizontally(motion.defaultSpatialSpec()) { -it / 10 }
+          ) togetherWith (
+          fadeOut(motion.fastEffectsSpec()) +
+            slideOutHorizontally(motion.defaultSpatialSpec()) { it / 5 }
+          )
+      }
+      put(NavDisplay.PredictivePopTransitionKey) {
+        (
+          fadeIn(motion.defaultEffectsSpec()) +
+            slideInHorizontally(motion.defaultSpatialSpec()) { -it / 10 }
+          ) togetherWith (
+          fadeOut(motion.fastEffectsSpec()) +
+            slideOutHorizontally(motion.defaultSpatialSpec()) { it / 5 }
+          )
+      }
+    }
     val contentProvider = entryProvider<AppRoute> {
       entry<AppRoute.Now> {
         NowTabContent(
@@ -130,38 +160,15 @@ fun AppShell(
             .consumeWindowInsets(innerPadding),
         )
       }
-      entry<AppRoute.Settings>(
-        metadata = metadata {
-          put(NavDisplay.TransitionKey) {
-            (
-              fadeIn(motion.defaultEffectsSpec()) +
-                slideInHorizontally(motion.defaultSpatialSpec()) { it / 5 }
-              ) togetherWith (
-              fadeOut(motion.fastEffectsSpec()) +
-                slideOutHorizontally(motion.defaultSpatialSpec()) { -it / 10 }
-              )
-          }
-          put(NavDisplay.PopTransitionKey) {
-            (
-              fadeIn(motion.defaultEffectsSpec()) +
-                slideInHorizontally(motion.defaultSpatialSpec()) { -it / 10 }
-              ) togetherWith (
-              fadeOut(motion.fastEffectsSpec()) +
-                slideOutHorizontally(motion.defaultSpatialSpec()) { it / 5 }
-              )
-          }
-          put(NavDisplay.PredictivePopTransitionKey) {
-            (
-              fadeIn(motion.defaultEffectsSpec()) +
-                slideInHorizontally(motion.defaultSpatialSpec()) { -it / 10 }
-              ) togetherWith (
-              fadeOut(motion.fastEffectsSpec()) +
-                slideOutHorizontally(motion.defaultSpatialSpec()) { it / 5 }
-              )
-          }
-        },
-      ) {
+      entry<AppRoute.Settings>(metadata = detailTransitionMetadata) {
         settingsContent(
+          { navigationState.goBack() },
+          Modifier.fillMaxSize(),
+        )
+      }
+      entry<AppRoute.Cleanup>(metadata = detailTransitionMetadata) { route ->
+        cleanupContent(
+          route.focusInsightId,
           { navigationState.goBack() },
           Modifier.fillMaxSize(),
         )

@@ -30,6 +30,8 @@ sealed interface AppRoute : NavKey {
   @Serializable data object Files : AppRoute
 
   @Serializable data object Settings : AppRoute
+
+  @Serializable data class Cleanup(val focusInsightId: String? = null) : AppRoute
 }
 
 @Serializable

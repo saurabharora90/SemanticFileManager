@@ -50,12 +50,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import dev.bongballe.data.index.DocumentIndexer
 import dev.bongballe.data.preferences.UserPreferencesRepository
+import dev.bongballe.features.cleanup.CleanupScreen
 import dev.bongballe.features.files.FilesScreen
 import dev.bongballe.features.settings.SettingsScreen
 import dev.bongballe.libs.design.SfmModalBottomSheet
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.theme.SemanticFileManagerTheme
 import dev.bongballe.semanticfilemanager.bugreport.BugReportHost
+import dev.bongballe.semanticfilemanager.navigation.AppRoute
 import dev.bongballe.semanticfilemanager.navigation.TopLevelTab
 import dev.bongballe.semanticfilemanager.navigation.rememberAppNavigationState
 import dev.bongballe.semanticfilemanager.ui.onboarding.AppEntryDestination
@@ -256,9 +258,8 @@ class MainActivity(
                         showCommandSheet = true
                       },
                       onReviewReclaimable = {
-                        logcat(LogPriority.DEBUG) { "Opened command sheet for reclaimable cleanup" }
-                        commandSheetContext = "Duplicate & Cleanup Review"
-                        showCommandSheet = true
+                        logcat(LogPriority.DEBUG) { "Navigating to Review & clean from Files" }
+                        navigationState.navigate(AppRoute.Cleanup())
                       },
                       reselectTick = filesReselectTick,
                       modifier = filesModifier,
@@ -270,6 +271,13 @@ class MainActivity(
                       notificationsGranted = notificationsEnabled,
                       onOpenNotificationSettings = { openNotificationSettings(context) },
                       modifier = settingsModifier,
+                    )
+                  },
+                  cleanupContent = { focusInsightId, onBack, cleanupModifier ->
+                    CleanupScreen(
+                      focusInsightId = focusInsightId,
+                      onBack = onBack,
+                      modifier = cleanupModifier,
                     )
                   },
                 )
