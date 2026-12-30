@@ -415,7 +415,7 @@ class FilesViewModel internal constructor(
   }
 
   fun openActionSheet(item: FileEntryItem) {
-    _uiState.update { it.copy(actionSheetItem = item) }
+    _uiState.update { it.copy(actionSheetItem = item, selectedPaths = emptySet()) }
   }
 
   fun dismissActionSheet() {

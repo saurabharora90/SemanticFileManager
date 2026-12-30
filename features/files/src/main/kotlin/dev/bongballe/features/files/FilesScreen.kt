@@ -483,12 +483,15 @@ private fun FilesMainColumn(
         label = "filesHeaderSwap",
       ) { selecting ->
         if (selecting) {
+          val singleSelected = state.singleSelectedItem
           SelectionTopBar(
             selectedCount = state.selectedPaths.size,
             allVisibleSelected = allVisibleSelected,
             onClearSelection = onClearSelection,
             onToggleSelectAll = onToggleSelectAll,
             modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
+            onMoreClick = singleSelected?.let { item -> { onMoreClick(item) } },
+            moreContentDescription = singleSelected?.let { "More actions for ${it.name}" } ?: "More actions",
           )
         } else {
           FilesHeaderRow(

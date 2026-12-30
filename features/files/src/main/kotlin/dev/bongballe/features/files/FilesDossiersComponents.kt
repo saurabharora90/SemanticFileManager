@@ -535,12 +535,17 @@ internal fun DossierDetailContent(
       label = "dossierHeaderSwap",
     ) { selecting ->
       if (selecting) {
+        val singleSelected = remember(filteredFiles, selectedPaths) {
+          if (selectedPaths.size == 1) filteredFiles.firstOrNull { it.relativePath in selectedPaths } else null
+        }
         SelectionTopBar(
           selectedCount = selectedPaths.size,
           allVisibleSelected = allVisibleSelected,
           onClearSelection = onClearSelection,
           onToggleSelectAll = onToggleSelectAll,
           modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
+          onMoreClick = singleSelected?.let { item -> { onMoreClick(item) } },
+          moreContentDescription = singleSelected?.let { "More actions for ${it.name}" } ?: "More actions",
         )
       } else {
         DossierDetailTopBar(

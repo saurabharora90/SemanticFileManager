@@ -2,11 +2,16 @@ package dev.bongballe.features.files
 
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
@@ -42,6 +47,8 @@ internal fun SelectionTopBar(
   onClearSelection: () -> Unit,
   onToggleSelectAll: () -> Unit,
   modifier: Modifier = Modifier,
+  onMoreClick: (() -> Unit)? = null,
+  moreContentDescription: String = "More actions",
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
@@ -84,6 +91,33 @@ internal fun SelectionTopBar(
           text = if (allVisibleSelected) "Clear all" else "Select all",
           style = typography.labelLargeEmphasized,
         )
+      }
+      AnimatedVisibility(
+        visible = onMoreClick != null,
+        enter = fadeIn(motion.fastEffectsSpec()) +
+          expandHorizontally(motion.fastSpatialSpec()) +
+          scaleIn(motion.fastSpatialSpec(), initialScale = 0.7f),
+        exit = fadeOut(motion.fastEffectsSpec()) +
+          shrinkHorizontally(motion.fastSpatialSpec()) +
+          scaleOut(motion.fastSpatialSpec(), targetScale = 0.7f),
+        label = "selectionMoreAction",
+      ) {
+        Surface(
+          onClick = { onMoreClick?.invoke() },
+          enabled = onMoreClick != null,
+          modifier = Modifier.size(44.dp),
+          shape = CircleShape,
+          color = colors.surfaceContainerLowest,
+          contentColor = colors.onSurface,
+        ) {
+          Box(contentAlignment = Alignment.Center) {
+            Icon(
+              painter = painterResource(id = R.drawable.ic_files_more_vert),
+              contentDescription = moreContentDescription,
+              modifier = Modifier.size(22.dp),
+            )
+          }
+        }
       }
     },
   )

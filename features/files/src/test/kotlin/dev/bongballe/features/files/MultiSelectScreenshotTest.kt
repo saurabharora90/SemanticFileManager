@@ -42,4 +42,20 @@ class MultiSelectScreenshotTest {
     }
     composeTestRule.onRoot().captureRoboImage()
   }
+
+  @Test
+  fun files_grid_single_select() {
+    composeTestRule.setContent {
+      CompositionLocalProvider(LocalInspectionMode provides true) {
+        FilesTestHost(
+          state = sampleFilesUiState(
+            activeLens = FilesLens.FOLDERS,
+            viewMode = FilesViewMode.GRID,
+            selectedPaths = setOf("Download/Lease_2027_Final.pdf"),
+          ),
+        )
+      }
+    }
+    composeTestRule.onRoot().captureRoboImage()
+  }
 }

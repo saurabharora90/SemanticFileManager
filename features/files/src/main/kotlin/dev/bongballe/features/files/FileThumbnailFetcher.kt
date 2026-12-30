@@ -45,9 +45,14 @@ data class FilePreviewRequest(
   val kind: FileVisualKind,
   val lastModifiedEpochMillis: Long,
   val sizeBytes: Long,
+  val sizeTier: String = DEFAULT_SIZE_TIER,
 ) {
   fun cacheKey(): String =
-    "preview:${kind.name}:${file.absolutePath}:$lastModifiedEpochMillis:$sizeBytes"
+    "preview:${kind.name}:${file.absolutePath}:$lastModifiedEpochMillis:$sizeBytes:$sizeTier"
+
+  companion object {
+    const val DEFAULT_SIZE_TIER = "compact"
+  }
 }
 
 class FilePreviewKeyer : Keyer<FilePreviewRequest> {
@@ -109,8 +114,8 @@ class FileThumbnailFetcher(
 
   private companion object {
     const val MIN_THUMBNAIL_PX = 96
-    const val DEFAULT_THUMBNAIL_PX = 192
-    const val MAX_THUMBNAIL_PX = 256
+    const val DEFAULT_THUMBNAIL_PX = 256
+    const val MAX_THUMBNAIL_PX = 512
   }
 }
 
@@ -118,6 +123,8 @@ internal object FilePreviewRenderer {
   private const val MAX_PREVIEW_CHARS = 600
   private const val MAX_TEXT_READ_BYTES = 2 * 1024
   private const val MAX_HTML_READ_BYTES = 8 * 1024
+  private const val MAX_PDF_ASPECT_SCALE = 2f
+  private const val MAX_PDF_DIMENSION_PX = 1024
   private const val DOCX_ACCENT_COLOR = 0xFF2563EB.toInt()
   private const val HTML_ACCENT_COLOR = 0xFFD97706.toInt()
   private const val TEXT_ACCENT_COLOR = 0xFF64748B.toInt()
@@ -131,17 +138,32 @@ internal object FilePreviewRenderer {
   private val MULTI_BLANK_REGEX = Regex("[ \\t]+")
   private val MULTI_NEWLINE_REGEX = Regex("\\n{2,}")
 
+  internal data class RenderSize(val width: Int, val height: Int)
+
+  internal fun computePdfRenderSize(
+    pageWidth: Int,
+    pageHeight: Int,
+    targetMinSidePx: Int,
+  ): RenderSize {
+    val safeW = pageWidth.coerceAtLeast(1)
+    val safeH = pageHeight.coerceAtLeast(1)
+    val minSide = minOf(safeW, safeH).toFloat()
+    val maxSide = maxOf(safeW, safeH).toFloat()
+    val maxAllowedSide = (targetMinSidePx * MAX_PDF_ASPECT_SCALE).coerceAtMost(MAX_PDF_DIMENSION_PX.toFloat())
+    val scale = minOf(targetMinSidePx.toFloat() / minSide, maxAllowedSide / maxSide)
+    return RenderSize(
+      width = (safeW * scale).roundToInt().coerceAtLeast(1),
+      height = (safeH * scale).roundToInt().coerceAtLeast(1),
+    )
+  }
+
   fun renderPdfThumbnail(file: File, targetMaxPx: Int): Bitmap? = try {
     ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
       PdfRenderer(fd).use { renderer ->
         if (renderer.pageCount <= 0) return null
         renderer.openPage(0).use { page ->
-          val pageW = page.width.coerceAtLeast(1)
-          val pageH = page.height.coerceAtLeast(1)
-          val scale = targetMaxPx.toFloat() / maxOf(pageW, pageH).toFloat()
-          val outW = (pageW * scale).roundToInt().coerceAtLeast(1)
-          val outH = (pageH * scale).roundToInt().coerceAtLeast(1)
-          val bitmap = createBitmap(outW, outH)
+          val renderSize = computePdfRenderSize(page.width, page.height, targetMaxPx)
+          val bitmap = createBitmap(renderSize.width, renderSize.height)
           Canvas(bitmap).drawColor(Color.WHITE)
           page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
           bitmap

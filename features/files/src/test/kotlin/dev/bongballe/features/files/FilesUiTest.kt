@@ -1,7 +1,11 @@
 package dev.bongballe.features.files
 
+import android.graphics.Bitmap
+import android.graphics.Color
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -20,6 +24,7 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -31,8 +36,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
+import dev.bongballe.libs.model.DocumentId
+import dev.bongballe.libs.model.DocumentType
 import dev.bongballe.libs.model.IndexProgress
 import dev.bongballe.libs.screenshot.setContentWithTheme
+import dev.bongballe.libs.theme.SemanticFileManagerTheme
+import java.io.File
+import java.nio.file.Files
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -67,7 +77,9 @@ class FilesUiTest {
 
     composeTestRule.onNodeWithContentDescription("Switch to grid view").performClick()
     composeTestRule.onNodeWithContentDescription("Switch to list view").assertIsDisplayed()
+    composeTestRule.onNodeWithContentDescription("More actions for PayStub_Dec2026.pdf").assertDoesNotExist()
 
+    composeTestRule.onNodeWithText("PayStub_Dec2026.pdf").performTouchInput { longClick() }
     composeTestRule.onNodeWithContentDescription("More actions for PayStub_Dec2026.pdf").performClick()
     composeTestRule.onNodeWithText("Open").assertDoesNotExist()
     composeTestRule.onNodeWithText("Share Clean").assertIsDisplayed()
@@ -84,6 +96,8 @@ class FilesUiTest {
     composeTestRule.onNodeWithText("Save").performClick()
     assertThat(renamedResult).isEqualTo("PayStub_Renamed.pdf")
 
+    composeTestRule.onNodeWithContentDescription("More actions for PayStub_Dec2026.pdf").assertDoesNotExist()
+    composeTestRule.onNodeWithText("PayStub_Dec2026.pdf").performTouchInput { longClick() }
     composeTestRule.onNodeWithContentDescription("More actions for PayStub_Dec2026.pdf").performClick()
     composeTestRule.onNodeWithText("Move to Trash").performClick()
     composeTestRule.waitForIdle()
@@ -201,11 +215,36 @@ class FilesUiTest {
     assertThat(taxBounds.top).isEqualTo(receiptsBounds.top)
     assertThat(receiptsBounds.left.value).isGreaterThan(taxBounds.left.value)
 
-    composeTestRule.onNodeWithText("8 items · 14.2 MB").assertIsDisplayed()
-    composeTestRule.onNodeWithText("24 items · 38.6 MB").assertIsDisplayed()
-    composeTestRule.onNodeWithContentDescription("More actions for Tax Returns").assertIsDisplayed()
+    val leaseBounds = composeTestRule.onNodeWithText("Lease_2027_Final.pdf").getBoundsInRoot()
+    val payStubBounds = composeTestRule.onNodeWithText("PayStub_Dec2026.pdf").getBoundsInRoot()
+    val policyBounds = composeTestRule.onNodeWithText("StateFarm_Policy_2026.pdf").getBoundsInRoot()
+    val boardingBounds = composeTestRule.onNodeWithText("BoardingPass_SFO.png").getBoundsInRoot()
+    assertThat(payStubBounds.top).isEqualTo(leaseBounds.top)
+    assertThat(policyBounds.top).isEqualTo(leaseBounds.top)
+    assertThat(payStubBounds.left.value).isGreaterThan(leaseBounds.left.value)
+    assertThat(policyBounds.left.value).isGreaterThan(payStubBounds.left.value)
+    assertThat(boardingBounds.top.value).isGreaterThan(leaseBounds.top.value)
+
+    composeTestRule.onNodeWithText("14.2 MB").assertIsDisplayed()
+    composeTestRule.onNodeWithText("8 items").assertIsDisplayed()
+    composeTestRule.onNodeWithText("38.6 MB").assertIsDisplayed()
+    composeTestRule.onNodeWithText("24 items").assertIsDisplayed()
+    composeTestRule.onNodeWithContentDescription("More actions for Tax Returns").assertDoesNotExist()
+
     composeTestRule.onNodeWithText("Tax Returns").performTouchInput { longClick() }
     composeTestRule.onNodeWithText("1 selected").assertIsDisplayed()
+    composeTestRule.onNodeWithContentDescription("More actions for Tax Returns").assertIsDisplayed()
+
+    composeTestRule.onNodeWithText("Receipts").performClick()
+    composeTestRule.onNodeWithText("2 selected").assertIsDisplayed()
+    composeTestRule.onNodeWithContentDescription("More actions for Tax Returns").assertDoesNotExist()
+
+    composeTestRule.onNodeWithText("Receipts").performClick()
+    composeTestRule.onNodeWithText("1 selected").assertIsDisplayed()
+    composeTestRule.onNodeWithContentDescription("More actions for Tax Returns").performClick()
+    composeTestRule.onNodeWithText("Folder details").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Move to Trash").assertIsDisplayed()
+    composeTestRule.onNodeWithText("1 selected").assertDoesNotExist()
   }
 
   @Test
@@ -413,6 +452,55 @@ class FilesUiTest {
     assertThat(selectedSort).isEqualTo(FilesSortOrder.NEWEST)
   }
 
+  @Test
+  fun filesContent_gridLoadedImageHidesFilenameAndExposesContentDescription() {
+    val tempDir = Files.createTempDirectory("sfm_grid_img_test").toFile()
+    try {
+      val pngFile = File(tempDir, "Sunset.png")
+      val bitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+      bitmap.eraseColor(Color.RED)
+      pngFile.outputStream().use { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, out) }
+      bitmap.recycle()
+      val imageSize = pngFile.length()
+      val state = sampleFilesUiState(
+        activeLens = FilesLens.FOLDERS,
+        viewMode = FilesViewMode.GRID,
+      ).copy(
+        folders = emptyList(),
+        files = listOf(
+          FileEntryItem(
+            file = pngFile,
+            documentId = DocumentId("Download/Sunset.png"),
+            name = "Sunset.png",
+            isDirectory = false,
+            documentType = DocumentType.IMAGE,
+            sizeBytes = imageSize,
+            childCount = null,
+            lastModifiedEpochMillis = TEST_NOW_MILLIS,
+            parentLabel = "Download",
+            relativePath = "Download/Sunset.png",
+          ),
+        ),
+      )
+
+      composeTestRule.setContent {
+        SemanticFileManagerTheme(dynamicColor = false) {
+          Surface(color = MaterialTheme.colorScheme.surface) {
+            TestFilesHost(initialState = state)
+          }
+        }
+      }
+
+      composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+        composeTestRule.onAllNodesWithContentDescription("Sunset.png").fetchSemanticsNodes().isNotEmpty()
+      }
+      composeTestRule.onNodeWithText("Sunset.png").assertDoesNotExist()
+      composeTestRule.onNodeWithText(formatByteSize(imageSize)).assertIsDisplayed()
+    } finally {
+      tempDir.deleteRecursively()
+    }
+  }
+
   @Composable
   private fun TestFilesHost(
     initialState: FilesUiState = sampleFilesUiState(),
@@ -442,10 +530,28 @@ class FilesUiTest {
         state = state.copy(sortOrder = order)
       },
       onBreadcrumbClick = {},
-      onFolderClick = {},
-      onFileClick = {},
+      onFolderClick = { folder ->
+        if (state.isSelectionMode) {
+          val next = if (folder.relativePath in state.selectedPaths) {
+            state.selectedPaths - folder.relativePath
+          } else {
+            state.selectedPaths + folder.relativePath
+          }
+          state = state.copy(selectedPaths = next)
+        }
+      },
+      onFileClick = { file ->
+        if (state.isSelectionMode) {
+          val next = if (file.relativePath in state.selectedPaths) {
+            state.selectedPaths - file.relativePath
+          } else {
+            state.selectedPaths + file.relativePath
+          }
+          state = state.copy(selectedPaths = next)
+        }
+      },
       onItemLongClick = { item -> state = state.copy(selectedPaths = setOf(item.relativePath)) },
-      onMoreClick = { item -> state = state.copy(actionSheetItem = item) },
+      onMoreClick = { item -> state = state.copy(actionSheetItem = item, selectedPaths = emptySet()) },
       onClearSelection = { state = state.copy(selectedPaths = emptySet()) },
       onToggleSelectAll = {
         val all = state.visibleSelectableItems.map { it.relativePath }.toSet()
