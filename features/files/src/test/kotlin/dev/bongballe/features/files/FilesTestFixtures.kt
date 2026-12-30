@@ -159,16 +159,26 @@ internal fun sampleFilesUiState(
   selectedPaths: Set<String> = emptySet(),
   activeDossierId: String? = null,
   indexProgress: IndexProgress = IndexProgress.Idle,
+  isAtStorageRoot: Boolean = true,
+  currentDirectory: File = if (isAtStorageRoot) testRoot() else testDownload(),
+  breadcrumbs: List<BreadcrumbSegment> = if (isAtStorageRoot) {
+    listOf(BreadcrumbSegment("Internal storage", testRoot()))
+  } else {
+    listOf(
+      BreadcrumbSegment("Internal storage", testRoot()),
+      BreadcrumbSegment(currentDirectory.name, currentDirectory),
+    )
+  },
 ): FilesUiState = FilesUiState(
   activeLens = activeLens,
   viewMode = viewMode,
-  currentDirectory = testDownload(),
-  isAtStorageRoot = false,
-  breadcrumbs = listOf(
-    BreadcrumbSegment("Internal storage", testRoot()),
-    BreadcrumbSegment("Download", testDownload()),
+  currentDirectory = currentDirectory,
+  isAtStorageRoot = isAtStorageRoot,
+  breadcrumbs = breadcrumbs,
+  storageSummary = StorageSummary(
+    freeBytes = 45_956_150_067L,
+    totalBytes = 137_438_953_472L,
   ),
-  freeSpaceLabel = "42.8 GB free",
   folders = sampleFolders(),
   files = sampleFiles(),
   typeSummaries = listOf(
@@ -249,6 +259,7 @@ internal fun FilesTestHost(state: FilesUiState) {
         onToggleViewMode = {},
         onSortSelect = {},
         onBreadcrumbClick = {},
+        onNavigateUp = {},
         onFolderClick = {},
         onFileClick = {},
         onItemLongClick = {},

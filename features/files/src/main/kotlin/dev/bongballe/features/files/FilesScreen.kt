@@ -7,6 +7,8 @@ import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
@@ -28,6 +30,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -46,7 +49,9 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,9 +60,17 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.bongballe.libs.design.SfmChipRow
@@ -70,6 +83,7 @@ import dev.bongballe.libs.design.rememberSfmBottomSheetState
 import dev.bongballe.libs.model.DocumentId
 import dev.zacsweers.metrox.viewmodel.metroViewModel
 import java.io.File
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
 @Composable
@@ -141,6 +155,7 @@ fun FilesScreen(
     onToggleViewMode = viewModel::toggleViewMode,
     onSortSelect = viewModel::setSortOrder,
     onBreadcrumbClick = viewModel::navigateToDirectory,
+    onNavigateUp = { viewModel.navigateUp() },
     onFolderClick = { folder ->
       if (uiState.isSelectionMode) viewModel.toggleSelection(folder) else viewModel.navigateToDirectory(folder.file)
     },
@@ -230,6 +245,7 @@ internal fun FilesContent(
   onToggleViewMode: () -> Unit,
   onSortSelect: (FilesSortOrder) -> Unit,
   onBreadcrumbClick: (File) -> Unit,
+  onNavigateUp: () -> Unit,
   onFolderClick: (FileEntryItem) -> Unit,
   onFileClick: (FileEntryItem) -> Unit,
   onItemLongClick: (FileEntryItem) -> Unit,
@@ -283,6 +299,7 @@ internal fun FilesContent(
   val motion = MaterialTheme.motionScheme
   val dossiersListState = rememberLazyListState()
   val typesSummaryListState = rememberLazyListState()
+  val typeFilesListState = rememberLazyListState()
   val trashListState = rememberLazyListState()
   val folderListStates = remember { mutableMapOf<String, LazyListState>() }
 
@@ -326,6 +343,7 @@ internal fun FilesContent(
             contentPadding = contentPadding,
             dossiersListState = dossiersListState,
             typesSummaryListState = typesSummaryListState,
+            typeFilesListState = typeFilesListState,
             trashListState = trashListState,
             folderListStateFor = { path -> folderListStates.getOrPut(path) { LazyListState() } },
             onOpenSettings = onOpenSettings,
@@ -333,6 +351,7 @@ internal fun FilesContent(
             onToggleViewMode = onToggleViewMode,
             onSortSelect = onSortSelect,
             onBreadcrumbClick = onBreadcrumbClick,
+            onNavigateUp = onNavigateUp,
             onFolderClick = onFolderClick,
             onFileClick = onFileClick,
             onItemLongClick = onItemLongClick,
@@ -427,6 +446,69 @@ private data class FolderPageSnapshot(
   val files: List<FileEntryItem>,
 )
 
+private enum class FilesTopBarMode {
+  TOP_LEVEL,
+  SUBFOLDER,
+  SELECTION,
+}
+
+@Stable
+private class CollapsibleHeaderState(
+  private val canCollapse: () -> Boolean,
+  private val snapSpec: AnimationSpec<Float>,
+) {
+  var heightLimitPx: Float = 0f
+  var offsetPx by mutableFloatStateOf(0f)
+
+  val nestedScrollConnection: NestedScrollConnection = object : NestedScrollConnection {
+    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+      if (heightLimitPx <= 0f) return Offset.Zero
+      val delta = available.y
+      if (delta < 0f && !canCollapse()) return Offset.Zero
+      if (delta > 0f && offsetPx >= 0f) return Offset.Zero
+      if (delta < 0f && offsetPx <= -heightLimitPx) return Offset.Zero
+      val previous = offsetPx
+      val updated = (previous + delta).coerceIn(-heightLimitPx, 0f)
+      offsetPx = updated
+      return Offset(x = 0f, y = updated - previous)
+    }
+
+    override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+      if (heightLimitPx <= 0f || !canCollapse()) return Velocity.Zero
+      val current = offsetPx
+      if (current <= -heightLimitPx || current >= 0f) return Velocity.Zero
+      val target = if (current < -heightLimitPx / 2f) -heightLimitPx else 0f
+      animate(
+        initialValue = current,
+        targetValue = target,
+        animationSpec = snapSpec,
+      ) { value, _ ->
+        offsetPx = value.coerceIn(-heightLimitPx, 0f)
+      }
+      return Velocity.Zero
+    }
+  }
+
+  fun reset() {
+    offsetPx = 0f
+  }
+}
+
+@Composable
+private fun rememberCollapsibleHeaderState(
+  canCollapse: () -> Boolean,
+  snapSpec: AnimationSpec<Float>,
+): CollapsibleHeaderState {
+  val latestCanCollapse by rememberUpdatedState(canCollapse)
+  val latestSnapSpec by rememberUpdatedState(snapSpec)
+  return remember {
+    CollapsibleHeaderState(
+      canCollapse = { latestCanCollapse() },
+      snapSpec = latestSnapSpec,
+    )
+  }
+}
+
 @Composable
 private fun FilesMainColumn(
   state: FilesUiState,
@@ -434,6 +516,7 @@ private fun FilesMainColumn(
   contentPadding: PaddingValues,
   dossiersListState: LazyListState,
   typesSummaryListState: LazyListState,
+  typeFilesListState: LazyListState,
   trashListState: LazyListState,
   folderListStateFor: (String) -> LazyListState,
   onOpenSettings: () -> Unit,
@@ -441,6 +524,7 @@ private fun FilesMainColumn(
   onToggleViewMode: () -> Unit,
   onSortSelect: (FilesSortOrder) -> Unit,
   onBreadcrumbClick: (File) -> Unit,
+  onNavigateUp: () -> Unit,
   onFolderClick: (FileEntryItem) -> Unit,
   onFileClick: (FileEntryItem) -> Unit,
   onItemLongClick: (FileEntryItem) -> Unit,
@@ -461,58 +545,111 @@ private fun FilesMainColumn(
   } else {
     contentPadding
   }
+  val currentPath = state.currentDirectory?.path.orEmpty()
+  val activeFolderListState = remember(currentPath) { folderListStateFor(currentPath) }
+  val activeListState = when (state.activeLens) {
+    FilesLens.FOLDERS -> activeFolderListState
+    FilesLens.DOSSIERS -> dossiersListState
+    FilesLens.TYPES -> if (state.selectedType == null) typesSummaryListState else typeFilesListState
+    FilesLens.TRASH -> trashListState
+  }
+  val latestActiveListState by rememberUpdatedState(activeListState)
+  val latestSelectionMode by rememberUpdatedState(state.isSelectionMode)
+  val headerState = rememberCollapsibleHeaderState(
+    canCollapse = {
+      !latestSelectionMode && (latestActiveListState.canScrollForward || latestActiveListState.canScrollBackward)
+    },
+    snapSpec = motion.fastSpatialSpec(),
+  )
+  val topBarMode = when {
+    state.isSelectionMode -> FilesTopBarMode.SELECTION
+    state.isSubfolderFocus -> FilesTopBarMode.SUBFOLDER
+    else -> FilesTopBarMode.TOP_LEVEL
+  }
+
+  LaunchedEffect(state.isSelectionMode, state.activeLens, currentPath, state.selectedType) {
+    headerState.reset()
+  }
 
   Column(
     modifier = Modifier
       .fillMaxSize()
-      .padding(top = contentPadding.calculateTopPadding()),
-    verticalArrangement = Arrangement.spacedBy(10.dp),
+      .padding(top = contentPadding.calculateTopPadding())
+      .nestedScroll(headerState.nestedScrollConnection),
   ) {
-    Column {
-      AnimatedContent(
-        targetState = state.isSelectionMode,
-        transitionSpec = {
-          (
-            fadeIn(motion.fastEffectsSpec()) +
-              slideInVertically(motion.fastSpatialSpec()) { -it / 4 }
-            ) togetherWith (
-            fadeOut(motion.fastEffectsSpec()) +
-              slideOutVertically(motion.fastSpatialSpec()) { -it / 4 }
-            ) using SizeTransform(clip = false)
+    Box(
+      modifier = Modifier
+        .fillMaxWidth()
+        .clipToBounds()
+        .layout { measurable, constraints ->
+          val placeable = measurable.measure(constraints)
+          val fullHeight = placeable.height
+          headerState.heightLimitPx = fullHeight.toFloat()
+          val clampedOffset = headerState.offsetPx.coerceIn(-fullHeight.toFloat(), 0f)
+          val visibleHeight = (fullHeight + clampedOffset.roundToInt()).coerceIn(0, fullHeight)
+          layout(placeable.width, visibleHeight) {
+            placeable.placeRelative(x = 0, y = clampedOffset.roundToInt())
+          }
+        }
+        .graphicsLayer {
+          val limit = headerState.heightLimitPx
+          alpha = if (limit > 0f) (1f + headerState.offsetPx / (limit * 0.85f)).coerceIn(0f, 1f) else 1f
         },
-        label = "filesHeaderSwap",
-      ) { selecting ->
-        if (selecting) {
-          val singleSelected = state.singleSelectedItem
-          SelectionTopBar(
-            selectedCount = state.selectedPaths.size,
-            allVisibleSelected = allVisibleSelected,
-            onClearSelection = onClearSelection,
-            onToggleSelectAll = onToggleSelectAll,
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
-            onMoreClick = singleSelected?.let { item -> { onMoreClick(item) } },
-            moreContentDescription = singleSelected?.let { "More actions for ${it.name}" } ?: "More actions",
-          )
-        } else {
-          FilesHeaderRow(
-            viewMode = state.viewMode,
-            showViewToggle = state.supportsViewToggle,
-            onToggleViewMode = onToggleViewMode,
-            onOpenSettings = onOpenSettings,
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
-          )
+    ) {
+      Column(modifier = Modifier.fillMaxWidth()) {
+        AnimatedContent(
+          targetState = topBarMode,
+          transitionSpec = {
+            (
+              fadeIn(motion.fastEffectsSpec()) +
+                slideInVertically(motion.fastSpatialSpec()) { -it / 4 }
+              ) togetherWith (
+              fadeOut(motion.fastEffectsSpec()) +
+                slideOutVertically(motion.fastSpatialSpec()) { -it / 4 }
+              ) using SizeTransform(clip = false)
+          },
+          label = "filesHeaderSwap",
+        ) { mode ->
+          when (mode) {
+            FilesTopBarMode.SELECTION -> {
+              val singleSelected = state.singleSelectedItem
+              SelectionTopBar(
+                selectedCount = state.selectedPaths.size,
+                allVisibleSelected = allVisibleSelected,
+                onClearSelection = onClearSelection,
+                onToggleSelectAll = onToggleSelectAll,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
+                onMoreClick = singleSelected?.let { item -> { onMoreClick(item) } },
+                moreContentDescription = singleSelected?.let { "More actions for ${it.name}" } ?: "More actions",
+              )
+            }
+            FilesTopBarMode.SUBFOLDER -> {
+              SubfolderTopBar(
+                title = state.currentDirectory?.name.orEmpty(),
+                viewMode = state.viewMode,
+                sortOrder = state.sortOrder,
+                onBack = onNavigateUp,
+                onToggleViewMode = onToggleViewMode,
+                onSortSelect = onSortSelect,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp),
+              )
+            }
+            FilesTopBarMode.TOP_LEVEL -> {
+              Column(modifier = Modifier.fillMaxWidth()) {
+                FilesHeaderRow(
+                  viewMode = state.viewMode,
+                  showViewToggle = state.supportsViewToggle,
+                  onToggleViewMode = onToggleViewMode,
+                  onOpenSettings = onOpenSettings,
+                  modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                LensChipRow(activeLens = state.activeLens, onLensSelect = onLensSelect)
+              }
+            }
+          }
         }
-      }
-      AnimatedVisibility(
-        visible = !state.isSelectionMode,
-        enter = fadeIn(motion.fastEffectsSpec()) + expandVertically(motion.defaultSpatialSpec()),
-        exit = fadeOut(motion.fastEffectsSpec()) + shrinkVertically(motion.defaultSpatialSpec()),
-        label = "lensChipRowVisibility",
-      ) {
-        Column {
-          Spacer(modifier = Modifier.height(10.dp))
-          LensChipRow(activeLens = state.activeLens, onLensSelect = onLensSelect)
-        }
+        Spacer(modifier = Modifier.height(10.dp))
       }
     }
 
@@ -541,11 +678,10 @@ private fun FilesMainColumn(
           )
           Column(
             modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
           ) {
-            BreadcrumbStorageBar(
+            BreadcrumbPillBar(
               breadcrumbs = state.breadcrumbs,
-              freeSpaceLabel = state.freeSpaceLabel,
               onBreadcrumbClick = onBreadcrumbClick,
             )
             AnimatedContent(
@@ -585,6 +721,8 @@ private fun FilesMainColumn(
                 isSelectionMode = state.isSelectionMode,
                 nowEpochMillis = state.nowEpochMillis,
                 bottomContentPadding = listBottomPadding,
+                storageSummary = state.storageSummary.takeIf { page.depth <= 1 },
+                showSortSelector = !state.isSubfolderFocus,
                 onFolderClick = onFolderClick,
                 onFileClick = onFileClick,
                 onItemLongClick = onItemLongClick,
@@ -615,6 +753,7 @@ private fun FilesMainColumn(
             state = state,
             contentPadding = listBottomPadding,
             summaryListState = typesSummaryListState,
+            filesListState = typeFilesListState,
             onTypeSelect = onTypeSelect,
             onFileClick = onFileClick,
             onItemLongClick = onItemLongClick,
@@ -828,6 +967,68 @@ private fun FilesHeaderRow(
 }
 
 @Composable
+private fun SubfolderTopBar(
+  title: String,
+  viewMode: FilesViewMode,
+  sortOrder: FilesSortOrder,
+  onBack: () -> Unit,
+  onToggleViewMode: () -> Unit,
+  onSortSelect: (FilesSortOrder) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val motion = MaterialTheme.motionScheme
+  SfmTopBar(
+    modifier = modifier,
+    navigationIcon = {
+      SfmTopBarDefaults.BackButton(
+        onClick = onBack,
+        contentDescription = "Parent folder",
+      )
+    },
+    title = { SfmTopBarDefaults.CompactTitle(title) },
+    actions = {
+      SfmTopBarDefaults.ActionPill {
+        val label = if (viewMode == FilesViewMode.LIST) "Switch to grid view" else "Switch to list view"
+        IconButton(
+          onClick = onToggleViewMode,
+          modifier = Modifier.size(44.dp),
+        ) {
+          AnimatedContent(
+            targetState = viewMode,
+            transitionSpec = {
+              (
+                fadeIn(motion.fastEffectsSpec()) +
+                  scaleIn(motion.fastSpatialSpec(), initialScale = 0.8f)
+                ) togetherWith (
+                fadeOut(motion.fastEffectsSpec()) +
+                  scaleOut(motion.fastSpatialSpec(), targetScale = 0.8f)
+                )
+            },
+            label = "subfolderViewModeIcon",
+          ) { mode ->
+            val iconRes = if (mode == FilesViewMode.LIST) {
+              R.drawable.ic_files_grid_view
+            } else {
+              R.drawable.ic_files_list_view
+            }
+            Icon(
+              painter = painterResource(id = iconRes),
+              contentDescription = label,
+              modifier = Modifier.size(22.dp),
+            )
+          }
+        }
+        SfmTopBarDefaults.PillDivider()
+        SortIconButton(
+          sortOrder = sortOrder,
+          onSortSelect = onSortSelect,
+        )
+      }
+    },
+  )
+}
+
+@Composable
 private fun LensChipRow(
   activeLens: FilesLens,
   onLensSelect: (FilesLens) -> Unit,
@@ -860,6 +1061,7 @@ private fun TypesLensSection(
   onSortSelect: (FilesSortOrder) -> Unit,
   modifier: Modifier = Modifier,
   summaryListState: LazyListState = rememberLazyListState(),
+  filesListState: LazyListState = rememberLazyListState(),
 ) {
   val motion = MaterialTheme.motionScheme
   AnimatedContent(
@@ -895,6 +1097,7 @@ private fun TypesLensSection(
         labelOf = { it.label },
         iconOf = ::typeBucketIcon,
         bottomContentPadding = contentPadding,
+        storageSummary = state.storageSummary,
         onSelect = onTypeSelect,
         listState = summaryListState,
         modifier = Modifier.fillMaxSize(),
@@ -926,6 +1129,7 @@ private fun TypesLensSection(
           onItemLongClick = onItemLongClick,
           onMoreClick = onMoreClick,
           onSortSelect = onSortSelect,
+          listState = filesListState,
           modifier = Modifier.weight(1f),
         )
       }

@@ -7,6 +7,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.github.takahirom.roborazzi.captureRoboImage
 import dev.bongballe.libs.screenshot.BongBalleRoborazziRule
+import java.io.File
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -39,6 +40,42 @@ class FilesFoldersScreenshotTest {
     composeTestRule.setContent {
       CompositionLocalProvider(LocalInspectionMode provides true) {
         FilesTestHost(state = sampleFilesUiState(activeLens = FilesLens.FOLDERS, viewMode = FilesViewMode.GRID))
+      }
+    }
+    composeTestRule.onRoot().captureRoboImage()
+  }
+
+  @Test
+  fun files_folders_subfolder() {
+    val root = File("/storage/emulated/0")
+    val dcim = File(root, "DCIM")
+    val camera = File(dcim, "GPS Map Camera")
+    val site2 = File(camera, "Site 2")
+    val state = sampleFilesUiState(
+      activeLens = FilesLens.FOLDERS,
+      viewMode = FilesViewMode.LIST,
+      isAtStorageRoot = false,
+      currentDirectory = site2,
+      breadcrumbs = listOf(
+        BreadcrumbSegment("Internal storage", root),
+        BreadcrumbSegment("DCIM", dcim),
+        BreadcrumbSegment("GPS Map Camera", camera),
+        BreadcrumbSegment("Site 2", site2),
+      ),
+    )
+    composeTestRule.setContent {
+      CompositionLocalProvider(LocalInspectionMode provides true) {
+        FilesTestHost(state = state)
+      }
+    }
+    composeTestRule.onRoot().captureRoboImage()
+  }
+
+  @Test
+  fun files_types() {
+    composeTestRule.setContent {
+      CompositionLocalProvider(LocalInspectionMode provides true) {
+        FilesTestHost(state = sampleFilesUiState(activeLens = FilesLens.TYPES))
       }
     }
     composeTestRule.onRoot().captureRoboImage()

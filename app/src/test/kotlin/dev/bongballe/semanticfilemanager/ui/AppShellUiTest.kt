@@ -90,10 +90,10 @@ class AppShellUiTest {
     composeTestRule.onNode(hasText("Now") and !isSelectable()).assertIsDisplayed()
     composeTestRule.onNode(hasText("Now") and isSelectable()).assertIsDisplayed()
     composeTestRule.onNode(hasText("Files") and isSelectable()).assertIsDisplayed()
-    composeTestRule.onNodeWithText("Search or ask your files...").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Search / Ask").assertIsDisplayed()
     assertThat(composeTestRule.onAllNodesWithText("Settings").fetchSemanticsNodes()).isEmpty()
 
-    composeTestRule.onNodeWithText("Search or ask your files...").performClick()
+    composeTestRule.onNodeWithText("Search / Ask").performClick()
     assertThat(commandClicks).isEqualTo(1)
 
     // Switch to Files tab and verify top-level header + content.
@@ -103,12 +103,12 @@ class AppShellUiTest {
 
     composeTestRule.onNodeWithContentDescription("Settings").performClick()
     composeTestRule.onNodeWithText("Settings Stub").assertIsDisplayed()
-    composeTestRule.onNodeWithText("Search or ask your files...").assertDoesNotExist()
+    composeTestRule.onNodeWithText("Search / Ask").assertDoesNotExist()
     composeTestRule.onNode(hasText("Now") and isSelectable()).assertDoesNotExist()
 
     composeTestRule.onNodeWithContentDescription("Settings").performClick()
     composeTestRule.onNodeWithText("Files Content Stub").assertIsDisplayed()
-    composeTestRule.onNodeWithText("Search or ask your files...").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Search / Ask").assertIsDisplayed()
   }
 
   @Test
@@ -125,7 +125,7 @@ class AppShellUiTest {
       )
     }
 
-    composeTestRule.onNodeWithText("Search or ask your files...").assertDoesNotExist()
+    composeTestRule.onNodeWithText("Search / Ask").assertDoesNotExist()
     composeTestRule.onNode(hasText("Now") and isSelectable()).assertDoesNotExist()
     composeTestRule.onNode(hasText("Files") and isSelectable()).assertDoesNotExist()
   }

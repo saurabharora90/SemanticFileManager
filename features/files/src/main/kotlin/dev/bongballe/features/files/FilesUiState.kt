@@ -46,6 +46,24 @@ sealed interface DossierFilter {
 
 data class BreadcrumbSegment(val label: String, val directory: File)
 
+data class StorageSummary(val freeBytes: Long, val totalBytes: Long) {
+  val usedBytes: Long
+    get() = (totalBytes - freeBytes).coerceAtLeast(0L)
+
+  val usedFraction: Float
+    get() = if (totalBytes > 0L) (usedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+
+  val freeLabel: String
+    get() = "${formatByteSize(freeBytes)} free"
+
+  val usageLabel: String
+    get() = if (totalBytes > 0L) {
+      "${formatByteSize(usedBytes)} used of ${formatByteSize(totalBytes)}"
+    } else {
+      freeLabel
+    }
+}
+
 enum class FileBadgeKind {
   DEADLINE,
   DUPLICATE,
@@ -114,7 +132,7 @@ data class FilesUiState(
   val currentDirectory: File? = null,
   val isAtStorageRoot: Boolean = true,
   val breadcrumbs: List<BreadcrumbSegment> = emptyList(),
-  val freeSpaceLabel: String = "",
+  val storageSummary: StorageSummary? = null,
   val folders: List<FileEntryItem> = emptyList(),
   val files: List<FileEntryItem> = emptyList(),
   val typeSummaries: List<BucketSummary<FileTypeCategory>> = emptyList(),
@@ -148,8 +166,11 @@ data class FilesUiState(
   val activeDossier: DossierCardUiModel?
     get() = activeDossierId?.let { id -> dossiers.firstOrNull { it.id == id } }
 
+  val isSubfolderFocus: Boolean
+    get() = activeLens == FilesLens.FOLDERS && !isAtStorageRoot && activeDossier == null
+
   val shouldSuppressBottomChrome: Boolean
-    get() = isSelectionMode || activeDossier != null
+    get() = isSelectionMode || activeDossier != null || isSubfolderFocus
 
   val visibleSelectableItems: List<FileEntryItem>
     get() = when {

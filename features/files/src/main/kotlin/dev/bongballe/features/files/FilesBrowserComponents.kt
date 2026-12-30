@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -47,6 +48,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -61,8 +63,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -70,12 +77,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import dev.bongballe.libs.design.SfmBadgeTone
 import dev.bongballe.libs.design.SfmEmptyStateCard
+import dev.bongballe.libs.design.SfmGroupedCardDefaults
 import dev.bongballe.libs.design.SfmOutlinedButton
 import dev.bongballe.libs.design.SfmSectionHeader
 import dev.bongballe.libs.design.SfmSectionHeaderDefaults
@@ -83,6 +92,7 @@ import dev.bongballe.libs.design.SfmStatusBadge
 import dev.bongballe.libs.design.SfmTonalButton
 import dev.bongballe.libs.model.DocumentType
 import java.io.File
+import kotlin.math.roundToInt
 
 private const val GRID_COLUMN_COUNT = 3
 private val GRID_TILE_SPACING = 8.dp
@@ -91,73 +101,224 @@ private const val CACHE_TIER_COMPACT = "compact"
 private const val CACHE_TIER_GRID = "grid"
 
 @Composable
-internal fun BreadcrumbStorageBar(
+internal fun BreadcrumbPillBar(
   breadcrumbs: List<BreadcrumbSegment>,
-  freeSpaceLabel: String,
   onBreadcrumbClick: (File) -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  if (breadcrumbs.isEmpty()) return
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
   val motion = MaterialTheme.motionScheme
   val scrollState = rememberScrollState()
   val isPreview = LocalInspectionMode.current
+  val pathKey = breadcrumbs.lastOrNull()?.directory?.path.orEmpty()
+  val isAtRoot = breadcrumbs.size <= 1
+  val fadeColor = colors.surfaceContainer
 
-  LaunchedEffect(breadcrumbs.size) {
-    if (isPreview) scrollState.scrollTo(scrollState.maxValue) else scrollState.animateScrollTo(scrollState.maxValue)
+  LaunchedEffect(pathKey, scrollState.maxValue) {
+    val target = scrollState.maxValue
+    if (target == Int.MAX_VALUE) return@LaunchedEffect
+    if (isPreview) {
+      scrollState.scrollTo(target)
+    } else if (scrollState.value != target) {
+      scrollState.animateScrollTo(
+        value = target,
+        animationSpec = motion.defaultSpatialSpec<Float>(),
+      )
+    }
   }
 
-  Row(
+  Surface(
     modifier = modifier
       .fillMaxWidth()
-      .padding(horizontal = 16.dp),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(8.dp),
+      .padding(horizontal = 16.dp)
+      .height(40.dp),
+    shape = CircleShape,
+    color = fadeColor,
+    contentColor = colors.onSurfaceVariant,
   ) {
     Row(
       modifier = Modifier
-        .weight(1f)
-        .horizontalScroll(scrollState)
-        .animateContentSize(motion.fastSpatialSpec()),
+        .fillMaxSize()
+        .padding(horizontal = 4.dp),
       verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-      Icon(
-        painter = painterResource(id = R.drawable.ic_files_folder_outlined),
-        contentDescription = null,
-        tint = colors.onSurfaceVariant,
-        modifier = Modifier.size(16.dp),
-      )
-      Spacer(modifier = Modifier.width(4.dp))
-      breadcrumbs.forEachIndexed { index, segment ->
-        val isLast = index == breadcrumbs.lastIndex
-        Text(
-          text = segment.label,
-          style = if (isLast) typography.labelLargeEmphasized else typography.labelLarge,
-          color = if (isLast) colors.onSurface else colors.onSurfaceVariant,
-          maxLines = 1,
-          modifier = Modifier
-            .clip(CircleShape)
-            .clickable(enabled = !isLast) { onBreadcrumbClick(segment.directory) }
-            .padding(horizontal = 4.dp, vertical = 4.dp),
-        )
-        if (!isLast) {
+      Surface(
+        onClick = { onBreadcrumbClick(breadcrumbs.first().directory) },
+        enabled = !isAtRoot,
+        modifier = Modifier.size(32.dp),
+        shape = CircleShape,
+        color = if (isAtRoot) colors.primaryContainer else colors.surfaceContainerLowest.copy(alpha = 0.75f),
+        contentColor = if (isAtRoot) colors.onPrimaryContainer else colors.onSurfaceVariant,
+      ) {
+        Box(contentAlignment = Alignment.Center) {
           Icon(
-            painter = painterResource(id = R.drawable.ic_files_chevron_right),
-            contentDescription = null,
-            tint = colors.onSurfaceVariant,
+            painter = painterResource(id = R.drawable.ic_files_home),
+            contentDescription = "Internal storage root",
             modifier = Modifier.size(16.dp),
           )
         }
       }
+      Box(
+        modifier = Modifier
+          .weight(1f)
+          .fillMaxHeight()
+          .drawWithContent {
+            drawContent()
+            val fadeWidthPx = 24.dp.toPx().coerceAtMost(size.width / 2f)
+            val isLtr = layoutDirection == LayoutDirection.Ltr
+            if (scrollState.canScrollBackward) {
+              val startX = if (isLtr) 0f else size.width - fadeWidthPx
+              val endX = if (isLtr) fadeWidthPx else size.width
+              val gradColors = if (isLtr) listOf(fadeColor, Color.Transparent) else listOf(Color.Transparent, fadeColor)
+              drawRect(
+                brush = Brush.horizontalGradient(colors = gradColors, startX = startX, endX = endX),
+                topLeft = Offset(x = startX, y = 0f),
+                size = Size(width = fadeWidthPx, height = size.height),
+              )
+            }
+            if (scrollState.canScrollForward) {
+              val startX = if (isLtr) size.width - fadeWidthPx else 0f
+              val endX = if (isLtr) size.width else fadeWidthPx
+              val gradColors = if (isLtr) listOf(Color.Transparent, fadeColor) else listOf(fadeColor, Color.Transparent)
+              drawRect(
+                brush = Brush.horizontalGradient(colors = gradColors, startX = startX, endX = endX),
+                topLeft = Offset(x = startX, y = 0f),
+                size = Size(width = fadeWidthPx, height = size.height),
+              )
+            }
+          },
+      ) {
+        Row(
+          modifier = Modifier
+            .fillMaxSize()
+            .horizontalScroll(scrollState)
+            .padding(horizontal = 6.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+          breadcrumbs.forEachIndexed { index, segment ->
+            val isLast = index == breadcrumbs.lastIndex
+            Text(
+              text = segment.label,
+              style = if (isLast) typography.labelLargeEmphasized else typography.labelLarge,
+              color = if (isLast) colors.primary else colors.onSurfaceVariant,
+              maxLines = 1,
+              modifier = Modifier
+                .clip(CircleShape)
+                .clickable(enabled = !isLast) { onBreadcrumbClick(segment.directory) }
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            )
+            if (!isLast) {
+              Icon(
+                painter = painterResource(id = R.drawable.ic_files_chevron_right),
+                contentDescription = null,
+                tint = colors.onSurfaceVariant,
+                modifier = Modifier.size(14.dp),
+              )
+            }
+          }
+        }
+      }
     }
-    if (freeSpaceLabel.isNotBlank()) {
-      SfmStatusBadge(tone = SfmBadgeTone.Secondary) {
-        Text(
-          text = freeSpaceLabel,
-          style = typography.labelMediumEmphasized,
-          maxLines = 1,
-        )
+  }
+}
+
+@Composable
+internal fun InternalStorageSummaryCard(
+  summary: StorageSummary,
+  showPercentFooter: Boolean,
+  modifier: Modifier = Modifier,
+) {
+  val colors = MaterialTheme.colorScheme
+  val typography = MaterialTheme.typography
+  val usedPercent = (summary.usedFraction * 100f).roundToInt()
+
+  Surface(
+    modifier = modifier.fillMaxWidth(),
+    shape = MaterialTheme.shapes.largeIncreased,
+    color = colors.surfaceContainerLow,
+    contentColor = colors.onSurface,
+    border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.45f)),
+  ) {
+    Column(
+      modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        Box(
+          modifier = Modifier
+            .size(36.dp)
+            .clip(MaterialTheme.shapes.medium)
+            .background(colors.secondaryContainer),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            painter = painterResource(id = R.drawable.ic_files_storage),
+            contentDescription = null,
+            tint = colors.onSecondaryContainer,
+            modifier = Modifier.size(18.dp),
+          )
+        }
+        Column(
+          modifier = Modifier.weight(1f),
+          verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+          Text(
+            text = "Internal storage",
+            style = typography.titleSmallEmphasized,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+          Text(
+            text = summary.usageLabel,
+            style = typography.bodySmall,
+            color = colors.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+        SfmStatusBadge(tone = SfmBadgeTone.Secondary) {
+          Text(
+            text = summary.freeLabel,
+            style = typography.labelMediumEmphasized,
+            maxLines = 1,
+          )
+        }
+      }
+      LinearProgressIndicator(
+        progress = { summary.usedFraction },
+        modifier = Modifier
+          .fillMaxWidth()
+          .height(6.dp),
+        color = colors.primary,
+        trackColor = colors.surfaceContainerHigh,
+        strokeCap = StrokeCap.Round,
+        gapSize = 0.dp,
+        drawStopIndicator = {},
+      )
+      if (showPercentFooter) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Text(
+            text = "Indexed locally on device",
+            style = typography.bodySmall,
+            color = colors.onSurfaceVariant,
+          )
+          Text(
+            text = "$usedPercent% used",
+            style = typography.labelSmallEmphasized,
+            color = colors.primary,
+          )
+        }
       }
     }
   }
@@ -179,11 +340,14 @@ internal fun FoldersLensList(
   onMoreClick: (FileEntryItem) -> Unit,
   onSortSelect: (FilesSortOrder) -> Unit,
   modifier: Modifier = Modifier,
+  storageSummary: StorageSummary? = null,
+  showSortSelector: Boolean = true,
   listState: LazyListState = rememberLazyListState(),
 ) {
   val motion = MaterialTheme.motionScheme
   val context = LocalContext.current
   val isPreview = LocalInspectionMode.current
+  val isListMode = viewMode == FilesViewMode.LIST
   val folderRows = remember(folders) { folders.chunked(GRID_COLUMN_COUNT) }
   val fileRows = remember(files) { files.chunked(GRID_COLUMN_COUNT) }
 
@@ -196,36 +360,58 @@ internal fun FoldersLensList(
       top = 4.dp,
       bottom = bottomContentPadding.calculateBottomPadding() + 16.dp,
     ),
-    verticalArrangement = Arrangement.spacedBy(8.dp),
+    verticalArrangement = Arrangement.spacedBy(if (isListMode) 2.dp else GRID_TILE_SPACING),
   ) {
+    if (storageSummary != null) {
+      item(key = "storage_summary", contentType = "storage_summary") {
+        InternalStorageSummaryCard(
+          summary = storageSummary,
+          showPercentFooter = false,
+          modifier = Modifier
+            .padding(bottom = 8.dp)
+            .animateItem(
+              fadeInSpec = motion.defaultEffectsSpec(),
+              placementSpec = motion.defaultSpatialSpec(),
+              fadeOutSpec = motion.defaultEffectsSpec(),
+            ),
+        )
+      }
+    }
     if (folders.isNotEmpty()) {
       item(key = "header_folders", contentType = "section_header") {
         SectionHeaderRow(
           title = "Folders",
-          trailingContent = {
-            SortOrderSelector(
-              sortOrder = sortOrder,
-              onSortSelect = onSortSelect,
-            )
+          trailingContent = if (showSortSelector) {
+            {
+              SortOrderSelector(
+                sortOrder = sortOrder,
+                onSortSelect = onSortSelect,
+              )
+            }
+          } else {
+            null
           },
-          modifier = Modifier.animateItem(
-            fadeInSpec = motion.defaultEffectsSpec(),
-            placementSpec = motion.defaultSpatialSpec(),
-            fadeOutSpec = motion.defaultEffectsSpec(),
-          ),
+          modifier = Modifier
+            .padding(bottom = if (isListMode) 4.dp else 0.dp)
+            .animateItem(
+              fadeInSpec = motion.defaultEffectsSpec(),
+              placementSpec = motion.defaultSpatialSpec(),
+              fadeOutSpec = motion.defaultEffectsSpec(),
+            ),
         )
       }
-      if (viewMode == FilesViewMode.LIST) {
-        items(
+      if (isListMode) {
+        itemsIndexed(
           items = folders,
-          key = { "dir:${it.relativePath}" },
-          contentType = { "folder_row" },
-        ) { folder ->
+          key = { _, folder -> "dir:${folder.relativePath}" },
+          contentType = { _, _ -> "folder_row" },
+        ) { index, folder ->
           FolderListRow(
             item = folder,
             nowEpochMillis = nowEpochMillis,
             isSelectionMode = isSelectionMode,
             isSelected = folder.relativePath in selectedPaths,
+            shape = SfmGroupedCardDefaults.itemShape(index, folders.size),
             onClick = { onFolderClick(folder) },
             onLongClick = { onItemLongClick(folder) },
             onMoreClick = { onMoreClick(folder) },
@@ -271,9 +457,14 @@ internal fun FoldersLensList(
     }
     if (files.isNotEmpty()) {
       item(key = "header_files", contentType = "section_header") {
+        val topSpacing = when {
+          folders.isEmpty() -> 0.dp
+          isListMode -> 12.dp
+          else -> 8.dp
+        }
         SectionHeaderRow(
           title = "Files",
-          trailingContent = if (folders.isEmpty()) {
+          trailingContent = if (showSortSelector && folders.isEmpty()) {
             {
               SortOrderSelector(
                 sortOrder = sortOrder,
@@ -284,7 +475,7 @@ internal fun FoldersLensList(
             null
           },
           modifier = Modifier
-            .padding(top = if (folders.isNotEmpty()) 8.dp else 0.dp)
+            .padding(top = topSpacing, bottom = if (isListMode) 4.dp else 0.dp)
             .animateItem(
               fadeInSpec = motion.defaultEffectsSpec(),
               placementSpec = motion.defaultSpatialSpec(),
@@ -292,17 +483,18 @@ internal fun FoldersLensList(
             ),
         )
       }
-      if (viewMode == FilesViewMode.LIST) {
-        items(
+      if (isListMode) {
+        itemsIndexed(
           items = files,
-          key = { "file:${it.relativePath}" },
-          contentType = { "file_row" },
-        ) { file ->
+          key = { _, file -> "file:${file.relativePath}" },
+          contentType = { _, _ -> "file_row" },
+        ) { index, file ->
           FileListRow(
             item = file,
             nowEpochMillis = nowEpochMillis,
             isSelectionMode = isSelectionMode,
             isSelected = file.relativePath in selectedPaths,
+            shape = SfmGroupedCardDefaults.itemShape(index, files.size),
             onClick = { onFileClick(file) },
             onLongClick = { onItemLongClick(file) },
             onMoreClick = { onMoreClick(file) },
@@ -419,25 +611,70 @@ private fun SortOrderSelector(
         }
       }
     }
-    DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-      FilesSortOrder.entries.forEach { order ->
-        DropdownMenuItem(
-          text = { Text(order.label) },
-          onClick = {
-            expanded = false
-            onSortSelect(order)
-          },
-          leadingIcon = {
-            if (order == sortOrder) {
-              Icon(
-                painter = painterResource(id = R.drawable.ic_files_check),
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
-              )
-            }
-          },
-        )
-      }
+    SortOrderDropdownMenu(
+      expanded = expanded,
+      sortOrder = sortOrder,
+      onSortSelect = { order ->
+        expanded = false
+        onSortSelect(order)
+      },
+      onDismissRequest = { expanded = false },
+    )
+  }
+}
+
+@Composable
+internal fun SortIconButton(
+  sortOrder: FilesSortOrder,
+  onSortSelect: (FilesSortOrder) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  var expanded by remember { mutableStateOf(false) }
+  Box(modifier = modifier) {
+    IconButton(
+      onClick = { expanded = true },
+      modifier = Modifier.size(44.dp),
+    ) {
+      Icon(
+        painter = painterResource(id = R.drawable.ic_files_sort),
+        contentDescription = "Sort by ${sortOrder.label}",
+        modifier = Modifier.size(20.dp),
+      )
+    }
+    SortOrderDropdownMenu(
+      expanded = expanded,
+      sortOrder = sortOrder,
+      onSortSelect = { order ->
+        expanded = false
+        onSortSelect(order)
+      },
+      onDismissRequest = { expanded = false },
+    )
+  }
+}
+
+@Composable
+private fun SortOrderDropdownMenu(
+  expanded: Boolean,
+  sortOrder: FilesSortOrder,
+  onSortSelect: (FilesSortOrder) -> Unit,
+  onDismissRequest: () -> Unit,
+) {
+  DropdownMenu(expanded = expanded, onDismissRequest = onDismissRequest) {
+    FilesSortOrder.entries.forEach { order ->
+      DropdownMenuItem(
+        text = { Text(order.label) },
+        onClick = { onSortSelect(order) },
+        leadingIcon = {
+          if (order == sortOrder) {
+            Icon(
+              painter = painterResource(id = R.drawable.ic_files_check),
+              contentDescription = null,
+              modifier = Modifier.size(18.dp),
+            )
+          }
+        },
+      )
     }
   }
 }
@@ -501,6 +738,7 @@ internal fun FolderListRow(
   onClick: () -> Unit,
   onMoreClick: () -> Unit,
   modifier: Modifier = Modifier,
+  shape: Shape = MaterialTheme.shapes.large,
   isSelectionMode: Boolean = false,
   isSelected: Boolean = false,
   onLongClick: () -> Unit = {},
@@ -541,9 +779,9 @@ internal fun FolderListRow(
   Surface(
     modifier = modifier
       .fillMaxWidth()
-      .clip(MaterialTheme.shapes.large)
+      .clip(shape)
       .combinedClickable(onClick = onClick, onLongClick = onLongClick),
-    shape = MaterialTheme.shapes.large,
+    shape = shape,
     color = containerColor,
     contentColor = contentColor,
   ) {
@@ -552,8 +790,8 @@ internal fun FolderListRow(
         .padding(
           start = 12.dp,
           end = endPadding,
-          top = 12.dp,
-          bottom = 12.dp,
+          top = 6.dp,
+          bottom = 6.dp,
         )
         .defaultMinSize(minHeight = 48.dp),
       verticalAlignment = Alignment.CenterVertically,
@@ -781,6 +1019,7 @@ internal fun FileListRow(
   onClick: () -> Unit,
   onMoreClick: () -> Unit,
   modifier: Modifier = Modifier,
+  shape: Shape = MaterialTheme.shapes.large,
   isSelectionMode: Boolean = false,
   isSelected: Boolean = false,
   onLongClick: () -> Unit = {},
@@ -817,9 +1056,9 @@ internal fun FileListRow(
   Surface(
     modifier = modifier
       .fillMaxWidth()
-      .clip(MaterialTheme.shapes.large)
+      .clip(shape)
       .combinedClickable(onClick = onClick, onLongClick = onLongClick),
-    shape = MaterialTheme.shapes.large,
+    shape = shape,
     color = containerColor,
     contentColor = contentColor,
   ) {
@@ -828,8 +1067,8 @@ internal fun FileListRow(
         .padding(
           start = 12.dp,
           end = endPadding,
-          top = 12.dp,
-          bottom = 12.dp,
+          top = 6.dp,
+          bottom = 6.dp,
         )
         .defaultMinSize(minHeight = 48.dp),
       verticalAlignment = Alignment.CenterVertically,
@@ -1277,6 +1516,7 @@ internal fun <T> BucketSummaryList(
   bottomContentPadding: PaddingValues,
   onSelect: (T) -> Unit,
   modifier: Modifier = Modifier,
+  storageSummary: StorageSummary? = null,
   listState: LazyListState = rememberLazyListState(),
 ) {
   val colors = MaterialTheme.colorScheme
@@ -1292,16 +1532,33 @@ internal fun <T> BucketSummaryList(
       top = 4.dp,
       bottom = bottomContentPadding.calculateBottomPadding() + 16.dp,
     ),
-    verticalArrangement = Arrangement.spacedBy(10.dp),
+    verticalArrangement = Arrangement.spacedBy(2.dp),
   ) {
+    if (storageSummary != null) {
+      item(key = "types_storage_summary") {
+        InternalStorageSummaryCard(
+          summary = storageSummary,
+          showPercentFooter = true,
+          modifier = Modifier
+            .padding(bottom = 10.dp)
+            .animateItem(
+              fadeInSpec = motion.defaultEffectsSpec(),
+              placementSpec = motion.defaultSpatialSpec(),
+              fadeOutSpec = motion.defaultEffectsSpec(),
+            ),
+        )
+      }
+    }
     item(key = "bucket_header") {
       SectionHeaderRow(
         title = title,
-        modifier = Modifier.animateItem(
-          fadeInSpec = motion.defaultEffectsSpec(),
-          placementSpec = motion.defaultSpatialSpec(),
-          fadeOutSpec = motion.defaultEffectsSpec(),
-        ),
+        modifier = Modifier
+          .padding(bottom = 4.dp)
+          .animateItem(
+            fadeInSpec = motion.defaultEffectsSpec(),
+            placementSpec = motion.defaultSpatialSpec(),
+            fadeOutSpec = motion.defaultEffectsSpec(),
+          ),
       )
     }
     if (items.isEmpty()) {
@@ -1318,7 +1575,7 @@ internal fun <T> BucketSummaryList(
         )
       }
     } else {
-      items(items, key = { labelOf(it.bucket) }) { summary ->
+      itemsIndexed(items, key = { _, summary -> labelOf(summary.bucket) }) { index, summary ->
         val label = labelOf(summary.bucket)
         val countText = if (summary.fileCount == 1) "1 file" else "${summary.fileCount} files"
         Surface(
@@ -1330,12 +1587,12 @@ internal fun <T> BucketSummaryList(
               placementSpec = motion.defaultSpatialSpec(),
               fadeOutSpec = motion.defaultEffectsSpec(),
             ),
-          shape = MaterialTheme.shapes.largeIncreased,
+          shape = SfmGroupedCardDefaults.itemShape(index, items.size),
           color = colors.surfaceContainerLow,
           contentColor = colors.onSurface,
         ) {
           Row(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
           ) {
@@ -1436,12 +1693,13 @@ internal fun TrashLensList(
       top = 4.dp,
       bottom = bottomContentPadding.calculateBottomPadding() + 16.dp,
     ),
-    verticalArrangement = Arrangement.spacedBy(12.dp),
+    verticalArrangement = Arrangement.spacedBy(2.dp),
   ) {
     item(key = "trash_banner") {
       Surface(
         modifier = Modifier
           .fillMaxWidth()
+          .padding(bottom = 10.dp)
           .animateItem(
             fadeInSpec = motion.defaultEffectsSpec(),
             placementSpec = motion.defaultSpatialSpec(),
@@ -1486,10 +1744,14 @@ internal fun TrashLensList(
         )
       }
     } else {
-      items(trashedItems, key = { "${it.document.id.relativePath}:${it.document.trashedAtEpochMillis}" }) { entry ->
+      itemsIndexed(
+        trashedItems,
+        key = { _, entry -> "${entry.document.id.relativePath}:${entry.document.trashedAtEpochMillis}" },
+      ) { index, entry ->
         TrashItemCard(
           entry = entry,
           nowEpochMillis = nowEpochMillis,
+          shape = SfmGroupedCardDefaults.itemShape(index, trashedItems.size),
           onRestoreClick = { onRestoreClick(entry) },
           modifier = Modifier.animateItem(
             fadeInSpec = motion.defaultEffectsSpec(),
@@ -1508,6 +1770,7 @@ private fun TrashItemCard(
   nowEpochMillis: Long,
   onRestoreClick: () -> Unit,
   modifier: Modifier = Modifier,
+  shape: Shape = MaterialTheme.shapes.extraLarge,
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
@@ -1524,7 +1787,7 @@ private fun TrashItemCard(
 
   Surface(
     modifier = modifier.fillMaxWidth(),
-    shape = MaterialTheme.shapes.extraLarge,
+    shape = shape,
     color = colors.surfaceContainerLow,
     contentColor = colors.onSurface,
   ) {

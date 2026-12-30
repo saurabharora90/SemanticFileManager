@@ -60,7 +60,7 @@ class FilesViewModel internal constructor(
   private val ioDispatcher: CoroutineDispatcher,
   private val appScope: CoroutineScope,
   private val clockMillis: () -> Long,
-  private val availableBytesProvider: (File) -> Long,
+  private val storageSummaryProvider: (File) -> StorageSummary?,
   private val indexSyncTrigger: IndexSyncTrigger = NoOpIndexSyncTrigger,
   private val documentIndexer: DocumentIndexer = IdleDocumentIndexer,
 ) : ViewModel() {
@@ -85,12 +85,18 @@ class FilesViewModel internal constructor(
     ioDispatcher = ioDispatcher,
     appScope = appScope,
     clockMillis = { System.currentTimeMillis() },
-    availableBytesProvider = { root ->
+    storageSummaryProvider = { root ->
       try {
-        StatFs(root.absolutePath).availableBytes
+        val stat = StatFs(root.absolutePath)
+        val total = stat.totalBytes
+        if (total > 0L) {
+          StorageSummary(freeBytes = stat.availableBytes, totalBytes = total)
+        } else {
+          null
+        }
       } catch (e: IllegalArgumentException) {
-        logcat(LOG_TAG, LogPriority.WARN) { "Failed to read free space for ${root.name}: ${e.asLog()}" }
-        0L
+        logcat(LOG_TAG, LogPriority.WARN) { "Failed to read storage summary for ${root.name}: ${e.asLog()}" }
+        null
       }
     },
     indexSyncTrigger = indexSyncTrigger,
@@ -928,12 +934,12 @@ class FilesViewModel internal constructor(
           val item = buildEntryItem(entry, rootCanonical, parentLabel)
           if (item.isDirectory) folders.add(item) else files.add(item)
         }
-        val freeBytes = availableBytesProvider(rootCanonical)
+        val storageSummary = storageSummaryProvider(rootCanonical)
         DirectorySnapshot(
           directory = dirCanonical,
           isAtRoot = dirCanonical == rootCanonical,
           breadcrumbs = buildBreadcrumbs(rootCanonical, dirCanonical),
-          freeSpaceLabel = "${formatByteSize(freeBytes)} free",
+          storageSummary = storageSummary,
           folders = folders,
           files = files,
           now = clockMillis(),
@@ -957,7 +963,7 @@ class FilesViewModel internal constructor(
           currentDirectory = snapshot.directory,
           isAtStorageRoot = snapshot.isAtRoot,
           breadcrumbs = snapshot.breadcrumbs,
-          freeSpaceLabel = snapshot.freeSpaceLabel,
+          storageSummary = snapshot.storageSummary,
           folders = sortEntries(visibleFolders, state.sortOrder),
           files = sortEntries(visibleFiles, state.sortOrder),
           isLoading = false,
@@ -1372,7 +1378,7 @@ class FilesViewModel internal constructor(
     val directory: File,
     val isAtRoot: Boolean,
     val breadcrumbs: List<BreadcrumbSegment>,
-    val freeSpaceLabel: String,
+    val storageSummary: StorageSummary?,
     val folders: List<FileEntryItem>,
     val files: List<FileEntryItem>,
     val now: Long,
