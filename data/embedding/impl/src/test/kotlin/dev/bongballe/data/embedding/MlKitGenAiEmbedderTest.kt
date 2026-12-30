@@ -11,6 +11,8 @@ import com.google.mlkit.genai.embedding.EmbeddingRequest
 import com.google.mlkit.genai.embedding.EmbeddingResult
 import com.google.mlkit.genai.embedding.EmbeddingVector
 import java.time.Duration
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -280,10 +282,113 @@ class MlKitGenAiEmbedderTest {
           e
         }
         assertThat(thrown).isInstanceOf(EmbedderTransientException::class.java)
-        model.closedSignal.await()
         assertThat(model.closed).isTrue()
+        assertThat(model.closeCount.get()).isEqualTo(1)
       }
     }
+  }
+
+  @Test
+  fun close_waitsForAllInFlightEmbeddingsBeforeClosingModelOnce(): Unit = runBlocking {
+    val startedCount = AtomicInteger(0)
+    val firstStarted = CompletableDeferred<Unit>()
+    val secondStarted = CompletableDeferred<Unit>()
+    val firstGate = CompletableDeferred<Unit>()
+    val secondGate = CompletableDeferred<Unit>()
+    val model = FakeEmbeddingModel(
+      signature = "embedding_gemma_v2",
+      supportedOutputDimensions = listOf(256),
+      onGenerateEmbedding = {
+        val index = startedCount.incrementAndGet()
+        if (index == 1) {
+          firstStarted.complete(Unit)
+          withContext(NonCancellable) { firstGate.await() }
+        } else {
+          secondStarted.complete(Unit)
+          withContext(NonCancellable) { secondGate.await() }
+        }
+      },
+    )
+    val embedder = MlKitGenAiEmbedder(
+      targetDimension = 256,
+      modelsProvider = { listOf(model) },
+    )
+    withTimeout(5_000L) {
+      supervisorScope {
+        val firstJob = async { embedder.embed("first", EmbeddingTask.RETRIEVAL_QUERY) }
+        firstStarted.await()
+        val secondJob = async { embedder.embed("second", EmbeddingTask.RETRIEVAL_QUERY) }
+        secondStarted.await()
+
+        embedder.close()
+        embedder.close()
+        assertThat(model.closed).isFalse()
+
+        firstGate.complete(Unit)
+        val firstThrown = try {
+          firstJob.await()
+          null
+        } catch (e: EmbedderTransientException) {
+          e
+        }
+        assertThat(firstThrown).isInstanceOf(EmbedderTransientException::class.java)
+        assertThat(model.closed).isFalse()
+
+        secondGate.complete(Unit)
+        val secondThrown = try {
+          secondJob.await()
+          null
+        } catch (e: EmbedderTransientException) {
+          e
+        }
+        assertThat(secondThrown).isInstanceOf(EmbedderTransientException::class.java)
+      }
+    }
+    assertThat(model.closed).isTrue()
+    assertThat(model.closeCount.get()).isEqualTo(1)
+  }
+
+  @Test
+  fun callerCancellation_propagatesCancellationWithoutClosingModel(): Unit = runBlocking {
+    val calls = AtomicInteger(0)
+    val started = CompletableDeferred<Unit>()
+    val gate = CompletableDeferred<Unit>()
+    val model = FakeEmbeddingModel(
+      signature = "embedding_gemma_v2",
+      supportedOutputDimensions = listOf(256),
+      onGenerateEmbedding = {
+        if (calls.incrementAndGet() == 1) {
+          started.complete(Unit)
+          gate.await()
+        }
+      },
+    )
+    val embedder = MlKitGenAiEmbedder(
+      targetDimension = 256,
+      modelsProvider = { listOf(model) },
+    )
+    try {
+      withTimeout(5_000L) {
+        supervisorScope {
+          val job = async { embedder.embed("cancel me", EmbeddingTask.RETRIEVAL_QUERY) }
+          started.await()
+          job.cancel()
+          val thrown = try {
+            job.await()
+            null
+          } catch (ce: CancellationException) {
+            ce
+          }
+          assertThat(thrown).isNotNull()
+        }
+        assertThat(model.closed).isFalse()
+        assertThat(embedder.embed("next", EmbeddingTask.RETRIEVAL_QUERY)).hasLength(256)
+      }
+    } finally {
+      embedder.close()
+    }
+    assertThat(model.closed).isTrue()
+    assertThat(model.closeCount.get()).isEqualTo(1)
   }
 
   @Test
@@ -460,7 +565,7 @@ class MlKitGenAiEmbedderTest {
     @Volatile
     var closed: Boolean = false
       private set
-    val closedSignal = CompletableDeferred<Unit>()
+    val closeCount = AtomicInteger(0)
 
     override suspend fun checkStatus(): Int = status
 
@@ -499,7 +604,7 @@ class MlKitGenAiEmbedderTest {
 
     override fun close() {
       closed = true
-      closedSignal.complete(Unit)
+      closeCount.incrementAndGet()
     }
   }
 }
