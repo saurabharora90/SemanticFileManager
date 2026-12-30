@@ -350,7 +350,7 @@ class FilesViewModel internal constructor(
   fun addDocumentToExistingDossier(dossierId: String, item: FileEntryItem) {
     val docId = item.documentId
     _uiState.update { it.copy(addToDossierTarget = null) }
-    if (docId == null) {
+    if (item.isDirectory || docId == null) {
       logcat(LogPriority.WARN) { "Rejected add-to-dossier for non-storage item: name=${item.name}" }
       showMessage("Only files inside storage can be added to dossiers")
       return
@@ -369,9 +369,10 @@ class FilesViewModel internal constructor(
     val trimmed = name.trim()
     val docId = item.documentId
     _uiState.update { it.copy(addToDossierTarget = null) }
-    if (trimmed.isEmpty() || docId == null) {
+    if (trimmed.isEmpty() || item.isDirectory || docId == null) {
       logcat(LogPriority.DEBUG) {
-        "Rejected dossier creation: blankName=${trimmed.isEmpty()}, hasDocId=${docId != null}"
+        "Rejected dossier creation: blankName=${trimmed.isEmpty()}, isDir=${item.isDirectory}, " +
+          "hasDocId=${docId != null}"
       }
       showMessage("Enter a valid dossier name")
       return
@@ -388,6 +389,7 @@ class FilesViewModel internal constructor(
 
   fun removeDocumentFromActiveDossier(item: FileEntryItem) {
     val activeDossier = _uiState.value.activeDossier ?: return
+    if (item.isDirectory) return
     val docId = item.documentId ?: return
     _uiState.update { it.copy(actionSheetItem = null) }
     viewModelScope.launch {
@@ -550,29 +552,29 @@ class FilesViewModel internal constructor(
     }
   }
 
-  fun trashFile(item: FileEntryItem) {
+  fun trashItem(item: FileEntryItem) {
     _uiState.update { it.copy(actionSheetItem = null) }
     val docId = item.documentId
-    if (item.isDirectory || docId == null) {
-      logcat(LogPriority.WARN) { "Rejected trash for non-storage or directory entry: name=${item.name}" }
-      showMessage("Only files inside storage can be moved to Trash")
+    if (docId == null) {
+      logcat(LogPriority.WARN) { "Rejected trash for non-storage entry: name=${item.name}" }
+      showMessage("Only items inside storage can be moved to Trash")
       return
     }
-    trashFilesInternal(listOf(item))
+    trashItemsInternal(listOf(item))
   }
 
-  fun trashSelectedFiles() {
-    val filesToTrash = _uiState.value.selectedItems.filter { !it.isDirectory && it.documentId != null }
+  fun trashSelectedItems() {
+    val itemsToTrash = _uiState.value.selectedItems.filter { it.documentId != null }
     _uiState.update { it.copy(selectedPaths = emptySet()) }
-    if (filesToTrash.isEmpty()) {
-      logcat(LogPriority.DEBUG) { "Ignored batch trash with zero eligible files" }
-      showMessage("Trash is available for files")
+    if (itemsToTrash.isEmpty()) {
+      logcat(LogPriority.DEBUG) { "Ignored batch trash with zero eligible items" }
+      showMessage("Only items inside storage can be moved to Trash")
       return
     }
-    trashFilesInternal(filesToTrash)
+    trashItemsInternal(itemsToTrash)
   }
 
-  private fun trashFilesInternal(items: List<FileEntryItem>) {
+  private fun trashItemsInternal(items: List<FileEntryItem>) {
     val now = clockMillis()
     viewModelScope.launch {
       val trashedPairs = appScope.async {
@@ -588,6 +590,9 @@ class FilesViewModel internal constructor(
           } catch (e: IOException) {
             failed++
             logcat(LogPriority.WARN) { "Trash failed for ${docId.relativePath}: ${e.asLog()}" }
+          } catch (e: SecurityException) {
+            failed++
+            logcat(LogPriority.WARN) { "Trash denied for ${docId.relativePath}: ${e.asLog()}" }
           }
         }
         logcat(LogPriority.INFO) {
@@ -778,7 +783,7 @@ class FilesViewModel internal constructor(
       val items = fileStorage.listTrashedDocuments().map { doc ->
         TrashedEntryItem(
           document = doc,
-          documentType = DocumentTypeResolver.resolve(doc.displayName),
+          documentType = if (doc.isDirectory) DocumentType.OTHER else DocumentTypeResolver.resolve(doc.displayName),
           daysRemaining = computeTrashDaysRemaining(doc.trashedAtEpochMillis, now),
         )
       }
@@ -894,7 +899,7 @@ class FilesViewModel internal constructor(
     } else {
       file.name
     }
-    val docId = if (!file.isDirectory && canonical.path.startsWith(rootPrefix)) {
+    val docId = if (canonical.path.startsWith(rootPrefix)) {
       DocumentId(relativePath)
     } else {
       null
@@ -914,8 +919,8 @@ class FilesViewModel internal constructor(
       lastModifiedEpochMillis = file.lastModified(),
       parentLabel = parentName,
       relativePath = relativePath,
-      badge = docId?.let { badgesByDocumentId[it] },
-      dossierName = docId?.let { dossierNamesByDocumentId[it] },
+      badge = if (file.isDirectory) null else docId?.let { badgesByDocumentId[it] },
+      dossierName = if (file.isDirectory) null else docId?.let { dossierNamesByDocumentId[it] },
     )
   }
 

@@ -23,7 +23,7 @@ private fun testDownload(): File = File("/storage/emulated/0/Download")
 internal fun sampleFolders(): List<FileEntryItem> = listOf(
   FileEntryItem(
     file = File(testDownload(), "Tax Returns"),
-    documentId = null,
+    documentId = DocumentId("Download/Tax Returns"),
     name = "Tax Returns",
     isDirectory = true,
     documentType = DocumentType.OTHER,
@@ -35,7 +35,7 @@ internal fun sampleFolders(): List<FileEntryItem> = listOf(
   ),
   FileEntryItem(
     file = File(testDownload(), "Receipts"),
-    documentId = null,
+    documentId = DocumentId("Download/Receipts"),
     name = "Receipts",
     isDirectory = true,
     documentType = DocumentType.OTHER,
@@ -200,6 +200,18 @@ internal fun sampleFilesUiState(
     ),
     TrashedEntryItem(
       document = TrashedDocument(
+        id = DocumentId("Download/Old Scans"),
+        displayName = "Old Scans",
+        originalPath = "Download/Old Scans",
+        trashedAtEpochMillis = TEST_NOW_MILLIS - TimeUnit.DAYS.toMillis(5),
+        sizeBytes = 4_194_304L,
+        isDirectory = true,
+      ),
+      documentType = DocumentType.OTHER,
+      daysRemaining = 25,
+    ),
+    TrashedEntryItem(
+      document = TrashedDocument(
         id = DocumentId("Pictures/Screenshots/Old_Flight_Ticket.png"),
         displayName = "Old_Flight_Ticket.png",
         originalPath = "Pictures/Screenshots/Old_Flight_Ticket.png",
@@ -210,7 +222,7 @@ internal fun sampleFilesUiState(
       daysRemaining = 16,
     ),
   ),
-  totalTrashBytes = 5_839_666L,
+  totalTrashBytes = 10_033_970L,
   dossiers = sampleDossiers(),
   reclaimableBytes = 356_515_840L,
   activeDossierId = activeDossierId,
@@ -256,7 +268,6 @@ internal fun FilesTestHost(state: FilesUiState) {
         onEmptyTrashRequest = {},
         onRestoreTrash = {},
         onDismissActionSheet = {},
-        onSheetOpen = {},
         onSheetShareClean = {},
         onSheetShare = {},
         onSheetRename = {},

@@ -83,8 +83,8 @@ header:
 - Subtle row pills on files that have an active insight (`Due in 12d`, `Duplicate`).
 
 **Adaptive Contextual Action Bars:**
-- **Single-file preview / sheet:**
-  - **V1:** `Open` · `Share Clean` · `Share` · `Rename` · `Move` · `Trash`
+- **Single-item action sheet:**
+  - **V1:** File quick actions `Share Clean` · `Share`; list actions `Rename` · `Move` · `Copy` · `Add to Dossier` (files only) · `Details` · `Trash` (files and folders)
   - **V3:** Built-in viewer adds an **`X-Ray`** toggle in the top bar (overlays highlighted dates,
     amounts, and obligations + a "Related in Dossier" bottom sheet).
 - **Multi-select (2+ files):**
