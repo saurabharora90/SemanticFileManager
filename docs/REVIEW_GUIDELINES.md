@@ -63,10 +63,13 @@ than surface-level style nits.
   CPU work must switch internally using `withContext(...)` with an injected dispatcher.
 - **Match the dispatcher to the work.** Flag blocking disk/DB reads or synchronous Binder IPC
   running on `DispatcherType.DEFAULT`; those belong on `DispatcherType.IO`.
-- **Treat locks as a code smell.** Scrutinize `synchronized` blocks, dual-locking schemes, manual
-  reference counting, and hand-rolled lock + `StateFlow` mirrors over persistent stores. Prefer
-  structured concurrency, native reactive primitives (such as database subscriptions via
-  `callbackFlow`), or single-owner serialization only where native/JNI thread affinity requires it.
+- **Treat locks (`synchronized` and `Mutex`) as a code smell.** Scrutinize `synchronized` blocks,
+  `Mutex` locks (especially any `Mutex` held across I/O, downloads, or slow IPC), dual-locking
+  schemes, manual reference counting, and hand-rolled lock + `StateFlow` mirrors over persistent
+  stores. Prefer structured concurrency: native reactive primitives (such as ObjectBox
+  subscriptions via `callbackFlow`), single-flight `CompletableDeferred`, coroutine child-job
+  lifecycle ownership, or a single-owner `Channel`/actor. Reserve single-thread dispatchers
+  strictly for native/JNI thread affinity.
 - **Check cancellation and scope ownership.**
   - Flag `runCatching` or broad `catch (Throwable)` around suspending calls that swallow
     `CancellationException`.
@@ -81,6 +84,13 @@ than surface-level style nits.
     race with in-flight work.
   - Verify polling or progress loops stop cleanly on failure/cancellation and avoid redundant work
     when state has not changed.
+- **Reject eager catches that hide crashes.** Flag broad `catch (RuntimeException)`,
+  `catch (Exception)`, or corruption-swallowing fallbacks (such as catching `IOException` /
+  `CorruptionException` on local stores to return defaults) added just to avoid crashing. Failing
+  fast surfaces real bugs and corruption instead of silently masking them.
+- **Enforce a single `StateFlow` per `ViewModel`.** Flag `ViewModel`s that expose multiple
+  `StateFlow`s or `Flow`s for Compose to collect independently; upstream flows should be combined
+  inside the `ViewModel` into one immutable `StateFlow<*UiState>`.
 
 ---
 
