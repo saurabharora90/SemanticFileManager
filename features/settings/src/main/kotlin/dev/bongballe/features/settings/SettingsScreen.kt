@@ -1,6 +1,11 @@
 package dev.bongballe.features.settings
 
-import androidx.compose.foundation.background
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +34,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -218,11 +224,21 @@ internal fun SettingsScreenContent(
     }
 
     // Persisted proactively for the upcoming notification publisher PR.
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column {
       SfmSectionHeader(title = { SfmSectionHeaderDefaults.Title("Proactive insights") })
-      if (!notificationsGranted) {
-        NotificationsDisabledBanner(onOpenNotificationSettings = onOpenNotificationSettings)
+      val motion = MaterialTheme.motionScheme
+      AnimatedVisibility(
+        visible = !notificationsGranted,
+        enter = fadeIn(motion.defaultEffectsSpec()) + expandVertically(motion.defaultSpatialSpec()),
+        exit = fadeOut(motion.fastEffectsSpec()) + shrinkVertically(motion.defaultSpatialSpec()),
+        label = "notificationsDisabledBanner",
+      ) {
+        Column {
+          Spacer(modifier = Modifier.height(8.dp))
+          NotificationsDisabledBanner(onOpenNotificationSettings = onOpenNotificationSettings)
+        }
       }
+      Spacer(modifier = Modifier.height(8.dp))
       SfmGroupedCard {
         SfmGroupedItem(
           headlineContent = { SfmGroupedItemDefaults.Headline("Deadline reminders") },
@@ -352,17 +368,22 @@ private fun NotificationsDisabledBanner(
 @Composable
 private fun ModelStatusDot(tone: LocalModelStatusTone) {
   val colors = MaterialTheme.colorScheme
-  val dotColor = when (tone) {
+  val targetColor = when (tone) {
     LocalModelStatusTone.Ready -> colors.primary
     LocalModelStatusTone.Checking -> colors.outline
     LocalModelStatusTone.Unavailable -> colors.tertiary
     LocalModelStatusTone.Error -> colors.error
   }
+  val dotColor = animateColorAsState(
+    targetValue = targetColor,
+    animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+    label = "modelStatusDotColor",
+  )
   Box(
     modifier = Modifier
       .size(8.dp)
       .clip(CircleShape)
-      .background(dotColor),
+      .drawBehind { drawCircle(dotColor.value) },
   )
 }
 

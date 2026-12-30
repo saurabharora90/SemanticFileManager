@@ -1,5 +1,7 @@
 package dev.bongballe.libs.design
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
@@ -14,6 +16,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -71,20 +74,31 @@ fun SfmStatusBadge(
   content: @Composable RowScope.() -> Unit,
 ) {
   val colors = MaterialTheme.colorScheme
-  val containerColor = when (tone) {
+  val motion = MaterialTheme.motionScheme
+  val targetContainerColor = when (tone) {
     SfmBadgeTone.Neutral -> colors.surfaceContainerHigh
     SfmBadgeTone.Secondary -> colors.secondaryContainer
     SfmBadgeTone.Warning -> colors.tertiaryContainer
     SfmBadgeTone.Error -> colors.error
     SfmBadgeTone.Outline -> colors.surfaceContainerLowest
   }
-  val contentColor = when (tone) {
+  val targetContentColor = when (tone) {
     SfmBadgeTone.Neutral -> colors.onSurfaceVariant
     SfmBadgeTone.Secondary -> colors.onSecondaryContainer
     SfmBadgeTone.Warning -> colors.onTertiaryContainer
     SfmBadgeTone.Error -> colors.onError
     SfmBadgeTone.Outline -> colors.primary
   }
+  val containerColor by animateColorAsState(
+    targetValue = targetContainerColor,
+    animationSpec = motion.fastEffectsSpec(),
+    label = "statusBadgeContainerColor",
+  )
+  val contentColor by animateColorAsState(
+    targetValue = targetContentColor,
+    animationSpec = motion.fastEffectsSpec(),
+    label = "statusBadgeContentColor",
+  )
   val border = if (tone == SfmBadgeTone.Outline) BorderStroke(1.dp, colors.outlineVariant) else null
 
   Surface(
@@ -95,7 +109,9 @@ fun SfmStatusBadge(
     border = border,
   ) {
     Row(
-      modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+      modifier = Modifier
+        .animateContentSize(motion.fastSpatialSpec())
+        .padding(horizontal = 10.dp, vertical = 4.dp),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(4.dp),
       content = content,
@@ -152,6 +168,17 @@ fun SfmListItemCard(
   trailingContent: (@Composable () -> Unit)? = null,
 ) {
   val colors = MaterialTheme.colorScheme
+  val motion = MaterialTheme.motionScheme
+  val containerColor by animateColorAsState(
+    targetValue = if (selected) colors.secondaryContainer else colors.surfaceContainerLow,
+    animationSpec = motion.fastEffectsSpec(),
+    label = "listItemCardContainerColor",
+  )
+  val contentColor by animateColorAsState(
+    targetValue = if (selected) colors.onSecondaryContainer else colors.onSurface,
+    animationSpec = motion.fastEffectsSpec(),
+    label = "listItemCardContentColor",
+  )
   val interactionModifier = if (onClick != null || onLongClick != null) {
     Modifier.combinedClickable(
       onClick = { onClick?.invoke() },
@@ -164,8 +191,8 @@ fun SfmListItemCard(
   Surface(
     modifier = modifier.fillMaxWidth(),
     shape = MaterialTheme.shapes.largeIncreased,
-    color = if (selected) colors.secondaryContainer else colors.surfaceContainerLow,
-    contentColor = if (selected) colors.onSecondaryContainer else colors.onSurface,
+    color = containerColor,
+    contentColor = contentColor,
   ) {
     Row(
       modifier = interactionModifier.padding(horizontal = 14.dp, vertical = 12.dp),

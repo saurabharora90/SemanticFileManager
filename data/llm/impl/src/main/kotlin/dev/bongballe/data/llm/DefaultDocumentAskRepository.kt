@@ -1,6 +1,7 @@
 package dev.bongballe.data.llm
 
 import dev.bongballe.data.files.FileStorageRepository
+import dev.bongballe.data.index.DossierNamingRules
 import dev.bongballe.data.index.DossierRepository
 import dev.bongballe.data.index.SearchRepository
 import dev.bongballe.libs.base.DispatcherType
@@ -238,13 +239,23 @@ class DefaultDocumentAskRepository(
   ): String? =
     withContext(ioContext) {
       if (documentTitles.isEmpty()) return@withContext null
+      val meaningfulTitles = documentTitles.filter { !DossierNamingRules.isOpaqueFilename(it) }
+      if (meaningfulTitles.isEmpty() && excerpts.isEmpty()) return@withContext null
       if (llmEngine.checkAvailability() !is LlmAvailability.Ready) return@withContext null
 
       val prompt = buildString {
-        appendLine("Suggest a concise 1 to 3 word folder name for these related personal documents.")
-        appendLine("Respond with ONLY the folder name, no quotes or punctuation.")
-        appendLine("## Titles")
-        documentTitles.take(MAX_LABEL_DOCS).forEach { title -> appendLine("- ${title.take(120)}") }
+        appendLine("Suggest a specific 1 to 3 word topic, entity, or event name for these related documents.")
+        appendLine("Good examples: Apartment Lease, 2026 Taxes, DevFest, Honda Civic.")
+        appendLine(
+          "Never use generic names like Photos, Photos and Notes, Documents, Personal Documents, " +
+            "Project Files, Images, Files, Notes, Media, or Misc.",
+        )
+        appendLine("If the documents do not share one specific topic, respond with NONE.")
+        appendLine("Respond with ONLY the name (or NONE), no quotes or punctuation.")
+        if (meaningfulTitles.isNotEmpty()) {
+          appendLine("## Titles")
+          meaningfulTitles.take(MAX_LABEL_DOCS).forEach { title -> appendLine("- ${title.take(120)}") }
+        }
         if (excerpts.isNotEmpty()) {
           appendLine("## Excerpts")
           excerpts.take(MAX_LABEL_EXCERPTS).forEach { excerpt -> appendLine("- ${excerpt.take(200)}") }
@@ -259,7 +270,7 @@ class DefaultDocumentAskRepository(
             ?.trim()
             ?.trim('"', '\'', '.', ':')
             ?.take(MAX_LABEL_CHARS)
-        candidate?.takeIf { it.isNotBlank() }
+        candidate?.takeIf { it.isNotBlank() && !DossierNamingRules.isGenericDossierLabel(it) }
       } catch (ce: CancellationException) {
         throw ce
       } catch (e: IllegalStateException) {

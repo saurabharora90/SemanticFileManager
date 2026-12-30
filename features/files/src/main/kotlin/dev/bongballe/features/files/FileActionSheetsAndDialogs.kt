@@ -35,7 +35,6 @@ import dev.bongballe.libs.design.SfmFolderPickerDefaults
 import dev.bongballe.libs.design.SfmFolderPickerItem
 import dev.bongballe.libs.model.DocumentType
 import java.io.File
-import java.util.Locale
 
 @Composable
 internal fun FileActionSheetContent(
@@ -54,7 +53,7 @@ internal fun FileActionSheetContent(
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
-  val typeLabel = if (item.isDirectory) "Folder" else documentTypeLabel(item.documentType)
+  val typeLabel = if (item.isDirectory) "Folder" else documentTypeLabel(item)
   val metaParts = buildList {
     add(typeLabel)
     if (!item.isDirectory) {
@@ -373,7 +372,7 @@ internal fun FileDetailsDialog(
 ) {
   val typography = MaterialTheme.typography
   val colors = MaterialTheme.colorScheme
-  val typeText = if (target.isDirectory) "Folder" else documentTypeLabel(target.documentType)
+  val typeText = if (target.isDirectory) "Folder" else documentTypeLabel(target)
   val modifiedText = formatRelativeDate(target.lastModifiedEpochMillis, nowEpochMillis)
 
   AlertDialog(
@@ -459,17 +458,9 @@ internal fun EmptyTrashConfirmDialog(
   )
 }
 
-private fun documentTypeLabel(type: DocumentType): String = when (type) {
-  DocumentType.PDF -> "PDF"
-  DocumentType.DOCX -> "DOCX"
-  DocumentType.TEXT -> "TXT"
-  DocumentType.MARKDOWN -> "Markdown"
-  DocumentType.IMAGE -> "Image"
-  DocumentType.OTHER -> "File"
-}.uppercase(Locale.US).let { upper ->
-  if (type == DocumentType.IMAGE || type == DocumentType.OTHER || type == DocumentType.MARKDOWN) {
-    type.name.lowercase(Locale.US).replaceFirstChar { it.uppercase(Locale.US) }
+private fun documentTypeLabel(item: FileEntryItem): String =
+  if (item.documentType == DocumentType.MARKDOWN) {
+    "Markdown"
   } else {
-    upper
+    FileVisualKind.resolve(item.name, item.documentType).detailsLabel
   }
-}

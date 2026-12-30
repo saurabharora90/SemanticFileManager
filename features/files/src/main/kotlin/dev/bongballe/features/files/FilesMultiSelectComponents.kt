@@ -1,6 +1,15 @@
 package dev.bongballe.features.files
 
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,6 +25,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -35,6 +45,7 @@ internal fun SelectionTopBar(
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
+  val motion = MaterialTheme.motionScheme
 
   SfmTopBar(
     modifier = modifier,
@@ -45,13 +56,29 @@ internal fun SelectionTopBar(
       )
     },
     title = {
-      SfmTopBarDefaults.CompactTitle(text = "$selectedCount selected")
+      AnimatedContent(
+        targetState = selectedCount,
+        transitionSpec = {
+          val direction = if (targetState >= initialState) 1 else -1
+          (
+            fadeIn(motion.fastEffectsSpec()) +
+              slideInVertically(motion.fastSpatialSpec()) { height -> direction * height / 2 }
+            ) togetherWith (
+            fadeOut(motion.fastEffectsSpec()) +
+              slideOutVertically(motion.fastSpatialSpec()) { height -> -direction * height / 2 }
+            ) using SizeTransform(clip = false)
+        },
+        label = "selectedCount",
+      ) { count ->
+        SfmTopBarDefaults.CompactTitle(text = "$count selected")
+      }
     },
     actions = {
       SfmTonalButton(
         onClick = onToggleSelectAll,
         containerColor = colors.surfaceContainerLowest,
         contentColor = colors.primary,
+        modifier = Modifier.animateContentSize(motion.fastSpatialSpec()),
       ) {
         Text(
           text = if (allVisibleSelected) "Clear all" else "Select all",
@@ -74,6 +101,27 @@ internal fun MultiSelectFloatingToolbar(
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
+  val motion = MaterialTheme.motionScheme
+  val shareContainerColor by animateColorAsState(
+    targetValue = if (hasSelectedFiles) colors.primaryContainer else colors.surfaceContainerHighest,
+    animationSpec = motion.fastEffectsSpec(),
+    label = "shareContainerColor",
+  )
+  val shareContentColor by animateColorAsState(
+    targetValue = if (hasSelectedFiles) colors.onPrimaryContainer else colors.onSurfaceVariant,
+    animationSpec = motion.fastEffectsSpec(),
+    label = "shareContentColor",
+  )
+  val trashContainerColor by animateColorAsState(
+    targetValue = if (canTrashSelected) colors.errorContainer else colors.surfaceContainerHigh,
+    animationSpec = motion.fastEffectsSpec(),
+    label = "trashContainerColor",
+  )
+  val trashContentColor by animateColorAsState(
+    targetValue = if (canTrashSelected) colors.onErrorContainer else colors.onSurfaceVariant,
+    animationSpec = motion.fastEffectsSpec(),
+    label = "trashContentColor",
+  )
 
   Row(
     modifier = modifier
@@ -101,8 +149,8 @@ internal fun MultiSelectFloatingToolbar(
           enabled = hasSelectedFiles,
           modifier = Modifier.height(48.dp),
           shape = CircleShape,
-          color = if (hasSelectedFiles) colors.primaryContainer else colors.surfaceContainerHighest,
-          contentColor = if (hasSelectedFiles) colors.onPrimaryContainer else colors.onSurfaceVariant,
+          color = shareContainerColor,
+          contentColor = shareContentColor,
         ) {
           Row(
             modifier = Modifier.padding(horizontal = 20.dp),
@@ -137,8 +185,8 @@ internal fun MultiSelectFloatingToolbar(
       enabled = canTrashSelected,
       modifier = Modifier.size(60.dp),
       shape = MaterialTheme.shapes.largeIncreased,
-      color = if (canTrashSelected) colors.errorContainer else colors.surfaceContainerHigh,
-      contentColor = if (canTrashSelected) colors.onErrorContainer else colors.onSurfaceVariant,
+      color = trashContainerColor,
+      contentColor = trashContentColor,
       shadowElevation = 2.dp,
     ) {
       Box(contentAlignment = Alignment.Center) {

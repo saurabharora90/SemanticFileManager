@@ -1114,4 +1114,79 @@ class DocumentIndexPipelineTest {
       }
     }
   }
+
+  @Test
+  fun dossierVersion_refreshesDossiersWithoutReindexingAndOmitsOpaqueEmbeddingTitles(): Unit = runBlocking {
+    val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
+    File(docsDir, "apartment_lease.txt").writeText("Apartment lease monthly rent renewal agreement.")
+    File(docsDir, "IMG-20260101-WA0014.txt").writeText("Dentist clinic appointment receipt details.")
+
+    val capturedTitles = mutableMapOf<String, String?>()
+    val recordingEmbedder = object : dev.bongballe.data.embedding.TextEmbedder {
+      override suspend fun resolveDescriptor(allowDownload: Boolean) =
+        dev.bongballe.data.embedding.EmbedderResolution.Ready(
+          dev.bongballe.data.embedding.EmbedderDescriptor("rec_v1", 256),
+        )
+
+      override suspend fun isAvailable(): Boolean = true
+
+      override suspend fun embed(
+        text: String,
+        task: dev.bongballe.data.embedding.EmbeddingTask,
+        title: String?,
+      ): FloatArray {
+        val key = if ("Apartment" in text) "lease" else "opaque"
+        capturedTitles[key] = title
+        return FloatArray(256).apply { this[if (key == "lease") 0 else 1] = 1f }
+      }
+    }
+
+    val customIndexer = DefaultDocumentIndexer(
+      fileStorage = fileStorage,
+      extractor = DefaultDocumentExtractor(Dispatchers.Unconfined),
+      chunker = TextChunker(),
+      embedder = recordingEmbedder,
+      store = store,
+      deadlineExtractor = DeadlineExtractor(),
+      duplicateDetector = DuplicateDetector(),
+      dossierClusterer = EmbeddingDossierClusterer(),
+      ioContext = Dispatchers.Unconfined,
+    )
+
+    // First sync indexes both files and persists dossierVersion = CURRENT_DOSSIER_VERSION.
+    val initial = customIndexer.sync(nowEpochMillis = 1_000L)
+    assertThat(initial.indexedCount).isEqualTo(2)
+    assertThat(capturedTitles["lease"]).isEqualTo("apartment_lease.txt")
+    assertThat(capturedTitles["opaque"]).isNull()
+    assertThat(store.readFingerprint()?.dossierVersion).isEqualTo(DefaultDocumentIndexer.CURRENT_DOSSIER_VERSION)
+
+    // Legacy JSON without dossierVersion decodes with default dossierVersion = 1.
+    val legacyJson =
+      "{\"indexVersion\":${DefaultDocumentIndexer.CURRENT_INDEX_VERSION}," +
+        "\"embedderSignature\":\"rec_v1\",\"embeddingDimension\":256}"
+    val decodedLegacy = kotlinx.serialization.json.Json.decodeFromString<dev.bongballe.libs.model.IndexFingerprint>(
+      legacyJson,
+    )
+    assertThat(decodedLegacy.dossierVersion).isEqualTo(1)
+
+    // Simulate upgrading from dossierVersion = 1 with a stale generic auto-dossier persisted.
+    store.writeFingerprint(decodedLegacy)
+    store.replaceDossiers(
+      listOf(
+        Dossier(
+          id = "stale-generic",
+          name = "Photos and Notes",
+          documentIds = listOf(DocumentId("Documents/IMG-20260101-WA0014.txt")),
+          isLlmLabeled = true,
+        ),
+      ),
+    )
+    capturedTitles.clear()
+    val refreshed = customIndexer.sync(nowEpochMillis = 2_000L)
+    assertThat(refreshed.indexedCount).isEqualTo(0)
+    assertThat(refreshed.skippedCount).isEqualTo(2)
+    assertThat(capturedTitles).isEmpty()
+    assertThat(store.readFingerprint()?.dossierVersion).isEqualTo(DefaultDocumentIndexer.CURRENT_DOSSIER_VERSION)
+    assertThat(store.getAllDossiers()).isEmpty()
+  }
 }

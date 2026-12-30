@@ -239,6 +239,57 @@ class DocumentAskRepositoryTest {
   }
 
   @Test
+  fun suggestDossierLabel_omitsOpaqueFilenamesAndRejectsGenericOrNoneLabels(): Unit = runBlocking {
+    val capturedPrompts = mutableListOf<String>()
+    var nextOutput = "Photos and Notes"
+    val repo = createRepo(
+      hits = emptyList(),
+      onGenerate = { prompt ->
+        capturedPrompts.add(prompt)
+        nextOutput
+      },
+    )
+
+    // Opaque-only titles with no excerpts skip the LLM completely.
+    assertThat(
+      repo.suggestDossierLabel(
+        documentTitles = listOf("IMG-20260101-WA0014.jpg", "STK-20260102-WA0002.webp"),
+        excerpts = emptyList(),
+      ),
+    ).isNull()
+    assertThat(capturedPrompts).isEmpty()
+
+    // Generic labels and NONE are rejected; opaque filenames are omitted from the prompt.
+    val rejectedOutputs = listOf(
+      "NONE",
+      "Photos",
+      "Photos and Notes",
+      "Project Files",
+      "Personal Documents",
+      "SnapchatMedia",
+    )
+    for (rejected in rejectedOutputs) {
+      nextOutput = rejected
+      val result = repo.suggestDossierLabel(
+        documentTitles = listOf("IMG-20260101-WA0014.jpg", "budget_2026.pdf"),
+        excerpts = listOf("Annual summary excerpt"),
+      )
+      assertThat(result).isNull()
+    }
+    assertThat(capturedPrompts.first()).doesNotContain("IMG-20260101-WA0014.jpg")
+    assertThat(capturedPrompts.first()).contains("budget_2026.pdf")
+
+    // Specific labels containing a generic noun are still accepted.
+    nextOutput = "Finance Records"
+    assertThat(
+      repo.suggestDossierLabel(
+        documentTitles = listOf("ledger_2026.pdf"),
+        excerpts = listOf("Quarterly balance sheet"),
+      ),
+    ).isEqualTo("Finance Records")
+  }
+
+  @Test
   fun ask_marksUngroundedWhenNoValidCitationsMatch(): Unit = runBlocking {
     val doc = metadata("Downloads/lease_2025.pdf", "lease_2025.pdf")
     val hits = listOf(SearchHit(doc.id, doc.displayName, pageNumber = 1, snippet = "Monthly rent $2,400", score = 0.9f))

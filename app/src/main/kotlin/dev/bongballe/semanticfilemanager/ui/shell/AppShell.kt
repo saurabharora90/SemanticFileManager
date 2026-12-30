@@ -1,5 +1,21 @@
 package dev.bongballe.semanticfilemanager.ui.shell
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -19,10 +35,13 @@ import androidx.compose.material3.ShortNavigationBarItemDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.navigation3.runtime.entryProvider
+import androidx.navigation3.runtime.metadata
 import androidx.navigation3.ui.NavDisplay
 import dev.bongballe.libs.design.SfmCommandBar
 import dev.bongballe.libs.design.SfmCommandBarDefaults
@@ -48,13 +67,27 @@ fun AppShell(
   hideBottomChrome: Boolean = false,
 ) {
   val colors = MaterialTheme.colorScheme
+  val motion = MaterialTheme.motionScheme
+  val fadeThroughSpec = (
+    fadeIn(motion.defaultEffectsSpec()) +
+      scaleIn(motion.defaultSpatialSpec(), initialScale = 0.96f)
+    ) togetherWith fadeOut(motion.fastEffectsSpec())
 
   SfmNestedScaffold(
     modifier = modifier.fillMaxSize(),
     containerColor = colors.surface,
     contentColor = colors.onSurface,
     bottomBar = {
-      if (navigationState.isTopLevelRoute && !hideBottomChrome) {
+      AnimatedVisibility(
+        visible = navigationState.isTopLevelRoute && !hideBottomChrome,
+        enter = fadeIn(motion.defaultEffectsSpec()) +
+          slideInVertically(motion.defaultSpatialSpec()) { it } +
+          expandVertically(motion.defaultSpatialSpec(), expandFrom = Alignment.Top),
+        exit = fadeOut(motion.fastEffectsSpec()) +
+          slideOutVertically(motion.fastSpatialSpec()) { it } +
+          shrinkVertically(motion.fastSpatialSpec(), shrinkTowards = Alignment.Top),
+        label = "bottomChromeVisibility",
+      ) {
         Column(modifier = Modifier.fillMaxWidth()) {
           FloatingCommandBar(
             onClick = onOpenCommandSearch,
@@ -91,7 +124,37 @@ fun AppShell(
             .consumeWindowInsets(innerPadding),
         )
       }
-      entry<AppRoute.Settings> {
+      entry<AppRoute.Settings>(
+        metadata = metadata {
+          put(NavDisplay.TransitionKey) {
+            (
+              fadeIn(motion.defaultEffectsSpec()) +
+                slideInHorizontally(motion.defaultSpatialSpec()) { it / 5 }
+              ) togetherWith (
+              fadeOut(motion.fastEffectsSpec()) +
+                slideOutHorizontally(motion.defaultSpatialSpec()) { -it / 10 }
+              )
+          }
+          put(NavDisplay.PopTransitionKey) {
+            (
+              fadeIn(motion.defaultEffectsSpec()) +
+                slideInHorizontally(motion.defaultSpatialSpec()) { -it / 10 }
+              ) togetherWith (
+              fadeOut(motion.fastEffectsSpec()) +
+                slideOutHorizontally(motion.defaultSpatialSpec()) { it / 5 }
+              )
+          }
+          put(NavDisplay.PredictivePopTransitionKey) {
+            (
+              fadeIn(motion.defaultEffectsSpec()) +
+                slideInHorizontally(motion.defaultSpatialSpec()) { -it / 10 }
+              ) togetherWith (
+              fadeOut(motion.fastEffectsSpec()) +
+                slideOutHorizontally(motion.defaultSpatialSpec()) { it / 5 }
+              )
+          }
+        },
+      ) {
         settingsContent(
           { navigationState.goBack() },
           Modifier.fillMaxSize(),
@@ -102,6 +165,9 @@ fun AppShell(
     NavDisplay(
       entries = navigationState.toDecoratedEntries(contentProvider),
       onBack = { navigationState.goBack() },
+      transitionSpec = { fadeThroughSpec },
+      popTransitionSpec = { fadeThroughSpec },
+      predictivePopTransitionSpec = { fadeThroughSpec },
     )
   }
 }
@@ -128,6 +194,7 @@ fun AppBottomBar(
   modifier: Modifier = Modifier,
 ) {
   val colors = MaterialTheme.colorScheme
+  val motion = MaterialTheme.motionScheme
   val itemColors = ShortNavigationBarItemDefaults.colors(
     selectedIconColor = colors.onSecondaryContainer,
     selectedTextColorTopIconPosition = colors.onSurface,
@@ -143,10 +210,6 @@ fun AppBottomBar(
   ) {
     TopLevelTab.entries.forEach { tab ->
       val isSelected = tab == selectedTab
-      val iconRes = when (tab) {
-        TopLevelTab.Now -> if (isSelected) R.drawable.ic_now_filled else R.drawable.ic_now_outlined
-        TopLevelTab.Files -> if (isSelected) R.drawable.ic_folder else R.drawable.ic_folder_outlined
-      }
       val label = when (tab) {
         TopLevelTab.Now -> "Now"
         TopLevelTab.Files -> "Files"
@@ -156,10 +219,20 @@ fun AppBottomBar(
         onClick = { onSelectTab(tab) },
         colors = itemColors,
         icon = {
-          Icon(
-            painter = painterResource(id = iconRes),
-            contentDescription = label,
-          )
+          Crossfade(
+            targetState = isSelected,
+            animationSpec = motion.fastEffectsSpec(),
+            label = "tabIcon",
+          ) { selected ->
+            val iconRes = when (tab) {
+              TopLevelTab.Now -> if (selected) R.drawable.ic_now_filled else R.drawable.ic_now_outlined
+              TopLevelTab.Files -> if (selected) R.drawable.ic_folder else R.drawable.ic_folder_outlined
+            }
+            Icon(
+              painter = painterResource(id = iconRes),
+              contentDescription = label,
+            )
+          }
         },
         label = {
           Text(
@@ -260,17 +333,28 @@ private fun IndexStatusCard(
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
+  val motion = MaterialTheme.motionScheme
   val isError = indexProgress is IndexProgress.Failed
-  val containerColor = when {
+  val targetContainerColor = when {
     isError -> colors.errorContainer
     indexProgress is IndexProgress.Completed -> colors.primaryContainer
     else -> colors.secondaryContainer
   }
-  val contentColor = when {
+  val targetContentColor = when {
     isError -> colors.onErrorContainer
     indexProgress is IndexProgress.Completed -> colors.onPrimaryContainer
     else -> colors.onSecondaryContainer
   }
+  val containerColor by animateColorAsState(
+    targetValue = targetContainerColor,
+    animationSpec = motion.defaultEffectsSpec(),
+    label = "indexStatusContainerColor",
+  )
+  val contentColor by animateColorAsState(
+    targetValue = targetContentColor,
+    animationSpec = motion.defaultEffectsSpec(),
+    label = "indexStatusContentColor",
+  )
 
   Surface(
     modifier = modifier.fillMaxWidth(),
@@ -278,95 +362,117 @@ private fun IndexStatusCard(
     color = containerColor,
     contentColor = contentColor,
   ) {
-    Column(
-      modifier = Modifier.padding(20.dp),
-      verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-      when (indexProgress) {
-        is IndexProgress.Idle -> {
-          Text(text = "Local index ready", style = typography.titleLargeEmphasized)
-          Text(
-            text = "New documents and screenshots are scanned automatically on-device.",
-            style = typography.bodyMedium,
-          )
-        }
-        is IndexProgress.Scanning -> {
-          Text(text = "Scanning storage", style = typography.titleLargeEmphasized)
-          Text(
-            text = "${indexProgress.discoveredCount} files discovered so far.",
-            style = typography.bodyMedium,
-          )
-          LinearProgressIndicator(
-            modifier = Modifier.fillMaxWidth(),
-            color = contentColor,
-            trackColor = contentColor.copy(alpha = 0.2f),
-          )
-        }
-        is IndexProgress.Indexing -> {
-          val title = if (indexProgress.isFullMediaPass) {
-            "Indexing photos & documents"
-          } else {
-            "Indexing local documents"
-          }
-          Text(text = title, style = typography.titleLargeEmphasized)
-          val fileLabel = indexProgress.currentDocumentName?.let { " ($it)" }.orEmpty()
-          Text(
-            text = "${indexProgress.processedCount} of ${indexProgress.totalCount}$fileLabel",
-            style = typography.bodyMedium,
-          )
-          LinearProgressIndicator(
-            progress = { indexProgress.fraction },
-            modifier = Modifier.fillMaxWidth(),
-            color = contentColor,
-            trackColor = contentColor.copy(alpha = 0.2f),
-          )
-        }
-        is IndexProgress.Completed -> {
-          val hasDeferredWork = indexProgress.deferredCameraCount > 0 || indexProgress.pendingOcrModelCount > 0
-          val title = if (hasDeferredWork) "Documents up to date" else "Index up to date"
-          Text(text = title, style = typography.titleLargeEmphasized)
-          Text(
-            text = "${indexProgress.indexedCount} indexed · ${indexProgress.skippedCount} unchanged",
-            style = typography.bodyMedium,
-          )
-          if (hasDeferredWork) {
-            val detailParts = buildList {
-              if (indexProgress.deferredCameraCount > 0) {
-                val noun = if (indexProgress.deferredCameraCount == 1) "photo" else "photos"
-                add(
-                  "${indexProgress.deferredCameraCount} camera $noun queued to scan while charging and idle.",
-                )
-              }
-              if (indexProgress.pendingOcrModelCount > 0) {
-                val noun = if (indexProgress.pendingOcrModelCount == 1) "file" else "files"
-                add(
-                  "${indexProgress.pendingOcrModelCount} $noun waiting for an on-device OCR model download.",
-                )
-              }
-            }
+    AnimatedContent(
+      targetState = indexProgress,
+      contentKey = ::indexProgressBranchKey,
+      transitionSpec = { fadeIn(motion.defaultEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec()) },
+      label = "indexStatusContent",
+    ) { progress ->
+      Column(
+        modifier = Modifier
+          .animateContentSize(motion.defaultSpatialSpec())
+          .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        when (progress) {
+          is IndexProgress.Idle -> {
+            Text(text = "Local index ready", style = typography.titleLargeEmphasized)
             Text(
-              text = detailParts.joinToString(" "),
+              text = "New documents and screenshots are scanned automatically on-device.",
               style = typography.bodyMedium,
             )
-            if (indexProgress.deferredCameraCount > 0) {
-              Spacer(modifier = Modifier.height(2.dp))
-              SfmOutlinedButton(
-                onClick = onScanPhotosNow,
-                contentColor = contentColor,
-              ) {
-                Text(
-                  text = "Scan photos now",
-                  style = typography.labelLargeEmphasized,
-                )
+          }
+          is IndexProgress.Scanning -> {
+            Text(text = "Scanning storage", style = typography.titleLargeEmphasized)
+            Text(
+              text = "${progress.discoveredCount} files discovered so far.",
+              style = typography.bodyMedium,
+            )
+            LinearProgressIndicator(
+              modifier = Modifier.fillMaxWidth(),
+              color = contentColor,
+              trackColor = contentColor.copy(alpha = 0.2f),
+            )
+          }
+          is IndexProgress.Indexing -> {
+            val title = if (progress.isFullMediaPass) {
+              "Indexing photos & documents"
+            } else {
+              "Indexing local documents"
+            }
+            Text(text = title, style = typography.titleLargeEmphasized)
+            val fileLabel = progress.currentDocumentName?.let { " ($it)" }.orEmpty()
+            Text(
+              text = "${progress.processedCount} of ${progress.totalCount}$fileLabel",
+              style = typography.bodyMedium,
+            )
+            val animatedFraction by animateFloatAsState(
+              targetValue = progress.fraction,
+              animationSpec = motion.defaultEffectsSpec(),
+              label = "indexProgressFraction",
+            )
+            LinearProgressIndicator(
+              progress = { animatedFraction },
+              modifier = Modifier.fillMaxWidth(),
+              color = contentColor,
+              trackColor = contentColor.copy(alpha = 0.2f),
+            )
+          }
+          is IndexProgress.Completed -> {
+            val hasDeferredWork = progress.deferredCameraCount > 0 || progress.pendingOcrModelCount > 0
+            val title = if (hasDeferredWork) "Documents up to date" else "Index up to date"
+            Text(text = title, style = typography.titleLargeEmphasized)
+            Text(
+              text = "${progress.indexedCount} indexed · ${progress.skippedCount} unchanged",
+              style = typography.bodyMedium,
+            )
+            if (hasDeferredWork) {
+              val detailParts = buildList {
+                if (progress.deferredCameraCount > 0) {
+                  val noun = if (progress.deferredCameraCount == 1) "photo" else "photos"
+                  add(
+                    "${progress.deferredCameraCount} camera $noun queued to scan while charging and idle.",
+                  )
+                }
+                if (progress.pendingOcrModelCount > 0) {
+                  val noun = if (progress.pendingOcrModelCount == 1) "file" else "files"
+                  add(
+                    "${progress.pendingOcrModelCount} $noun waiting for an on-device OCR model download.",
+                  )
+                }
+              }
+              Text(
+                text = detailParts.joinToString(" "),
+                style = typography.bodyMedium,
+              )
+              if (progress.deferredCameraCount > 0) {
+                Spacer(modifier = Modifier.height(2.dp))
+                SfmOutlinedButton(
+                  onClick = onScanPhotosNow,
+                  contentColor = contentColor,
+                ) {
+                  Text(
+                    text = "Scan photos now",
+                    style = typography.labelLargeEmphasized,
+                  )
+                }
               }
             }
           }
-        }
-        is IndexProgress.Failed -> {
-          Text(text = "Indexing paused", style = typography.titleLargeEmphasized)
-          Text(text = indexProgress.message, style = typography.bodyMedium)
+          is IndexProgress.Failed -> {
+            Text(text = "Indexing paused", style = typography.titleLargeEmphasized)
+            Text(text = progress.message, style = typography.bodyMedium)
+          }
         }
       }
     }
   }
+}
+
+private fun indexProgressBranchKey(progress: IndexProgress): String = when (progress) {
+  IndexProgress.Idle -> "idle"
+  is IndexProgress.Scanning -> "scanning"
+  is IndexProgress.Indexing -> "indexing"
+  is IndexProgress.Completed -> "completed"
+  is IndexProgress.Failed -> "failed"
 }

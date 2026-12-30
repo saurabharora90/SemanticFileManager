@@ -17,7 +17,9 @@ import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.DocumentType
 import dev.bongballe.libs.model.Dossier
+import dev.bongballe.libs.model.ExtractionStatus
 import dev.bongballe.libs.model.Insight
+import dev.bongballe.libs.model.TrashedDocument
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.ContributesIntoMap
 import dev.zacsweers.metro.Inject
@@ -29,6 +31,7 @@ import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -100,6 +103,14 @@ class FilesViewModel internal constructor(
   private var badgesByDocumentId: Map<DocumentId, FileBadge> = emptyMap()
   private var dossierNamesByDocumentId: Map<DocumentId, String> = emptyMap()
   private var cachedScannedDocs: List<DocumentMetadata> = emptyList()
+  private var hasLoadedScannedDocs = false
+  private var currentDirectoryJob: Job? = null
+  private var scannedBucketsJob: Job? = null
+  private var trashJob: Job? = null
+  private var reclaimableJob: Job? = null
+  private val inFlightTrashIds = LinkedHashSet<DocumentId>()
+  private val inFlightRestoreIds = LinkedHashSet<DocumentId>()
+  private val purgedDocIds = LinkedHashSet<DocumentId>()
 
   init {
     observeSemanticMetadata()
@@ -116,6 +127,7 @@ class FilesViewModel internal constructor(
           observedInsights = insights
           badgesByDocumentId = buildBadgesMap(insights, clockMillis())
           reapplyDecorations()
+          loadReclaimableBytes()
         }
     }
     viewModelScope.launch {
@@ -125,6 +137,8 @@ class FilesViewModel internal constructor(
         }
         .collect { dossiers ->
           observedDossiers = dossiers
+          val activeDossierDocIds = dossiers.flatMap { it.documentIds }.toSet()
+          purgedDocIds.retainAll(activeDossierDocIds)
           dossierNamesByDocumentId = buildDossierNameMap(dossiers)
           reapplyDecorations()
         }
@@ -505,7 +519,24 @@ class FilesViewModel internal constructor(
   fun confirmFolderPicker() {
     val picker = _uiState.value.folderPicker ?: return
     if (!picker.canConfirmHere) return
-    _uiState.update { it.copy(folderPicker = null, selectedPaths = emptySet()) }
+    val currentDir = _uiState.value.currentDirectory
+    val movingOutOfCurrentDir = picker.mode == FolderPickerMode.MOVE && picker.currentDirectory != currentDir
+    if (movingOutOfCurrentDir) {
+      val movedPaths = picker.sources.map { it.relativePath }.toSet()
+      currentDirectoryJob?.cancel()
+      scannedBucketsJob?.cancel()
+      _uiState.update { state ->
+        state.copy(
+          folderPicker = null,
+          selectedPaths = emptySet(),
+          folders = state.folders.filterNot { it.relativePath in movedPaths },
+          files = state.files.filterNot { it.relativePath in movedPaths },
+          typeFiles = state.typeFiles.filterNot { it.relativePath in movedPaths },
+        )
+      }
+    } else {
+      _uiState.update { it.copy(folderPicker = null, selectedPaths = emptySet()) }
+    }
     val targetLabel = picker.currentDirectory.name.ifBlank { "Internal storage" }
     viewModelScope.launch {
       val succeeded = appScope.async {
@@ -575,12 +606,78 @@ class FilesViewModel internal constructor(
   }
 
   private fun trashItemsInternal(items: List<FileEntryItem>) {
+    val eligible = items.filter { it.documentId != null }
+    if (eligible.isEmpty()) return
     val now = clockMillis()
+    val targetIds = eligible.mapNotNull { it.documentId }.toSet()
+    val targetPaths = eligible.map { it.relativePath }.toSet()
+    val trashedDirPrefixes = eligible.filter { it.isDirectory }.map { "${it.relativePath}/" }
+    val affectedDocIds = buildSet {
+      addAll(targetIds)
+      if (trashedDirPrefixes.isNotEmpty()) {
+        for (doc in cachedScannedDocs) {
+          if (trashedDirPrefixes.any { prefix -> doc.id.relativePath.startsWith(prefix) }) {
+            add(doc.id)
+          }
+        }
+        for (dossier in observedDossiers) {
+          for (docId in dossier.documentIds) {
+            if (trashedDirPrefixes.any { prefix -> docId.relativePath.startsWith(prefix) }) {
+              add(docId)
+            }
+          }
+        }
+      }
+    }
+
+    currentDirectoryJob?.cancel()
+    scannedBucketsJob?.cancel()
+    trashJob?.cancel()
+    inFlightTrashIds.addAll(affectedDocIds)
+    cachedScannedDocs = cachedScannedDocs.filterNot { it.id in affectedDocIds }
+
+    val optimisticTrashed = eligible.map { item ->
+      val docId = checkNotNull(item.documentId)
+      TrashedEntryItem(
+        document = TrashedDocument(
+          id = docId,
+          displayName = item.name,
+          originalPath = item.relativePath,
+          trashedAtEpochMillis = now,
+          sizeBytes = item.sizeBytes,
+          isDirectory = item.isDirectory,
+        ),
+        documentType = if (item.isDirectory) DocumentType.OTHER else item.documentType,
+        daysRemaining = computeTrashDaysRemaining(now, now),
+      )
+    }
+    val updatedTypeSummaries = buildTypeSummaries(cachedScannedDocs)
+    val updatedDossiers = buildDossierModels(now, extraHiddenIds = affectedDocIds)
+    _uiState.update { state ->
+      val nextTrashed = optimisticTrashed + state.trashedItems.filterNot { it.document.id in targetIds }
+      val nextActiveDossierId = state.activeDossierId?.takeIf { id -> updatedDossiers.any { it.id == id } }
+      state.copy(
+        folders = state.folders.filterNot { it.relativePath in targetPaths },
+        files = state.files.filterNot { it.relativePath in targetPaths },
+        typeFiles = state.typeFiles.filterNot { entry ->
+          entry.relativePath in targetPaths ||
+            trashedDirPrefixes.any { prefix -> entry.relativePath.startsWith(prefix) }
+        },
+        typeSummaries = updatedTypeSummaries,
+        dossiers = updatedDossiers,
+        activeDossierId = nextActiveDossierId,
+        selectedPaths = state.selectedPaths - targetPaths,
+        trashedItems = nextTrashed,
+        totalTrashBytes = nextTrashed.sumOf { it.document.sizeBytes },
+        nowEpochMillis = now,
+      )
+    }
+
     viewModelScope.launch {
-      val trashedPairs = appScope.async {
+      val outcome = appScope.async {
         val pairs = mutableListOf<Pair<DocumentId, String>>()
-        var failed = 0
-        for (item in items) {
+        val failedIds = mutableListOf<DocumentId>()
+        for (item in eligible) {
           val docId = item.documentId ?: continue
           try {
             val trashed = fileStorage.trashDocument(docId, now)
@@ -588,59 +685,161 @@ class FilesViewModel internal constructor(
           } catch (e: CancellationException) {
             throw e
           } catch (e: IOException) {
-            failed++
+            failedIds.add(docId)
             logcat(LogPriority.WARN) { "Trash failed for ${docId.relativePath}: ${e.asLog()}" }
           } catch (e: SecurityException) {
-            failed++
+            failedIds.add(docId)
             logcat(LogPriority.WARN) { "Trash denied for ${docId.relativePath}: ${e.asLog()}" }
           }
         }
         logcat(LogPriority.INFO) {
-          "Batch trash committed: requested=${items.size}, trashed=${pairs.size}, failed=$failed"
+          "Batch trash committed: requested=${eligible.size}, trashed=${pairs.size}, failed=${failedIds.size}"
         }
-        pairs
+        TrashBatchOutcome(trashedPairs = pairs, failedIds = failedIds.toSet())
       }.await()
-      if (trashedPairs.isNotEmpty()) {
+
+      inFlightTrashIds.removeAll(affectedDocIds)
+      if (outcome.failedIds.isNotEmpty()) {
+        _uiState.update { state ->
+          val remaining = state.trashedItems.filterNot { it.document.id in outcome.failedIds }
+          state.copy(
+            trashedItems = remaining,
+            totalTrashBytes = remaining.sumOf { it.document.sizeBytes },
+          )
+        }
+      }
+      if (outcome.trashedPairs.isNotEmpty()) {
         _uiState.update { state ->
           state.copy(
             snackbarEvent = FilesSnackbarEvent.UndoTrash(
               id = snackbarIds.getAndIncrement(),
-              trashedItems = trashedPairs,
+              trashedItems = outcome.trashedPairs,
             ),
           )
         }
         indexSyncTrigger.requestImmediateSync()
-        refresh()
+        if (outcome.failedIds.isNotEmpty()) {
+          refresh()
+        } else {
+          loadTrash()
+          loadReclaimableBytes()
+          if (!hasLoadedScannedDocs) {
+            loadScannedBuckets()
+          }
+        }
       } else {
         showMessage("Could not move items to Trash")
+        refresh()
       }
     }
   }
 
   fun undoTrash(items: List<Pair<DocumentId, String>>) {
+    if (items.isEmpty()) return
+    val targetIds = items.map { it.first }.toSet()
+    val restoredDirPrefixes = _uiState.value.trashedItems
+      .filter { it.document.id in targetIds && it.document.isDirectory }
+      .map { "${it.document.id.relativePath}/" }
+    val now = clockMillis()
+    trashJob?.cancel()
+    inFlightRestoreIds.addAll(targetIds)
+    purgedDocIds.removeAll { id ->
+      id in targetIds || restoredDirPrefixes.any { prefix -> id.relativePath.startsWith(prefix) }
+    }
+    _uiState.update { state ->
+      val remainingTrashed = state.trashedItems.filterNot { it.document.id in targetIds }
+      val rebuiltDossiers = buildDossierModels(
+        nowEpochMillis = now,
+        trashedIds = remainingTrashed.map { it.document.id }.toSet(),
+      )
+      state.copy(
+        trashedItems = remainingTrashed,
+        totalTrashBytes = remainingTrashed.sumOf { it.document.sizeBytes },
+        dossiers = rebuiltDossiers,
+        nowEpochMillis = now,
+      )
+    }
+
     viewModelScope.launch {
-      val restored = appScope.async {
-        var count = 0
+      val restoredIds = appScope.async {
+        val restored = mutableListOf<DocumentId>()
         for ((docId, _) in items) {
           if (fileStorage.restoreDocument(docId)) {
-            count++
+            restored.add(docId)
           } else {
             logcat(LogPriority.WARN) { "Restore failed: path=${docId.relativePath}" }
           }
         }
-        logcat(LogPriority.INFO) { "Batch restore committed: requested=${items.size}, restored=$count" }
-        count
+        logcat(LogPriority.INFO) { "Batch restore committed: requested=${items.size}, restored=${restored.size}" }
+        restored
       }.await()
+
+      inFlightRestoreIds.removeAll(targetIds)
+      var restoredDirectory = false
+      if (restoredIds.isNotEmpty()) {
+        val (restoredDocs, foundDirectory) = withContext(ioDispatcher) {
+          val docs = mutableListOf<DocumentMetadata>()
+          var sawDirectory = false
+          for (docId in restoredIds) {
+            val file = fileStorage.resolveFile(docId)
+            when {
+              file.isDirectory -> sawDirectory = true
+              file.isFile -> docs.add(
+                DocumentMetadata(
+                  id = docId,
+                  displayName = file.name,
+                  type = DocumentTypeResolver.resolve(file.name),
+                  sizeBytes = file.length().coerceAtLeast(0L),
+                  lastModifiedEpochMillis = file.lastModified(),
+                  extractionStatus = ExtractionStatus.PENDING,
+                ),
+              )
+            }
+          }
+          docs to sawDirectory
+        }
+        restoredDirectory = foundDirectory
+        if (restoredDocs.isNotEmpty()) {
+          val restoredDocIds = restoredDocs.map { it.id }.toSet()
+          cachedScannedDocs = cachedScannedDocs.filterNot { it.id in restoredDocIds } + restoredDocs
+          val updatedNow = clockMillis()
+          val updatedTypeSummaries = buildTypeSummaries(cachedScannedDocs)
+          _uiState.update { state ->
+            val activeTypeFiles = state.selectedType?.let { selected ->
+              sortFiles(
+                cachedScannedDocs.filter { it.type in selected.documentTypes }.map { it.toFileEntryItem() },
+                state.sortOrder,
+              )
+            }.orEmpty()
+            val updatedDossiers = buildDossierModels(
+              nowEpochMillis = updatedNow,
+              trashedIds = state.trashedItems.map { it.document.id }.toSet(),
+            )
+            state.copy(
+              typeSummaries = updatedTypeSummaries,
+              typeFiles = activeTypeFiles,
+              dossiers = updatedDossiers,
+              nowEpochMillis = updatedNow,
+            )
+          }
+        }
+      }
+
       val message = when {
-        restored == 0 -> "Could not restore items"
+        restoredIds.isEmpty() -> "Could not restore items"
         items.size == 1 -> "Restored ${items.first().second}"
-        else -> "Restored $restored items"
+        else -> "Restored ${restoredIds.size} items"
       }
       showMessage(message)
-      if (restored > 0) {
+      if (restoredIds.isNotEmpty()) {
         indexSyncTrigger.requestImmediateSync()
       }
-      refresh()
+      loadCurrentDirectory()
+      loadTrash()
+      loadReclaimableBytes()
+      if (!hasLoadedScannedDocs || restoredDirectory || restoredIds.size < items.size) {
+        loadScannedBuckets()
+      }
     }
   }
 
@@ -659,7 +858,16 @@ class FilesViewModel internal constructor(
   }
 
   fun confirmEmptyTrash() {
-    _uiState.update { it.copy(showEmptyTrashDialog = false) }
+    val purgedIds = _uiState.value.trashedItems.map { it.document.id }.toSet()
+    trashJob?.cancel()
+    purgedDocIds.addAll(purgedIds)
+    _uiState.update {
+      it.copy(
+        showEmptyTrashDialog = false,
+        trashedItems = emptyList(),
+        totalTrashBytes = 0L,
+      )
+    }
     val now = clockMillis()
     viewModelScope.launch {
       val removedCount = appScope.async {
@@ -669,6 +877,7 @@ class FilesViewModel internal constructor(
       }.await()
       showMessage(if (removedCount == 1) "Deleted 1 item" else "Deleted $removedCount items")
       loadTrash()
+      loadCurrentDirectory()
     }
   }
 
@@ -685,17 +894,19 @@ class FilesViewModel internal constructor(
   }
 
   private fun loadCurrentDirectory() {
-    viewModelScope.launch {
+    currentDirectoryJob?.cancel()
+    currentDirectoryJob = viewModelScope.launch {
       val startMark = TimeSource.Monotonic.markNow()
       val currentDir = _uiState.value.currentDirectory ?: storageRoot
       val snapshot = withContext(ioDispatcher) {
         val rootCanonical = storageRoot.canonicalFile
         val dirCanonical = currentDir.canonicalFile.takeIf { it.isDirectory } ?: rootCanonical
+        val parentLabel = if (dirCanonical == rootCanonical) "Internal storage" else dirCanonical.name
         val rawEntries = fileStorage.listDirectory(dirCanonical).filter { !it.name.startsWith(".") }
         val folders = mutableListOf<FileEntryItem>()
         val files = mutableListOf<FileEntryItem>()
         for (entry in rawEntries) {
-          val item = buildEntryItem(entry, rootCanonical)
+          val item = buildEntryItem(entry, rootCanonical, parentLabel)
           if (item.isDirectory) folders.add(item) else files.add(item)
         }
         val freeBytes = availableBytesProvider(rootCanonical)
@@ -713,6 +924,7 @@ class FilesViewModel internal constructor(
         "Loaded directory: name=${snapshot.directory.name}, folders=${snapshot.folders.size}, " +
           "files=${snapshot.files.size}, elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
       }
+      val visibleFiles = snapshot.files.filterNot { it.documentId in inFlightTrashIds }
       _uiState.update { state ->
         state.copy(
           currentDirectory = snapshot.directory,
@@ -720,7 +932,7 @@ class FilesViewModel internal constructor(
           breadcrumbs = snapshot.breadcrumbs,
           freeSpaceLabel = snapshot.freeSpaceLabel,
           folders = snapshot.folders,
-          files = sortFiles(snapshot.files, state.sortOrder),
+          files = sortFiles(visibleFiles, state.sortOrder),
           isLoading = false,
           nowEpochMillis = snapshot.now,
         )
@@ -735,7 +947,8 @@ class FilesViewModel internal constructor(
 
   @Suppress("TooGenericExceptionCaught")
   private fun loadReclaimableBytes() {
-    viewModelScope.launch {
+    reclaimableJob?.cancel()
+    reclaimableJob = viewModelScope.launch {
       val bytes = try {
         cleanupRepository.totalReclaimableBytes()
       } catch (e: CancellationException) {
@@ -749,20 +962,25 @@ class FilesViewModel internal constructor(
   }
 
   private fun loadScannedBuckets() {
-    viewModelScope.launch {
+    scannedBucketsJob?.cancel()
+    scannedBucketsJob = viewModelScope.launch {
       val startMark = TimeSource.Monotonic.markNow()
-      val docs = fileStorage.scanDocuments()
+      val rawDocs = fileStorage.scanDocuments()
+      val diskIds = rawDocs.map { it.id }.toSet()
+      purgedDocIds.removeAll(diskIds)
+      val docs = rawDocs.filterNot { it.id in inFlightTrashIds }
       cachedScannedDocs = docs
+      hasLoadedScannedDocs = true
       val now = clockMillis()
-      val typeSummaries = TypeBucket.entries.map { bucket ->
-        val matches = docs.filter { it.type in bucket.documentTypes }
-        BucketSummary(bucket = bucket, fileCount = matches.size, totalBytes = matches.sumOf { it.sizeBytes })
-      }
+      val typeSummaries = buildTypeSummaries(docs)
       logcat(LogPriority.DEBUG) {
         "Loaded type buckets: docs=${docs.size}, elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
       }
-      val rebuiltDossiers = buildDossierModels(now)
       _uiState.update { state ->
+        val rebuiltDossiers = buildDossierModels(
+          nowEpochMillis = now,
+          trashedIds = state.trashedItems.map { it.document.id }.toSet(),
+        )
         val activeTypeFiles = state.selectedType?.let { selected ->
           sortFiles(docs.filter { it.type in selected.documentTypes }.map { it.toFileEntryItem() }, state.sortOrder)
         }.orEmpty()
@@ -777,25 +995,38 @@ class FilesViewModel internal constructor(
   }
 
   private fun loadTrash() {
-    viewModelScope.launch {
+    trashJob?.cancel()
+    trashJob = viewModelScope.launch {
       val startMark = TimeSource.Monotonic.markNow()
       val now = clockMillis()
-      val items = fileStorage.listTrashedDocuments().map { doc ->
-        TrashedEntryItem(
-          document = doc,
-          documentType = if (doc.isDirectory) DocumentType.OTHER else DocumentTypeResolver.resolve(doc.displayName),
-          daysRemaining = computeTrashDaysRemaining(doc.trashedAtEpochMillis, now),
-        )
-      }
-      val totalBytes = items.sumOf { it.document.sizeBytes }
-      logcat(LogPriority.DEBUG) {
-        "Loaded trash: items=${items.size}, totalBytes=$totalBytes, " +
-          "elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
-      }
+      val diskItems = fileStorage.listTrashedDocuments()
+        .filterNot { it.id in inFlightRestoreIds }
+        .map { doc ->
+          TrashedEntryItem(
+            document = doc,
+            documentType = if (doc.isDirectory) DocumentType.OTHER else DocumentTypeResolver.resolve(doc.displayName),
+            daysRemaining = computeTrashDaysRemaining(doc.trashedAtEpochMillis, now),
+          )
+        }
+      val diskIds = diskItems.map { it.document.id }.toSet()
       _uiState.update { state ->
+        val pendingOptimistic = state.trashedItems.filter {
+          it.document.id in inFlightTrashIds && it.document.id !in diskIds
+        }
+        val merged = pendingOptimistic + diskItems
+        val totalBytes = merged.sumOf { it.document.sizeBytes }
+        logcat(LogPriority.DEBUG) {
+          "Loaded trash: items=${merged.size}, totalBytes=$totalBytes, " +
+            "elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
+        }
+        val rebuiltDossiers = buildDossierModels(
+          nowEpochMillis = now,
+          trashedIds = merged.map { it.document.id }.toSet(),
+        )
         state.copy(
-          trashedItems = items,
+          trashedItems = merged,
           totalTrashBytes = totalBytes,
+          dossiers = rebuiltDossiers,
           nowEpochMillis = now,
         )
       }
@@ -836,20 +1067,39 @@ class FilesViewModel internal constructor(
     _uiState.update { it.copy(folderPicker = state) }
   }
 
-  private fun buildDossierModels(nowEpochMillis: Long): List<DossierCardUiModel> {
+  private fun buildTypeSummaries(docs: List<DocumentMetadata>): List<BucketSummary<TypeBucket>> =
+    TypeBucket.entries.map { bucket ->
+      val matches = docs.filter { it.type in bucket.documentTypes }
+      BucketSummary(bucket = bucket, fileCount = matches.size, totalBytes = matches.sumOf { it.sizeBytes })
+    }
+
+  private fun hiddenDossierDocumentIds(
+    extraHiddenIds: Set<DocumentId> = emptySet(),
+    trashedIds: Set<DocumentId> = _uiState.value.trashedItems.map { it.document.id }.toSet(),
+  ): Set<DocumentId> =
+    (inFlightTrashIds + trashedIds + purgedDocIds + extraHiddenIds) - inFlightRestoreIds
+
+  private fun buildDossierModels(
+    nowEpochMillis: Long,
+    extraHiddenIds: Set<DocumentId> = emptySet(),
+    trashedIds: Set<DocumentId> = _uiState.value.trashedItems.map { it.document.id }.toSet(),
+  ): List<DossierCardUiModel> {
     val metadataById = cachedScannedDocs.associateBy { it.id }
+    val hiddenIds = hiddenDossierDocumentIds(extraHiddenIds = extraHiddenIds, trashedIds = trashedIds)
     val deadlinesByDoc = observedInsights
       .filterIsInstance<Insight.Deadline>()
       .flatMap { dl -> dl.documentIds.map { it to dl } }
       .toMap()
 
     return observedDossiers
-      .map { dossier ->
-        val entries = dossier.documentIds.map { docId ->
+      .mapNotNull { dossier ->
+        val visibleIds = dossier.documentIds.filterNot { it in hiddenIds }
+        if (visibleIds.isEmpty()) return@mapNotNull null
+        val entries = visibleIds.map { docId ->
           metadataById[docId]?.toFileEntryItem() ?: buildFallbackDossierItem(docId)
         }
         val folders = entries.map { it.parentLabel }.filter { it.isNotBlank() }.distinct()
-        val deadline = dossier.documentIds.firstNotNullOfOrNull { docId ->
+        val deadline = visibleIds.firstNotNullOfOrNull { docId ->
           deadlinesByDoc[docId]?.let { dl ->
             formatDeadlineBadge(dl.dueDateIso, nowEpochMillis)?.let { badge ->
               DossierDeadlineUi(title = dl.title, dueDateIso = dl.dueDateIso, badgeLabel = badge)
@@ -891,7 +1141,7 @@ class FilesViewModel internal constructor(
     )
   }
 
-  private fun buildEntryItem(file: File, rootCanonical: File): FileEntryItem {
+  private fun buildEntryItem(file: File, rootCanonical: File, parentName: String): FileEntryItem {
     val canonical = file.canonicalFile
     val rootPrefix = rootCanonical.path + File.separator
     val relativePath = if (canonical.path.startsWith(rootPrefix)) {
@@ -905,9 +1155,6 @@ class FilesViewModel internal constructor(
       null
     }
     val childCount = if (file.isDirectory) file.listFiles { _, name -> !name.startsWith(".") }?.size ?: 0 else null
-    val parentName = file.parentFile?.let { parent ->
-      if (parent.canonicalFile == rootCanonical) "Internal storage" else parent.name
-    }.orEmpty()
     return FileEntryItem(
       file = file,
       documentId = docId,
@@ -945,8 +1192,11 @@ class FilesViewModel internal constructor(
 
   private fun reapplyDecorations() {
     val now = clockMillis()
-    val rebuiltDossiers = buildDossierModels(now)
     _uiState.update { state ->
+      val rebuiltDossiers = buildDossierModels(
+        nowEpochMillis = now,
+        trashedIds = state.trashedItems.map { it.document.id }.toSet(),
+      )
       state.copy(
         files = state.files.map { it.withSemantics() },
         typeFiles = state.typeFiles.map { it.withSemantics() },
@@ -1014,6 +1264,11 @@ class FilesViewModel internal constructor(
     }
     return result
   }
+
+  private data class TrashBatchOutcome(
+    val trashedPairs: List<Pair<DocumentId, String>>,
+    val failedIds: Set<DocumentId>,
+  )
 
   private data class DirectorySnapshot(
     val directory: File,

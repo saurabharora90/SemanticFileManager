@@ -1,6 +1,9 @@
 package dev.bongballe.semanticfilemanager.ui.onboarding
 
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,6 +28,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -33,12 +37,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.bongballe.libs.design.SfmModalBottomSheet
 import dev.bongballe.libs.design.SfmPrimaryButton
 import dev.bongballe.semanticfilemanager.R
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -48,7 +54,22 @@ fun OnboardingScreen(
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
+  val motion = MaterialTheme.motionScheme
+  val isInspection = LocalInspectionMode.current
   var showPermissionsSheet by remember { mutableStateOf(false) }
+  var heroVisible by remember { mutableStateOf(isInspection) }
+  var detailsVisible by remember { mutableStateOf(isInspection) }
+  var actionsVisible by remember { mutableStateOf(isInspection) }
+
+  LaunchedEffect(isInspection) {
+    if (!isInspection) {
+      heroVisible = true
+      delay(60L)
+      detailsVisible = true
+      delay(60L)
+      actionsVisible = true
+    }
+  }
 
   Surface(
     modifier = modifier.fillMaxSize(),
@@ -64,55 +85,76 @@ fun OnboardingScreen(
       horizontalAlignment = Alignment.CenterHorizontally,
       verticalArrangement = Arrangement.Center,
     ) {
-      OnboardingHeroIllustration()
-      Spacer(modifier = Modifier.height(28.dp))
-      Text(
-        text = "Your files,\nunderstood privately.",
-        style = typography.displaySmallEmphasized,
-        textAlign = TextAlign.Center,
-      )
-      Spacer(modifier = Modifier.height(12.dp))
-      Text(
-        text = "Search PDFs and screenshots by meaning, redact sensitive info, " +
-          "and catch deadlines, all on your phone.",
-        style = typography.bodyLarge,
-        color = colors.onSurfaceVariant,
-        textAlign = TextAlign.Center,
-      )
-      Spacer(modifier = Modifier.height(32.dp))
-      PermissionRationaleCard(
-        iconRes = R.drawable.ic_folder_key,
-        iconContainerColor = colors.primary,
-        iconTint = colors.onPrimary,
-        title = "All files access",
-        description = "Required to browse, search, and organize files across your device storage.",
-      )
-      Spacer(modifier = Modifier.height(12.dp))
-      PermissionRationaleCard(
-        iconRes = R.drawable.ic_shield_check,
-        iconContainerColor = colors.primaryContainer,
-        iconTint = colors.onPrimaryContainer,
-        title = "Private on-device AI",
-        description = "Your files and extracted text stay on your device. Documents are never uploaded.",
-      )
-      Spacer(modifier = Modifier.height(28.dp))
-      SfmPrimaryButton(
-        onClick = onGrantAccessClick,
-        modifier = Modifier
-          .fillMaxWidth()
-          .height(56.dp),
+      AnimatedVisibility(
+        visible = heroVisible,
+        enter = fadeIn(motion.defaultEffectsSpec()) + slideInVertically(motion.defaultSpatialSpec()) { it / 6 },
       ) {
-        Text(
-          text = "Grant file access",
-          style = typography.titleMediumEmphasized,
-        )
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+          OnboardingHeroIllustration()
+          Spacer(modifier = Modifier.height(28.dp))
+          Text(
+            text = "Your files,\nunderstood privately.",
+            style = typography.displaySmallEmphasized,
+            textAlign = TextAlign.Center,
+          )
+          Spacer(modifier = Modifier.height(12.dp))
+          Text(
+            text = "Search PDFs and screenshots by meaning, redact sensitive info, " +
+              "and catch deadlines, all on your phone.",
+            style = typography.bodyLarge,
+            color = colors.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+          )
+        }
       }
-      Spacer(modifier = Modifier.height(8.dp))
-      TextButton(onClick = { showPermissionsSheet = true }) {
-        Text(
-          text = "Learn how permissions work",
-          style = typography.labelLargeEmphasized,
-        )
+      Spacer(modifier = Modifier.height(32.dp))
+      AnimatedVisibility(
+        visible = detailsVisible,
+        enter = fadeIn(motion.defaultEffectsSpec()) + slideInVertically(motion.defaultSpatialSpec()) { it / 6 },
+      ) {
+        Column {
+          PermissionRationaleCard(
+            iconRes = R.drawable.ic_folder_key,
+            iconContainerColor = colors.primary,
+            iconTint = colors.onPrimary,
+            title = "All files access",
+            description = "Required to browse, search, and organize files across your device storage.",
+          )
+          Spacer(modifier = Modifier.height(12.dp))
+          PermissionRationaleCard(
+            iconRes = R.drawable.ic_shield_check,
+            iconContainerColor = colors.primaryContainer,
+            iconTint = colors.onPrimaryContainer,
+            title = "Private on-device AI",
+            description = "Your files and extracted text stay on your device. Documents are never uploaded.",
+          )
+        }
+      }
+      Spacer(modifier = Modifier.height(28.dp))
+      AnimatedVisibility(
+        visible = actionsVisible,
+        enter = fadeIn(motion.defaultEffectsSpec()) + slideInVertically(motion.defaultSpatialSpec()) { it / 5 },
+      ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+          SfmPrimaryButton(
+            onClick = onGrantAccessClick,
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(56.dp),
+          ) {
+            Text(
+              text = "Grant file access",
+              style = typography.titleMediumEmphasized,
+            )
+          }
+          Spacer(modifier = Modifier.height(8.dp))
+          TextButton(onClick = { showPermissionsSheet = true }) {
+            Text(
+              text = "Learn how permissions work",
+              style = typography.labelLargeEmphasized,
+            )
+          }
+        }
       }
     }
   }

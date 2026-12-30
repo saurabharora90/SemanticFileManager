@@ -1,5 +1,10 @@
 package dev.bongballe.features.settings
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -67,9 +72,11 @@ internal fun LocalAiModelSheetContent(
     indexedSignature = indexedEmbedderSignature,
   )
 
+  val motion = MaterialTheme.motionScheme
   Column(
     modifier = modifier
       .fillMaxWidth()
+      .animateContentSize(motion.defaultSpatialSpec())
       .verticalScroll(rememberScrollState())
       .padding(horizontal = 24.dp)
       .padding(bottom = 28.dp),
@@ -98,30 +105,36 @@ internal fun LocalAiModelSheetContent(
         supportingContent = { SfmGroupedItemDefaults.SupportingText(embedderLabel) },
       )
     }
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
-    ) {
-      when (localModel.availability) {
-        LlmAvailability.Downloadable -> {
-          TextButton(onClick = onClose) {
-            Text(text = "Close")
+    AnimatedContent(
+      targetState = localModel.availability,
+      transitionSpec = { fadeIn(motion.fastEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec()) },
+      label = "modelActionButtons",
+    ) { availability ->
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+      ) {
+        when (availability) {
+          LlmAvailability.Downloadable -> {
+            TextButton(onClick = onClose) {
+              Text(text = "Close")
+            }
+            SfmPrimaryButton(
+              onClick = onPrepareLocalModel,
+              enabled = !isPreparingLocalModel,
+            ) {
+              Text(text = "Activate Gemini Nano", style = typography.labelLargeEmphasized)
+            }
           }
-          SfmPrimaryButton(
-            onClick = onPrepareLocalModel,
-            enabled = !isPreparingLocalModel,
-          ) {
-            Text(text = "Activate Gemini Nano", style = typography.labelLargeEmphasized)
+          LlmAvailability.Downloading -> {
+            SfmPrimaryButton(onClick = {}, enabled = false) {
+              Text(text = "Preparing...", style = typography.labelLargeEmphasized)
+            }
           }
-        }
-        LlmAvailability.Downloading -> {
-          SfmPrimaryButton(onClick = {}, enabled = false) {
-            Text(text = "Preparing...", style = typography.labelLargeEmphasized)
-          }
-        }
-        else -> {
-          SfmPrimaryButton(onClick = onClose) {
-            Text(text = "Done", style = typography.labelLargeEmphasized)
+          else -> {
+            SfmPrimaryButton(onClick = onClose) {
+              Text(text = "Done", style = typography.labelLargeEmphasized)
+            }
           }
         }
       }
@@ -153,6 +166,7 @@ internal fun IndexInspectorSheetContent(
     indexedSignature = stats.embedderSignature,
   )
 
+  val motion = MaterialTheme.motionScheme
   Column(
     modifier = modifier
       .fillMaxWidth()
@@ -168,7 +182,10 @@ internal fun IndexInspectorSheetContent(
       color = colors.onSurfaceVariant,
     )
     HorizontalDivider(color = colors.outlineVariant)
-    SfmGroupedCard(containerColor = colors.surfaceContainerHigh) {
+    SfmGroupedCard(
+      containerColor = colors.surfaceContainerHigh,
+      modifier = Modifier.animateContentSize(motion.defaultSpatialSpec()),
+    ) {
       InspectorStatRow("Status", statusText)
       SfmGroupedCardDefaults.Divider(color = colors.surfaceContainerLow)
       InspectorStatRow("Indexed documents", formatIntegerCount(stats.indexedDocumentCount))
@@ -247,10 +264,12 @@ internal fun ExcludedFoldersSheetContent(
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
+  val motion = MaterialTheme.motionScheme
 
   Column(
     modifier = modifier
       .fillMaxWidth()
+      .animateContentSize(motion.defaultSpatialSpec())
       .padding(horizontal = 24.dp)
       .padding(bottom = 28.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -263,37 +282,52 @@ internal fun ExcludedFoldersSheetContent(
       color = colors.onSurfaceVariant,
     )
     HorizontalDivider(color = colors.outlineVariant)
-    if (excludedDirs.isEmpty()) {
-      Text(
-        text = "No folders excluded yet.",
-        style = typography.bodyMedium,
-        color = colors.onSurfaceVariant,
-        modifier = Modifier.padding(vertical = 8.dp),
-      )
-    } else {
-      Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.extraLarge,
-        color = colors.surfaceContainerHigh,
-        contentColor = colors.onSurface,
-      ) {
-        LazyColumn(
-          modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(max = 280.dp),
+    AnimatedContent(
+      targetState = excludedDirs,
+      contentKey = { it.isEmpty() },
+      transitionSpec = { fadeIn(motion.defaultEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec()) },
+      label = "excludedFoldersContent",
+    ) { targetDirs ->
+      if (targetDirs.isEmpty()) {
+        Text(
+          text = "No folders excluded yet.",
+          style = typography.bodyMedium,
+          color = colors.onSurfaceVariant,
+          modifier = Modifier.padding(vertical = 8.dp),
+        )
+      } else {
+        Surface(
+          modifier = Modifier.fillMaxWidth(),
+          shape = MaterialTheme.shapes.extraLarge,
+          color = colors.surfaceContainerHigh,
+          contentColor = colors.onSurface,
         ) {
-          itemsIndexed(excludedDirs, key = { _, dir -> dir }) { index, dir ->
-            if (index > 0) {
-              SfmGroupedCardDefaults.Divider(color = colors.surfaceContainerLow)
-            }
-            SfmGroupedItem(
-              headlineContent = { SfmGroupedItemDefaults.Headline(dir, maxLines = 1) },
-              trailingContent = {
-                TextButton(onClick = { onRemoveFolder(dir) }) {
-                  Text(text = "Remove")
+          LazyColumn(
+            modifier = Modifier
+              .fillMaxWidth()
+              .heightIn(max = 280.dp),
+          ) {
+            itemsIndexed(targetDirs, key = { _, dir -> dir }) { index, dir ->
+              Column(
+                modifier = Modifier.animateItem(
+                  fadeInSpec = motion.defaultEffectsSpec(),
+                  placementSpec = motion.defaultSpatialSpec(),
+                  fadeOutSpec = motion.defaultEffectsSpec(),
+                ),
+              ) {
+                if (index > 0) {
+                  SfmGroupedCardDefaults.Divider(color = colors.surfaceContainerLow)
                 }
-              },
-            )
+                SfmGroupedItem(
+                  headlineContent = { SfmGroupedItemDefaults.Headline(dir, maxLines = 1) },
+                  trailingContent = {
+                    TextButton(onClick = { onRemoveFolder(dir) }) {
+                      Text(text = "Remove")
+                    }
+                  },
+                )
+              }
+            }
           }
         }
       }

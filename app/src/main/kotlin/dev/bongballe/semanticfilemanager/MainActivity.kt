@@ -16,6 +16,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -153,83 +158,95 @@ class MainActivity(
 
       CompositionLocalProvider(LocalMetroViewModelFactory provides viewModelFactory) {
         SemanticFileManagerTheme {
-          if (!hasAllFilesAccess) {
-            OnboardingScreen(
-              onGrantAccessClick = { openAllFilesAccessSettings(context) },
-            )
-          } else {
-            val navigationState = rememberAppNavigationState()
-            var filesReselectTick by remember { mutableIntStateOf(0) }
+          val motion = MaterialTheme.motionScheme
+          AnimatedContent(
+            targetState = hasAllFilesAccess,
+            transitionSpec = {
+              (
+                fadeIn(motion.defaultEffectsSpec()) +
+                  scaleIn(motion.defaultSpatialSpec(), initialScale = 0.96f)
+                ) togetherWith fadeOut(motion.fastEffectsSpec())
+            },
+            label = "onboardingToShell",
+          ) { granted ->
+            if (!granted) {
+              OnboardingScreen(
+                onGrantAccessClick = { openAllFilesAccessSettings(context) },
+              )
+            } else {
+              val navigationState = rememberAppNavigationState()
+              var filesReselectTick by remember { mutableIntStateOf(0) }
 
-            LaunchedEffect(navigationState) {
-              navigationState.reselectEvents.collect { tab ->
-                if (tab == TopLevelTab.Files) {
-                  filesReselectTick++
+              LaunchedEffect(navigationState) {
+                navigationState.reselectEvents.collect { tab ->
+                  if (tab == TopLevelTab.Files) {
+                    filesReselectTick++
+                  }
                 }
               }
-            }
 
-            AppShell(
-              navigationState = navigationState,
-              indexProgress = indexProgress,
-              onOpenCommandSearch = {
-                commandSheetContext = null
-                showCommandSheet = true
-              },
-              onScanPhotosNow = { workScheduler.enqueueFullSync() },
-              hideBottomChrome = suppressBottomChrome,
-              filesContent = { filesPadding, onOpenSettings, filesModifier ->
-                FilesScreen(
-                  contentPadding = filesPadding,
-                  onOpenSettings = onOpenSettings,
-                  onShareClean = { docId ->
-                    logcat(LogPriority.DEBUG) { "Opened Share Clean sheet: path=${docId.relativePath}" }
-                    shareCleanTarget = docId
-                  },
-                  onSuppressBottomChromeChange = { suppress -> suppressBottomChrome = suppress },
-                  onAskAboutDossier = { dossierName ->
-                    logcat(LogPriority.DEBUG) { "Opened command sheet for dossier" }
-                    commandSheetContext = "Ask about $dossierName"
-                    showCommandSheet = true
-                  },
-                  onReviewReclaimable = {
-                    logcat(LogPriority.DEBUG) { "Opened command sheet for reclaimable cleanup" }
-                    commandSheetContext = "Duplicate & Cleanup Review"
-                    showCommandSheet = true
-                  },
-                  reselectTick = filesReselectTick,
-                  modifier = filesModifier,
-                )
-              },
-              settingsContent = { onBack, settingsModifier ->
-                SettingsScreen(
-                  onBack = onBack,
-                  notificationsGranted = notificationsEnabled,
-                  onOpenNotificationSettings = { openNotificationSettings(context) },
-                  modifier = settingsModifier,
-                )
-              },
-            )
-
-            if (showCommandSheet) {
-              PlaceholderBottomSheet(
-                title = commandSheetContext ?: "Search & Ask",
-                body = "Instant filename lookup, hybrid semantic search, and on-device Ask " +
-                  "will open from this bar in upcoming updates.",
-                onDismissRequest = {
-                  showCommandSheet = false
+              AppShell(
+                navigationState = navigationState,
+                indexProgress = indexProgress,
+                onOpenCommandSearch = {
                   commandSheetContext = null
+                  showCommandSheet = true
+                },
+                onScanPhotosNow = { workScheduler.enqueueFullSync() },
+                hideBottomChrome = suppressBottomChrome,
+                filesContent = { filesPadding, onOpenSettings, filesModifier ->
+                  FilesScreen(
+                    contentPadding = filesPadding,
+                    onOpenSettings = onOpenSettings,
+                    onShareClean = { docId ->
+                      logcat(LogPriority.DEBUG) { "Opened Share Clean sheet: path=${docId.relativePath}" }
+                      shareCleanTarget = docId
+                    },
+                    onSuppressBottomChromeChange = { suppress -> suppressBottomChrome = suppress },
+                    onAskAboutDossier = { dossierName ->
+                      logcat(LogPriority.DEBUG) { "Opened command sheet for dossier" }
+                      commandSheetContext = "Ask about $dossierName"
+                      showCommandSheet = true
+                    },
+                    onReviewReclaimable = {
+                      logcat(LogPriority.DEBUG) { "Opened command sheet for reclaimable cleanup" }
+                      commandSheetContext = "Duplicate & Cleanup Review"
+                      showCommandSheet = true
+                    },
+                    reselectTick = filesReselectTick,
+                    modifier = filesModifier,
+                  )
+                },
+                settingsContent = { onBack, settingsModifier ->
+                  SettingsScreen(
+                    onBack = onBack,
+                    notificationsGranted = notificationsEnabled,
+                    onOpenNotificationSettings = { openNotificationSettings(context) },
+                    modifier = settingsModifier,
+                  )
                 },
               )
-            }
 
-            shareCleanTarget?.let { target ->
-              PlaceholderBottomSheet(
-                title = "Share Clean",
-                body = "On-device redaction for ${target.relativePath.substringAfterLast('/')} " +
-                  "arrives in an upcoming PR.",
-                onDismissRequest = { shareCleanTarget = null },
-              )
+              if (showCommandSheet) {
+                PlaceholderBottomSheet(
+                  title = commandSheetContext ?: "Search & Ask",
+                  body = "Instant filename lookup, hybrid semantic search, and on-device Ask " +
+                    "will open from this bar in upcoming updates.",
+                  onDismissRequest = {
+                    showCommandSheet = false
+                    commandSheetContext = null
+                  },
+                )
+              }
+
+              shareCleanTarget?.let { target ->
+                PlaceholderBottomSheet(
+                  title = "Share Clean",
+                  body = "On-device redaction for ${target.relativePath.substringAfterLast('/')} " +
+                    "arrives in an upcoming PR.",
+                  onDismissRequest = { shareCleanTarget = null },
+                )
+              }
             }
           }
 

@@ -73,10 +73,12 @@ data class IndexFingerprint(
   val indexVersion: Int,
   val embedderSignature: String? = null,
   val embeddingDimension: Int = 0,
+  val dossierVersion: Int = 1,
 ) {
   init {
     require(indexVersion >= 1) { "indexVersion must be >= 1." }
     require(embeddingDimension >= 0) { "embeddingDimension must be non-negative." }
+    require(dossierVersion >= 1) { "dossierVersion must be >= 1." }
     require((embedderSignature == null) == (embeddingDimension == 0)) {
       "embedderSignature and embeddingDimension must both be unset (keyword-only) or both set."
     }
@@ -89,6 +91,9 @@ data class IndexFingerprint(
     indexVersion != other.indexVersion ||
       embedderSignature != other.embedderSignature ||
       embeddingDimension != other.embeddingDimension
+
+  fun requiresDossierRefreshComparedTo(other: IndexFingerprint): Boolean =
+    dossierVersion != other.dossierVersion
 }
 
 /**
