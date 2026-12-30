@@ -225,7 +225,7 @@ class DomainModelsTest {
     val prefs = UserPreferences()
     assertThat(prefs.excludedRelativeDirs).isEmpty()
     assertThat(prefs.ocrEnabled).isTrue()
-    assertThat(prefs.overnightEnrichmentEnabled).isTrue()
+    assertThat(prefs.smartDossierLabelsEnabled).isTrue()
     assertThat(prefs.deadlineRemindersEnabled).isTrue()
     assertThat(prefs.duplicateAlertsEnabled).isTrue()
     assertThat(prefs.weeklyStorageDigestEnabled).isTrue()

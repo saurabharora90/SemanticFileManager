@@ -28,7 +28,7 @@ class SettingsUiTest {
   @Test
   fun settingsScreen_rendersSectionsWithoutInternetPermissionCopyOrInspectButton() {
     var ocrToggled: Boolean? = null
-    var overnightToggled: Boolean? = null
+    var smartLabelsToggled: Boolean? = null
     var deadlineToggled: Boolean? = null
     var duplicateToggled: Boolean? = null
     var digestToggled: Boolean? = null
@@ -42,7 +42,7 @@ class SettingsUiTest {
         onOpenNotificationSettings = { openedNotificationSettings++ },
         onOpenLocalAiModel = {},
         onOcrEnabledChange = { ocrToggled = it },
-        onOvernightEnrichmentChange = { overnightToggled = it },
+        onSmartDossierLabelsChange = { smartLabelsToggled = it },
         onOpenIndexInspector = {},
         onOpenExcludedFolders = {},
         onOpenWipeIndex = {},
@@ -61,9 +61,9 @@ class SettingsUiTest {
       .isEmpty()
 
     composeTestRule.onNodeWithText("On-device intelligence").performScrollTo().assertIsDisplayed()
-    composeTestRule.onNodeWithText("Gemma 4 E2B · Ready on GPU").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithText("Gemini Nano · Ready").performScrollTo().assertIsDisplayed()
     composeTestRule.onNodeWithText("OCR for screenshots & scans").performScrollTo().performClick()
-    composeTestRule.onNodeWithText("Overnight enrichment").performScrollTo().performClick()
+    composeTestRule.onNodeWithText("Smart dossier labels").performScrollTo().performClick()
 
     composeTestRule.onNodeWithText("Index & folders").performScrollTo().assertIsDisplayed()
     composeTestRule.onNodeWithText("1,482 files · 38.0 MB").performScrollTo().assertIsDisplayed()
@@ -78,10 +78,29 @@ class SettingsUiTest {
 
     assertThat(openedNotificationSettings).isEqualTo(1)
     assertThat(ocrToggled).isFalse()
-    assertThat(overnightToggled).isFalse()
+    assertThat(smartLabelsToggled).isFalse()
     assertThat(deadlineToggled).isFalse()
     assertThat(duplicateToggled).isFalse()
     assertThat(digestToggled).isTrue()
+  }
+
+  @Test
+  fun localAiModelSheet_showsActivateButtonWhenDownloadableAndTriggersCallback() {
+    var prepared = 0
+
+    composeTestRule.setContentWithTheme {
+      LocalAiModelSheetContent(
+        localModel = formatLocalModelSummary(dev.bongballe.libs.model.LlmAvailability.Downloadable),
+        embedderStatus = SettingsTestFixtures.readyUiState.embedderStatus,
+        indexedEmbedderSignature = "embedding-gemma-256d",
+        onClose = {},
+        onPrepareLocalModel = { prepared++ },
+      )
+    }
+
+    composeTestRule.onNodeWithText("Set up").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Activate Gemini Nano").performClick()
+    assertThat(prepared).isEqualTo(1)
   }
 
   @Test

@@ -4,21 +4,25 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 /**
- * Runtime availability state of the on-device Tier-2 LLM engine (LiteRT-LM / Gemma 4 E2B).
+ * Runtime availability state of on-device Gemini Nano via Android AICore (ML Kit GenAI Prompt API).
  */
 @Serializable
 sealed interface LlmAvailability {
   @Serializable
   @SerialName("ready")
-  data class Ready(val modelName: String, val backend: String) : LlmAvailability
+  data class Ready(val modelName: String) : LlmAvailability
 
   @Serializable
-  @SerialName("model_not_installed")
-  data class ModelNotInstalled(val expectedPath: String) : LlmAvailability
+  @SerialName("downloadable")
+  data object Downloadable : LlmAvailability
 
   @Serializable
-  @SerialName("device_unsupported")
-  data class DeviceUnsupported(val reason: String) : LlmAvailability
+  @SerialName("downloading")
+  data object Downloading : LlmAvailability
+
+  @Serializable
+  @SerialName("unavailable")
+  data class Unavailable(val reason: String) : LlmAvailability
 
   @Serializable
   @SerialName("error")

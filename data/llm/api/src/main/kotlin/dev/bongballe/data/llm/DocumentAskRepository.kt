@@ -12,6 +12,8 @@ import dev.bongballe.libs.model.LlmAvailability
 interface DocumentAskRepository {
   suspend fun checkAvailability(): LlmAvailability
 
+  suspend fun prepareModel(): LlmAvailability
+
   suspend fun ask(
     question: String,
     dossierId: String? = null,

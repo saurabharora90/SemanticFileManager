@@ -24,7 +24,11 @@ import dev.bongballe.data.index.DocumentIndexer
 import dev.bongballe.data.index.DossierLabelContext
 import dev.bongballe.data.index.DossierRepository
 import dev.bongballe.data.llm.DocumentAskRepository
+import dev.bongballe.data.llm.LlmBackgroundBlockedException
+import dev.bongballe.data.llm.LlmQuotaExceededException
 import dev.bongballe.data.preferences.UserPreferencesRepository
+import dev.bongballe.libs.base.ActivityLifecycleEvent
+import dev.bongballe.libs.base.AppLifecycleMonitor
 import dev.bongballe.libs.base.AppLifecycleState
 import dev.bongballe.libs.model.AskAnswer
 import dev.bongballe.libs.model.DocumentComparison
@@ -38,13 +42,13 @@ import dev.bongballe.libs.model.TrashedDocument
 import dev.bongballe.libs.model.UserPreferences
 import dev.bongballe.semanticfilemanager.work.IndexWorkScheduler
 import dev.bongballe.semanticfilemanager.work.IndexWorker
-import dev.bongballe.semanticfilemanager.work.OvernightDossierEnricher
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.Before
 import org.junit.Test
@@ -283,14 +287,33 @@ class AppGraphAndWorkTest {
   }
 
   @Test
-  fun indexWorker_readsLivePreferencesAndGatesOnlyEnrichmentOnToggle(): Unit = runBlocking {
+  fun indexWorker_readsLivePreferencesWithoutRunningLlmEnrichment(): Unit = runBlocking {
     val prefsRepo = FakeUserPreferencesRepository(
       UserPreferences(
         excludedRelativeDirs = setOf("Documents/Private"),
         ocrEnabled = false,
-        overnightEnrichmentEnabled = true,
+        smartDossierLabelsEnabled = true,
       ),
     )
+    val indexer = FakeDocumentIndexer()
+    val storage = FakeFileStorageRepository()
+
+    val worker = buildWorker(
+      indexer = indexer,
+      storage = storage,
+      userPreferences = prefsRepo,
+      hasPermission = true,
+      rescheduleObserver = false,
+      syncMode = IndexSyncMode.FULL,
+      onReschedule = {},
+    )
+    assertThat(worker.doWork()).isEqualTo(ListenableWorker.Result.success())
+    assertThat(indexer.lastExcludedDirs).containsExactly("Documents/Private")
+    assertThat(indexer.lastOcrEnabled).isFalse()
+  }
+
+  @Test
+  fun dossierLabelEnricher_gatesOnForegroundToggleAndAvailability(): Unit = runBlocking {
     val autoDoc = DocumentId("Documents/tax-2026.pdf")
     val userDoc = DocumentId("Documents/notes.txt")
     val labeledDoc = DocumentId("Documents/lease.pdf")
@@ -301,68 +324,51 @@ class AppGraphAndWorkTest {
         Dossier(id = "dos-llm", name = "Housing", documentIds = listOf(labeledDoc), isLlmLabeled = true),
       ),
     )
+    val prefsRepo = FakeUserPreferencesRepository(UserPreferences(smartDossierLabelsEnabled = true))
+    val lifecycle = FakeAppLifecycleMonitor(AppLifecycleState.BACKGROUND)
     val askRepo = FakeDocumentAskRepository(
-      availability = LlmAvailability.Ready("Gemma 4 E2B", "GPU"),
+      availability = LlmAvailability.Ready("Gemini Nano"),
       suggestedLabel = "Tax Filing",
     )
-    val enricher = OvernightDossierEnricher(dossierRepo, askRepo)
-    val indexer = FakeDocumentIndexer()
-    val storage = FakeFileStorageRepository()
+    val enricher = DossierLabelEnricher(dossierRepo, askRepo, prefsRepo, lifecycle)
 
-    val workerEnabled = buildWorker(
-      indexer = indexer,
-      storage = storage,
-      userPreferences = prefsRepo,
-      overnightEnricher = enricher,
-      hasPermission = true,
-      rescheduleObserver = false,
-      runEnrichment = true,
-      syncMode = IndexSyncMode.FULL,
-      onReschedule = {},
-    )
-    assertThat(workerEnabled.doWork()).isEqualTo(ListenableWorker.Result.success())
-    assertThat(indexer.lastExcludedDirs).containsExactly("Documents/Private")
-    assertThat(indexer.lastOcrEnabled).isFalse()
+    // Backgrounded app skips without touching LLM.
+    assertThat(enricher.enrichAutoDossiers()).isEqualTo(0)
+    assertThat(askRepo.labelCalls).isEqualTo(0)
+
+    // Foreground app enriches only unlabeled auto dossier.
+    lifecycle.setState(AppLifecycleState.FOREGROUND)
+    assertThat(enricher.enrichAutoDossiers()).isEqualTo(1)
     assertThat(askRepo.labelCalls).isEqualTo(1)
     assertThat(dossierRepo.dossiersFlow.value.first { it.id == "dos-auto" }.name).isEqualTo("Tax Filing")
     assertThat(dossierRepo.dossiersFlow.value.first { it.id == "dos-auto" }.isLlmLabeled).isTrue()
     assertThat(dossierRepo.dossiersFlow.value.first { it.id == "dos-user" }.name).isEqualTo("Mine")
     assertThat(dossierRepo.dossiersFlow.value.first { it.id == "dos-llm" }.name).isEqualTo("Housing")
 
-    // When overnight enrichment is toggled off, FULL photo/OCR sync still runs while LLM enrichment skips.
-    prefsRepo.setOvernightEnrichmentEnabled(false)
+    // Disabled toggle skips enrichment.
+    prefsRepo.setSmartDossierLabelsEnabled(false)
     dossierRepo.dossiersFlow.value = listOf(Dossier(id = "dos-auto-2", name = "Auto2", documentIds = listOf(autoDoc)))
     askRepo.labelCalls = 0
-    val workerDisabled = buildWorker(
-      indexer = indexer,
-      storage = storage,
-      userPreferences = prefsRepo,
-      overnightEnricher = enricher,
-      hasPermission = true,
-      rescheduleObserver = false,
-      runEnrichment = true,
-      syncMode = IndexSyncMode.FULL,
-      onReschedule = {},
-    )
-    assertThat(workerDisabled.doWork()).isEqualTo(ListenableWorker.Result.success())
-    assertThat(indexer.syncCount).isEqualTo(2)
-    assertThat(indexer.lastSyncMode).isEqualTo(IndexSyncMode.FULL)
+    assertThat(enricher.enrichAutoDossiers()).isEqualTo(0)
     assertThat(askRepo.labelCalls).isEqualTo(0)
 
-    // Unavailable LLM cleanly skips enrichment.
-    val unavailableEnricher = OvernightDossierEnricher(
+    // Downloadable/Unavailable LLM skips enrichment cleanly.
+    prefsRepo.setSmartDossierLabelsEnabled(true)
+    val downloadableEnricher = DossierLabelEnricher(
       dossierRepository = dossierRepo,
       documentAskRepository = FakeDocumentAskRepository(
-        availability = LlmAvailability.ModelNotInstalled("/models/gemma.litertlm"),
+        availability = LlmAvailability.Downloadable,
         suggestedLabel = "Ignored",
       ),
+      userPreferences = prefsRepo,
+      appLifecycleMonitor = lifecycle,
     )
-    assertThat(unavailableEnricher.enrichAutoDossiers()).isEqualTo(0)
+    assertThat(downloadableEnricher.enrichAutoDossiers()).isEqualTo(0)
   }
 
   @Test
-  fun overnightEnricher_marksNullSuggestionsAttemptedSoLaterDossiersRun(): Unit = runBlocking {
-    val dossiers = (1..12).map { idx ->
+  fun dossierLabelEnricher_marksNullSuggestionsAttemptedSoLaterDossiersRun(): Unit = runBlocking {
+    val dossiers = (1..7).map { idx ->
       Dossier(
         id = "dos-$idx",
         name = "Auto $idx",
@@ -370,32 +376,84 @@ class AppGraphAndWorkTest {
       )
     }
     val dossierRepo = FakeDossierRepository(dossiers)
-    val labels = (1..10).associate { "doc-$it.txt" to null } +
-      mapOf("doc-11.txt" to "Eleven", "doc-12.txt" to "Twelve")
+    val labels = (1..5).associate { "doc-$it.txt" to null } +
+      mapOf("doc-6.txt" to "Six", "doc-7.txt" to "Seven")
     val askRepo = FakeDocumentAskRepository(
-      availability = LlmAvailability.Ready("Gemma 4 E2B", "GPU"),
+      availability = LlmAvailability.Ready("Gemini Nano"),
       suggestedLabel = null,
       labelByTitle = labels,
     )
-    val enricher = OvernightDossierEnricher(dossierRepo, askRepo)
+    val enricher = DossierLabelEnricher(
+      dossierRepository = dossierRepo,
+      documentAskRepository = askRepo,
+      userPreferences = FakeUserPreferencesRepository(UserPreferences(smartDossierLabelsEnabled = true)),
+      appLifecycleMonitor = FakeAppLifecycleMonitor(AppLifecycleState.FOREGROUND),
+    )
 
-    assertThat(enricher.enrichAutoDossiers(maxDossiersPerRun = 10)).isEqualTo(0)
-    assertThat(dossierRepo.dossiersFlow.value.take(10).all { it.enrichmentAttempted }).isTrue()
+    assertThat(enricher.enrichAutoDossiers(maxDossiersPerRun = 5)).isEqualTo(0)
+    assertThat(dossierRepo.dossiersFlow.value.take(5).all { it.enrichmentAttempted }).isTrue()
 
-    assertThat(enricher.enrichAutoDossiers(maxDossiersPerRun = 10)).isEqualTo(2)
-    assertThat(dossierRepo.dossiersFlow.value.first { it.id == "dos-11" }.name).isEqualTo("Eleven")
-    assertThat(dossierRepo.dossiersFlow.value.first { it.id == "dos-12" }.name).isEqualTo("Twelve")
+    assertThat(enricher.enrichAutoDossiers(maxDossiersPerRun = 5)).isEqualTo(2)
+    assertThat(dossierRepo.dossiersFlow.value.first { it.id == "dos-6" }.name).isEqualTo("Six")
+    assertThat(dossierRepo.dossiersFlow.value.first { it.id == "dos-7" }.name).isEqualTo("Seven")
+  }
+
+  @Test
+  fun dossierLabelEnricher_stopsWithoutMarkingAttemptedOnBackgroundBlockAndQuotaCooldown(): Unit = runBlocking {
+    val clock = AtomicLong(10_000L)
+    val dossiers = listOf(
+      Dossier(id = "dos-1", name = "Auto 1", documentIds = listOf(DocumentId("Documents/a.txt"))),
+      Dossier(id = "dos-2", name = "Auto 2", documentIds = listOf(DocumentId("Documents/b.txt"))),
+    )
+    val dossierRepo = FakeDossierRepository(dossiers)
+    val lifecycle = FakeAppLifecycleMonitor(AppLifecycleState.FOREGROUND)
+    val prefs = FakeUserPreferencesRepository(UserPreferences(smartDossierLabelsEnabled = true))
+
+    var nextError: RuntimeException? = LlmBackgroundBlockedException("Blocked")
+    val askRepo = FakeDocumentAskRepository(
+      availability = LlmAvailability.Ready("Gemini Nano"),
+      suggestedLabel = "Taxes",
+      onSuggest = {
+        nextError?.let { throw it }
+      },
+    )
+    val enricher = DossierLabelEnricher(
+      dossierRepository = dossierRepo,
+      documentAskRepository = askRepo,
+      userPreferences = prefs,
+      appLifecycleMonitor = lifecycle,
+      clockMillis = { clock.get() },
+    )
+
+    assertThat(enricher.enrichAutoDossiers()).isEqualTo(0)
+    assertThat(askRepo.labelCalls).isEqualTo(1)
+    assertThat(dossierRepo.dossiersFlow.value.none { it.enrichmentAttempted }).isTrue()
+
+    nextError = LlmQuotaExceededException("Quota", retryDelayMillis = 60_000L)
+    assertThat(enricher.enrichAutoDossiers()).isEqualTo(0)
+    assertThat(askRepo.labelCalls).isEqualTo(2)
+    assertThat(dossierRepo.dossiersFlow.value.none { it.enrichmentAttempted }).isTrue()
+
+    // Within cooldown window, enricher skips without calling LLM again.
+    nextError = null
+    clock.set(50_000L)
+    assertThat(enricher.enrichAutoDossiers()).isEqualTo(0)
+    assertThat(askRepo.labelCalls).isEqualTo(2)
+
+    // Once cooldown expires, enrichment resumes and labels both dossiers.
+    clock.set(70_001L)
+    assertThat(enricher.enrichAutoDossiers()).isEqualTo(2)
+    assertThat(askRepo.labelCalls).isEqualTo(4)
+    assertThat(dossierRepo.dossiersFlow.value.all { it.isLlmLabeled && it.name == "Taxes" }).isTrue()
   }
 
   private fun buildWorker(
     indexer: DocumentIndexer,
     storage: FileStorageRepository,
     userPreferences: UserPreferencesRepository = FakeUserPreferencesRepository(),
-    overnightEnricher: OvernightDossierEnricher? = null,
     hasPermission: Boolean,
     rescheduleObserver: Boolean,
     ensureObserver: Boolean = false,
-    runEnrichment: Boolean = false,
     syncMode: IndexSyncMode = IndexSyncMode.IMMEDIATE,
     onReschedule: () -> Unit,
     onEnsure: () -> Unit = {},
@@ -414,7 +472,6 @@ class AppGraphAndWorkTest {
           documentIndexer = indexer,
           fileStorage = storage,
           userPreferences = userPreferences,
-          overnightEnricher = overnightEnricher,
           onRescheduleObserver = onReschedule,
           onEnsureObserver = onEnsure,
           permissionChecker = { hasPermission },
@@ -427,7 +484,6 @@ class AppGraphAndWorkTest {
         workDataOf(
           IndexWorker.INPUT_RESCHEDULE_OBSERVER to rescheduleObserver,
           IndexWorker.INPUT_ENSURE_OBSERVER to ensureObserver,
-          IndexWorker.INPUT_RUN_ENRICHMENT to runEnrichment,
           IndexWorker.INPUT_SYNC_MODE to syncMode.name,
         ),
       )
@@ -436,6 +492,16 @@ class AppGraphAndWorkTest {
       builder.setForegroundUpdater(foregroundUpdater)
     }
     return builder.build()
+  }
+
+  private class FakeAppLifecycleMonitor(initial: AppLifecycleState) : AppLifecycleMonitor {
+    private val _state = MutableStateFlow(initial)
+    override val state: StateFlow<AppLifecycleState> = _state
+    override val activityEvents: Flow<ActivityLifecycleEvent> = emptyFlow()
+
+    fun setState(next: AppLifecycleState) {
+      _state.value = next
+    }
   }
 
   private class FakeUserPreferencesRepository(initial: UserPreferences = UserPreferences()) :
@@ -452,8 +518,8 @@ class AppGraphAndWorkTest {
     override suspend fun setOcrEnabled(enabled: Boolean) {
       state.value = state.value.copy(ocrEnabled = enabled)
     }
-    override suspend fun setOvernightEnrichmentEnabled(enabled: Boolean) {
-      state.value = state.value.copy(overnightEnrichmentEnabled = enabled)
+    override suspend fun setSmartDossierLabelsEnabled(enabled: Boolean) {
+      state.value = state.value.copy(smartDossierLabelsEnabled = enabled)
     }
     override suspend fun setDeadlineRemindersEnabled(enabled: Boolean) {
       state.value = state.value.copy(deadlineRemindersEnabled = enabled)
@@ -510,9 +576,11 @@ class AppGraphAndWorkTest {
     private val availability: LlmAvailability,
     private val suggestedLabel: String?,
     private val labelByTitle: Map<String, String?> = emptyMap(),
+    private val onSuggest: (() -> Unit)? = null,
   ) : DocumentAskRepository {
     var labelCalls: Int = 0
     override suspend fun checkAvailability(): LlmAvailability = availability
+    override suspend fun prepareModel(): LlmAvailability = availability
     override suspend fun ask(
       question: String,
       dossierId: String?,
@@ -525,6 +593,7 @@ class AppGraphAndWorkTest {
       excerpts: List<String>,
     ): String? {
       labelCalls += 1
+      onSuggest?.invoke()
       val firstTitle = documentTitles.firstOrNull()
       return if (firstTitle != null && firstTitle in labelByTitle) labelByTitle[firstTitle] else suggestedLabel
     }

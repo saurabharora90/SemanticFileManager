@@ -26,7 +26,7 @@ internal object SettingsTestFixtures {
     preferences = UserPreferences(
       excludedRelativeDirs = setOf("DCIM/Work", "Download/Archive"),
       ocrEnabled = true,
-      overnightEnrichmentEnabled = true,
+      smartDossierLabelsEnabled = true,
       deadlineRemindersEnabled = true,
       duplicateAlertsEnabled = true,
       weeklyStorageDigestEnabled = false,
@@ -34,7 +34,7 @@ internal object SettingsTestFixtures {
     indexProgress = IndexProgress.Completed(indexedCount = 1_310, skippedCount = 94, removedCount = 0),
     indexStats = sampleStats,
     statsLoaded = true,
-    localModel = formatLocalModelSummary(LlmAvailability.Ready(modelName = "Gemma 4 E2B", backend = "GPU")),
+    localModel = formatLocalModelSummary(LlmAvailability.Ready(modelName = "Gemini Nano")),
     embedderStatus = EmbedderStatus.Ready(EmbedderDescriptor("embedding-gemma-256d", 256)),
   )
 
@@ -42,7 +42,7 @@ internal object SettingsTestFixtures {
     preferences = UserPreferences(
       excludedRelativeDirs = emptySet(),
       ocrEnabled = false,
-      overnightEnrichmentEnabled = false,
+      smartDossierLabelsEnabled = false,
       deadlineRemindersEnabled = true,
       duplicateAlertsEnabled = false,
       weeklyStorageDigestEnabled = true,
@@ -57,7 +57,10 @@ internal object SettingsTestFixtures {
     ),
     statsLoaded = true,
     localModel = formatLocalModelSummary(
-      LlmAvailability.ModelNotInstalled("/data/local/models/gemma-4-e2b.litertlm"),
+      LlmAvailability.Unavailable(
+        "Gemini Nano via Android AICore is not supported on this device. " +
+          "Keyword search, OCR, and dossiers still run on-device.",
+      ),
     ),
     embedderStatus = EmbedderStatus.Unavailable,
   )

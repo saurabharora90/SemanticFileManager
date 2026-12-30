@@ -68,20 +68,27 @@ internal fun formatEmbedderStatusForInspector(
 
 internal fun formatLocalModelSummary(availability: LlmAvailability): LocalModelSummary = when (availability) {
   is LlmAvailability.Ready -> LocalModelSummary(
-    headline = "${availability.modelName} · Ready on ${availability.backend}",
-    detail = "Runs locally on ${availability.backend} for Ask answers and overnight dossier label refinement. " +
-      "Document content stays on this device.",
+    headline = "${availability.modelName} · Ready",
+    detail = "Uses the system-managed Gemini Nano model via Android AICore for Ask answers and smart dossier " +
+      "labels. No extra model weights are stored by this app, and documents stay on-device.",
     tone = LocalModelStatusTone.Ready,
     availability = availability,
   )
-  is LlmAvailability.ModelNotInstalled -> LocalModelSummary(
-    headline = "Model not installed",
-    detail = "Local LLM weights were not found at ${availability.expectedPath}. " +
-      "Keyword search, indexing, and rule-based dossiers still run on-device.",
+  LlmAvailability.Downloadable -> LocalModelSummary(
+    headline = "Gemini Nano ready to set up",
+    detail = "This device supports the shared Gemini Nano model through Android AICore. Activate it to enable " +
+      "Ask answers and smart dossier labels with zero per-app model weights.",
     tone = LocalModelStatusTone.Unavailable,
     availability = availability,
   )
-  is LlmAvailability.DeviceUnsupported -> LocalModelSummary(
+  LlmAvailability.Downloading -> LocalModelSummary(
+    headline = "Preparing Gemini Nano...",
+    detail = "Android AICore is preparing the shared Gemini Nano model on this device. Keyword search, OCR, " +
+      "and dossiers keep working in the meantime.",
+    tone = LocalModelStatusTone.Checking,
+    availability = availability,
+  )
+  is LlmAvailability.Unavailable -> LocalModelSummary(
     headline = "Not supported on this device",
     detail = availability.reason,
     tone = LocalModelStatusTone.Unavailable,

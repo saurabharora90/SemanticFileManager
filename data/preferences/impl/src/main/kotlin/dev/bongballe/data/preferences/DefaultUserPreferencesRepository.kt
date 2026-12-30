@@ -86,10 +86,10 @@ internal constructor(
     }
   }
 
-  override suspend fun setOvernightEnrichmentEnabled(enabled: Boolean) {
+  override suspend fun setSmartDossierLabelsEnabled(enabled: Boolean) {
     withContext(ioContext) {
-      dataStore.edit { it[KEY_OVERNIGHT_ENRICHMENT_ENABLED] = enabled }
-      logcat(LogPriority.INFO) { "Updated preference overnightEnrichmentEnabled=$enabled" }
+      dataStore.edit { it[KEY_SMART_DOSSIER_LABELS_ENABLED] = enabled }
+      logcat(LogPriority.INFO) { "Updated preference smartDossierLabelsEnabled=$enabled" }
     }
   }
 
@@ -117,7 +117,7 @@ internal constructor(
   private fun Preferences.toUserPreferences(): UserPreferences = UserPreferences(
     excludedRelativeDirs = this[KEY_EXCLUDED_DIRS].orEmpty(),
     ocrEnabled = this[KEY_OCR_ENABLED] ?: true,
-    overnightEnrichmentEnabled = this[KEY_OVERNIGHT_ENRICHMENT_ENABLED] ?: true,
+    smartDossierLabelsEnabled = this[KEY_SMART_DOSSIER_LABELS_ENABLED] ?: true,
     deadlineRemindersEnabled = this[KEY_DEADLINE_REMINDERS_ENABLED] ?: true,
     duplicateAlertsEnabled = this[KEY_DUPLICATE_ALERTS_ENABLED] ?: true,
     weeklyStorageDigestEnabled = this[KEY_WEEKLY_STORAGE_DIGEST_ENABLED] ?: true,
@@ -127,7 +127,7 @@ internal constructor(
     const val STORE_FILE_NAME = "semantic_file_manager_prefs"
     val KEY_EXCLUDED_DIRS = stringSetPreferencesKey("excluded_relative_dirs")
     val KEY_OCR_ENABLED = booleanPreferencesKey("ocr_enabled")
-    val KEY_OVERNIGHT_ENRICHMENT_ENABLED = booleanPreferencesKey("overnight_enrichment_enabled")
+    val KEY_SMART_DOSSIER_LABELS_ENABLED = booleanPreferencesKey("smart_dossier_labels_enabled")
     val KEY_DEADLINE_REMINDERS_ENABLED = booleanPreferencesKey("deadline_reminders_enabled")
     val KEY_DUPLICATE_ALERTS_ENABLED = booleanPreferencesKey("duplicate_alerts_enabled")
     val KEY_WEEKLY_STORAGE_DIGEST_ENABLED = booleanPreferencesKey("weekly_storage_digest_enabled")

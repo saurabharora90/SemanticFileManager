@@ -53,6 +53,7 @@ data class SettingsUiState(
     tone = LocalModelStatusTone.Checking,
   ),
   val embedderStatus: EmbedderStatus? = null,
+  val isPreparingLocalModel: Boolean = false,
   val activeSheet: SettingsSheet? = null,
   val folderPicker: ExcludeFolderPickerState? = null,
   val snackbarMessage: SettingsSnackbarMessage? = null,

@@ -70,6 +70,7 @@ class MainActivity(
   private val viewModelFactory: MetroViewModelFactory,
   private val documentIndexer: DocumentIndexer,
   private val workScheduler: IndexWorkScheduler,
+  private val dossierLabelEnricher: DossierLabelEnricher,
   private val bugReportHost: BugReportHost,
 ) : ComponentActivity() {
 
@@ -97,6 +98,7 @@ class MainActivity(
       var shareCleanTarget by remember { mutableStateOf<DocumentId?>(null) }
       var suppressBottomChrome by remember { mutableStateOf(false) }
       var requestedNotifications by rememberSaveable { mutableStateOf(false) }
+      var resumeTick by remember { mutableIntStateOf(0) }
       val indexProgress by documentIndexer.progress.collectAsStateWithLifecycle()
       val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -113,6 +115,7 @@ class MainActivity(
           hasAllFilesAccess = granted
         }
         notificationsEnabled = areNotificationsEnabled(context)
+        resumeTick++
         if (granted) {
           logcat(LogPriority.DEBUG) { "Ensuring periodic and MediaStore observer sync on resume" }
           workScheduler.schedulePeriodicSync()
@@ -134,6 +137,17 @@ class MainActivity(
             requestedNotifications = true
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
           }
+        }
+      }
+
+      LaunchedEffect(hasAllFilesAccess, indexProgress, resumeTick) {
+        if (hasAllFilesAccess &&
+          (
+            indexProgress is dev.bongballe.libs.model.IndexProgress.Idle ||
+              indexProgress is dev.bongballe.libs.model.IndexProgress.Completed
+            )
+        ) {
+          dossierLabelEnricher.enrichAutoDossiers()
         }
       }
 
