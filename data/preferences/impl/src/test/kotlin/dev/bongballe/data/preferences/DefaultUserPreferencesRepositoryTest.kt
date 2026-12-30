@@ -90,11 +90,14 @@ class DefaultUserPreferencesRepositoryTest {
   fun toggles_persistAcrossInstances() {
     runBlocking {
       val repo = createRepository()
+      assertThat(repo.getPreferences().onboardingCompleted).isFalse()
+
       repo.setOcrEnabled(false)
       repo.setSmartDossierLabelsEnabled(false)
       repo.setDeadlineRemindersEnabled(false)
       repo.setDuplicateAlertsEnabled(false)
       repo.setWeeklyStorageDigestEnabled(false)
+      repo.setOnboardingCompleted(true)
 
       val updated = repo.getPreferences()
       assertThat(updated.ocrEnabled).isFalse()
@@ -102,6 +105,7 @@ class DefaultUserPreferencesRepositoryTest {
       assertThat(updated.deadlineRemindersEnabled).isFalse()
       assertThat(updated.duplicateAlertsEnabled).isFalse()
       assertThat(updated.weeklyStorageDigestEnabled).isFalse()
+      assertThat(updated.onboardingCompleted).isTrue()
 
       closeScopes()
       val reloaded = createRepository()

@@ -114,6 +114,13 @@ internal constructor(
     }
   }
 
+  override suspend fun setOnboardingCompleted(completed: Boolean) {
+    withContext(ioContext) {
+      dataStore.edit { it[KEY_ONBOARDING_COMPLETED] = completed }
+      logcat(LogPriority.INFO) { "Updated preference onboardingCompleted=$completed" }
+    }
+  }
+
   private fun Preferences.toUserPreferences(): UserPreferences = UserPreferences(
     excludedRelativeDirs = this[KEY_EXCLUDED_DIRS].orEmpty(),
     ocrEnabled = this[KEY_OCR_ENABLED] ?: true,
@@ -121,6 +128,7 @@ internal constructor(
     deadlineRemindersEnabled = this[KEY_DEADLINE_REMINDERS_ENABLED] ?: true,
     duplicateAlertsEnabled = this[KEY_DUPLICATE_ALERTS_ENABLED] ?: true,
     weeklyStorageDigestEnabled = this[KEY_WEEKLY_STORAGE_DIGEST_ENABLED] ?: true,
+    onboardingCompleted = this[KEY_ONBOARDING_COMPLETED] ?: false,
   )
 
   internal companion object {
@@ -131,6 +139,7 @@ internal constructor(
     val KEY_DEADLINE_REMINDERS_ENABLED = booleanPreferencesKey("deadline_reminders_enabled")
     val KEY_DUPLICATE_ALERTS_ENABLED = booleanPreferencesKey("duplicate_alerts_enabled")
     val KEY_WEEKLY_STORAGE_DIGEST_ENABLED = booleanPreferencesKey("weekly_storage_digest_enabled")
+    val KEY_ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
 
     fun normalizeRelativeDir(raw: String): String {
       val cleaned = raw.trim()

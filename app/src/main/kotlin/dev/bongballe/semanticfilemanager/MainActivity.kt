@@ -23,10 +23,12 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -35,7 +37,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -46,7 +47,9 @@ import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import dev.bongballe.data.index.DocumentIndexer
+import dev.bongballe.data.preferences.UserPreferencesRepository
 import dev.bongballe.features.files.FilesScreen
 import dev.bongballe.features.settings.SettingsScreen
 import dev.bongballe.libs.design.SfmModalBottomSheet
@@ -55,7 +58,9 @@ import dev.bongballe.libs.theme.SemanticFileManagerTheme
 import dev.bongballe.semanticfilemanager.bugreport.BugReportHost
 import dev.bongballe.semanticfilemanager.navigation.TopLevelTab
 import dev.bongballe.semanticfilemanager.navigation.rememberAppNavigationState
+import dev.bongballe.semanticfilemanager.ui.onboarding.AppEntryDestination
 import dev.bongballe.semanticfilemanager.ui.onboarding.OnboardingScreen
+import dev.bongballe.semanticfilemanager.ui.onboarding.resolveAppEntryDestination
 import dev.bongballe.semanticfilemanager.ui.shell.AppShell
 import dev.bongballe.semanticfilemanager.work.IndexWorkScheduler
 import dev.zacsweers.metro.AppScope
@@ -65,6 +70,7 @@ import dev.zacsweers.metro.binding
 import dev.zacsweers.metrox.android.ActivityKey
 import dev.zacsweers.metrox.viewmodel.LocalMetroViewModelFactory
 import dev.zacsweers.metrox.viewmodel.MetroViewModelFactory
+import kotlinx.coroutines.launch
 import logcat.LogPriority
 import logcat.logcat
 
@@ -74,6 +80,7 @@ import logcat.logcat
 class MainActivity(
   private val viewModelFactory: MetroViewModelFactory,
   private val documentIndexer: DocumentIndexer,
+  private val userPreferencesRepository: UserPreferencesRepository,
   private val workScheduler: IndexWorkScheduler,
   private val dossierLabelEnricher: DossierLabelEnricher,
   private val bugReportHost: BugReportHost,
@@ -97,18 +104,23 @@ class MainActivity(
     setContent {
       val context = LocalContext.current
       var hasAllFilesAccess by remember { mutableStateOf(Environment.isExternalStorageManager()) }
+      var hasNotificationPermission by remember { mutableStateOf(hasNotificationRuntimePermission(context)) }
       var notificationsEnabled by remember { mutableStateOf(areNotificationsEnabled(context)) }
       var showCommandSheet by remember { mutableStateOf(false) }
       var commandSheetContext by remember { mutableStateOf<String?>(null) }
       var shareCleanTarget by remember { mutableStateOf<DocumentId?>(null) }
       var suppressBottomChrome by remember { mutableStateOf(false) }
-      var requestedNotifications by rememberSaveable { mutableStateOf(false) }
       var resumeTick by remember { mutableIntStateOf(0) }
       val indexProgress by documentIndexer.progress.collectAsStateWithLifecycle()
+      val userPreferences by userPreferencesRepository.preferences.collectAsStateWithLifecycle(initialValue = null)
       val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
       ) {
+        hasNotificationPermission = hasNotificationRuntimePermission(context)
         notificationsEnabled = areNotificationsEnabled(context)
+        lifecycleScope.launch {
+          userPreferencesRepository.setOnboardingCompleted(true)
+        }
       }
 
       LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
@@ -119,6 +131,7 @@ class MainActivity(
           }
           hasAllFilesAccess = granted
         }
+        hasNotificationPermission = hasNotificationRuntimePermission(context)
         notificationsEnabled = areNotificationsEnabled(context)
         resumeTick++
         if (granted) {
@@ -134,14 +147,22 @@ class MainActivity(
           workScheduler.enqueueImmediateSync()
           workScheduler.schedulePeriodicSync()
           workScheduler.ensureMediaStoreObserverScheduled()
-          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            !requestedNotifications &&
-            !hasNotificationRuntimePermission(context)
-          ) {
-            logcat(LogPriority.INFO) { "Requesting POST_NOTIFICATIONS runtime permission" }
-            requestedNotifications = true
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-          }
+        }
+      }
+
+      val needsNotificationPrompt =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationPermission
+      val entryDestination = resolveAppEntryDestination(
+        preferencesLoaded = userPreferences != null,
+        onboardingCompleted = userPreferences?.onboardingCompleted ?: false,
+        hasAllFilesAccess = hasAllFilesAccess,
+        needsNotificationPrompt = needsNotificationPrompt,
+      )
+
+      LaunchedEffect(hasAllFilesAccess, userPreferences?.onboardingCompleted, needsNotificationPrompt) {
+        val prefs = userPreferences ?: return@LaunchedEffect
+        if (hasAllFilesAccess && !prefs.onboardingCompleted && !needsNotificationPrompt) {
+          userPreferencesRepository.setOnboardingCompleted(true)
         }
       }
 
@@ -160,7 +181,7 @@ class MainActivity(
         SemanticFileManagerTheme {
           val motion = MaterialTheme.motionScheme
           AnimatedContent(
-            targetState = hasAllFilesAccess,
+            targetState = entryDestination,
             transitionSpec = {
               (
                 fadeIn(motion.defaultEffectsSpec()) +
@@ -168,84 +189,111 @@ class MainActivity(
                 ) togetherWith fadeOut(motion.fastEffectsSpec())
             },
             label = "onboardingToShell",
-          ) { granted ->
-            if (!granted) {
-              OnboardingScreen(
+          ) { destination ->
+            when (destination) {
+              AppEntryDestination.Loading -> Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = MaterialTheme.colorScheme.surface,
+              ) {}
+              AppEntryDestination.Onboarding -> OnboardingScreen(
+                hasAllFilesAccess = hasAllFilesAccess,
+                onboardingCompleted = userPreferences?.onboardingCompleted ?: false,
+                showNotificationStep = needsNotificationPrompt,
+                indexProgress = indexProgress,
                 onGrantAccessClick = { openAllFilesAccessSettings(context) },
+                onAllowNotificationsClick = {
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    !hasNotificationRuntimePermission(context)
+                  ) {
+                    logcat(LogPriority.INFO) { "Requesting POST_NOTIFICATIONS runtime permission" }
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                  } else {
+                    lifecycleScope.launch {
+                      userPreferencesRepository.setOnboardingCompleted(true)
+                    }
+                  }
+                },
+                onSkipNotificationsClick = {
+                  logcat(LogPriority.INFO) { "User skipped notification rationale during onboarding" }
+                  lifecycleScope.launch {
+                    userPreferencesRepository.setOnboardingCompleted(true)
+                  }
+                },
               )
-            } else {
-              val navigationState = rememberAppNavigationState()
-              var filesReselectTick by remember { mutableIntStateOf(0) }
+              AppEntryDestination.AppShell -> {
+                val navigationState = rememberAppNavigationState()
+                var filesReselectTick by remember { mutableIntStateOf(0) }
 
-              LaunchedEffect(navigationState) {
-                navigationState.reselectEvents.collect { tab ->
-                  if (tab == TopLevelTab.Files) {
-                    filesReselectTick++
+                LaunchedEffect(navigationState) {
+                  navigationState.reselectEvents.collect { tab ->
+                    if (tab == TopLevelTab.Files) {
+                      filesReselectTick++
+                    }
                   }
                 }
-              }
 
-              AppShell(
-                navigationState = navigationState,
-                indexProgress = indexProgress,
-                onOpenCommandSearch = {
-                  commandSheetContext = null
-                  showCommandSheet = true
-                },
-                onScanPhotosNow = { workScheduler.enqueueFullSync() },
-                hideBottomChrome = suppressBottomChrome,
-                filesContent = { filesPadding, onOpenSettings, filesModifier ->
-                  FilesScreen(
-                    contentPadding = filesPadding,
-                    onOpenSettings = onOpenSettings,
-                    onShareClean = { docId ->
-                      logcat(LogPriority.DEBUG) { "Opened Share Clean sheet: path=${docId.relativePath}" }
-                      shareCleanTarget = docId
-                    },
-                    onSuppressBottomChromeChange = { suppress -> suppressBottomChrome = suppress },
-                    onAskAboutDossier = { dossierName ->
-                      logcat(LogPriority.DEBUG) { "Opened command sheet for dossier" }
-                      commandSheetContext = "Ask about $dossierName"
-                      showCommandSheet = true
-                    },
-                    onReviewReclaimable = {
-                      logcat(LogPriority.DEBUG) { "Opened command sheet for reclaimable cleanup" }
-                      commandSheetContext = "Duplicate & Cleanup Review"
-                      showCommandSheet = true
-                    },
-                    reselectTick = filesReselectTick,
-                    modifier = filesModifier,
-                  )
-                },
-                settingsContent = { onBack, settingsModifier ->
-                  SettingsScreen(
-                    onBack = onBack,
-                    notificationsGranted = notificationsEnabled,
-                    onOpenNotificationSettings = { openNotificationSettings(context) },
-                    modifier = settingsModifier,
-                  )
-                },
-              )
-
-              if (showCommandSheet) {
-                PlaceholderBottomSheet(
-                  title = commandSheetContext ?: "Search & Ask",
-                  body = "Instant filename lookup, hybrid semantic search, and on-device Ask " +
-                    "will open from this bar in upcoming updates.",
-                  onDismissRequest = {
-                    showCommandSheet = false
+                AppShell(
+                  navigationState = navigationState,
+                  indexProgress = indexProgress,
+                  onOpenCommandSearch = {
                     commandSheetContext = null
+                    showCommandSheet = true
+                  },
+                  onScanPhotosNow = { workScheduler.enqueueFullSync() },
+                  hideBottomChrome = suppressBottomChrome,
+                  filesContent = { filesPadding, onOpenSettings, filesModifier ->
+                    FilesScreen(
+                      contentPadding = filesPadding,
+                      onOpenSettings = onOpenSettings,
+                      onShareClean = { docId ->
+                        logcat(LogPriority.DEBUG) { "Opened Share Clean sheet: path=${docId.relativePath}" }
+                        shareCleanTarget = docId
+                      },
+                      onSuppressBottomChromeChange = { suppress -> suppressBottomChrome = suppress },
+                      onAskAboutDossier = { dossierName ->
+                        logcat(LogPriority.DEBUG) { "Opened command sheet for dossier" }
+                        commandSheetContext = "Ask about $dossierName"
+                        showCommandSheet = true
+                      },
+                      onReviewReclaimable = {
+                        logcat(LogPriority.DEBUG) { "Opened command sheet for reclaimable cleanup" }
+                        commandSheetContext = "Duplicate & Cleanup Review"
+                        showCommandSheet = true
+                      },
+                      reselectTick = filesReselectTick,
+                      modifier = filesModifier,
+                    )
+                  },
+                  settingsContent = { onBack, settingsModifier ->
+                    SettingsScreen(
+                      onBack = onBack,
+                      notificationsGranted = notificationsEnabled,
+                      onOpenNotificationSettings = { openNotificationSettings(context) },
+                      modifier = settingsModifier,
+                    )
                   },
                 )
-              }
 
-              shareCleanTarget?.let { target ->
-                PlaceholderBottomSheet(
-                  title = "Share Clean",
-                  body = "On-device redaction for ${target.relativePath.substringAfterLast('/')} " +
-                    "arrives in an upcoming PR.",
-                  onDismissRequest = { shareCleanTarget = null },
-                )
+                if (showCommandSheet) {
+                  PlaceholderBottomSheet(
+                    title = commandSheetContext ?: "Search & Ask",
+                    body = "Instant filename lookup, hybrid semantic search, and on-device Ask " +
+                      "will open from this bar in upcoming updates.",
+                    onDismissRequest = {
+                      showCommandSheet = false
+                      commandSheetContext = null
+                    },
+                  )
+                }
+
+                shareCleanTarget?.let { target ->
+                  PlaceholderBottomSheet(
+                    title = "Share Clean",
+                    body = "On-device redaction for ${target.relativePath.substringAfterLast('/')} " +
+                      "arrives in an upcoming PR.",
+                    onDismissRequest = { shareCleanTarget = null },
+                  )
+                }
               }
             }
           }

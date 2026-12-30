@@ -18,6 +18,7 @@ import dev.bongballe.libs.model.IndexProgress
 import dev.bongballe.libs.screenshot.setContentWithTheme
 import dev.bongballe.semanticfilemanager.navigation.rememberAppNavigationState
 import dev.bongballe.semanticfilemanager.ui.onboarding.OnboardingScreen
+import dev.bongballe.semanticfilemanager.ui.onboarding.OnboardingStep
 import dev.bongballe.semanticfilemanager.ui.shell.AppShell
 import dev.bongballe.semanticfilemanager.ui.shell.TopLevelHeader
 import org.junit.Rule
@@ -38,18 +39,27 @@ class AppShellUiTest {
   fun onboarding_showsRationaleOpensExplainerSheetAndTriggersGrantCallback() {
     var grantClicks = 0
     composeTestRule.setContentWithTheme {
-      OnboardingScreen(onGrantAccessClick = { grantClicks++ })
+      OnboardingScreen(
+        hasAllFilesAccess = false,
+        onboardingCompleted = false,
+        showNotificationStep = true,
+        indexProgress = IndexProgress.Idle,
+        onGrantAccessClick = { grantClicks++ },
+        onAllowNotificationsClick = {},
+        onSkipNotificationsClick = {},
+        initialStep = OnboardingStep.StorageAccess,
+      )
     }
 
-    composeTestRule.onNodeWithText("Your files,\nunderstood privately.").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithText("Allow access to your files").performScrollTo().assertIsDisplayed()
     composeTestRule.onNodeWithText("All files access").performScrollTo().assertIsDisplayed()
     composeTestRule.onNodeWithText("Private on-device AI").performScrollTo().assertIsDisplayed()
 
-    composeTestRule.onNodeWithText("Learn how permissions work").performScrollTo().performClick()
+    composeTestRule.onNodeWithText("Learn how permissions work").performClick()
     composeTestRule.onNodeWithText("How permissions work").assertIsDisplayed()
     composeTestRule.onNodeWithText("Got it").performClick()
 
-    composeTestRule.onNodeWithText("Grant file access").performScrollTo().performClick()
+    composeTestRule.onNodeWithText("Grant file access").performClick()
     assertThat(grantClicks).isEqualTo(1)
   }
 

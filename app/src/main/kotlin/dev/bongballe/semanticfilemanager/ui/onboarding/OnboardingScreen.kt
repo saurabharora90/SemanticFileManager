@@ -1,9 +1,19 @@
 package dev.bongballe.semanticfilemanager.ui.onboarding
 
+import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
-import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -32,43 +43,62 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import dev.bongballe.libs.design.SfmModalBottomSheet
 import dev.bongballe.libs.design.SfmPrimaryButton
+import dev.bongballe.libs.model.IndexProgress
 import dev.bongballe.semanticfilemanager.R
-import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OnboardingScreen(
+  hasAllFilesAccess: Boolean,
+  onboardingCompleted: Boolean,
+  showNotificationStep: Boolean,
+  indexProgress: IndexProgress,
   onGrantAccessClick: () -> Unit,
+  onAllowNotificationsClick: () -> Unit,
+  onSkipNotificationsClick: () -> Unit,
   modifier: Modifier = Modifier,
+  initialStep: OnboardingStep = resolveInitialOnboardingStep(
+    onboardingCompleted = onboardingCompleted,
+    hasAllFilesAccess = hasAllFilesAccess,
+  ),
+  initialFeaturePage: Int = 0,
 ) {
   val colors = MaterialTheme.colorScheme
-  val typography = MaterialTheme.typography
   val motion = MaterialTheme.motionScheme
-  val isInspection = LocalInspectionMode.current
+  var step by rememberSaveable { mutableStateOf(initialStep) }
   var showPermissionsSheet by remember { mutableStateOf(false) }
-  var heroVisible by remember { mutableStateOf(isInspection) }
-  var detailsVisible by remember { mutableStateOf(isInspection) }
-  var actionsVisible by remember { mutableStateOf(isInspection) }
 
-  LaunchedEffect(isInspection) {
-    if (!isInspection) {
-      heroVisible = true
-      delay(60L)
-      detailsVisible = true
-      delay(60L)
-      actionsVisible = true
+  LaunchedEffect(hasAllFilesAccess, showNotificationStep) {
+    if (hasAllFilesAccess && showNotificationStep) {
+      step = OnboardingStep.Notifications
+    } else if (!hasAllFilesAccess && step == OnboardingStep.Notifications) {
+      step = OnboardingStep.StorageAccess
     }
+  }
+
+  BackHandler(enabled = step == OnboardingStep.StorageAccess && !onboardingCompleted) {
+    step = OnboardingStep.Features
   }
 
   Surface(
@@ -76,85 +106,39 @@ fun OnboardingScreen(
     color = colors.surface,
     contentColor = colors.onSurface,
   ) {
-    Column(
+    AnimatedContent(
+      targetState = step,
+      transitionSpec = {
+        val direction = if (targetState.ordinal >= initialState.ordinal) 1 else -1
+        (
+          fadeIn(motion.defaultEffectsSpec()) +
+            slideInHorizontally(motion.defaultSpatialSpec()) { width -> direction * (width / 5) }
+          ) togetherWith (
+          fadeOut(motion.fastEffectsSpec()) +
+            slideOutHorizontally(motion.defaultSpatialSpec()) { width -> -direction * (width / 6) }
+          )
+      },
       modifier = Modifier
         .fillMaxSize()
-        .safeDrawingPadding()
-        .verticalScroll(rememberScrollState())
-        .padding(horizontal = 24.dp, vertical = 32.dp),
-      horizontalAlignment = Alignment.CenterHorizontally,
-      verticalArrangement = Arrangement.Center,
-    ) {
-      AnimatedVisibility(
-        visible = heroVisible,
-        enter = fadeIn(motion.defaultEffectsSpec()) + slideInVertically(motion.defaultSpatialSpec()) { it / 6 },
-      ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-          OnboardingHeroIllustration()
-          Spacer(modifier = Modifier.height(28.dp))
-          Text(
-            text = "Your files,\nunderstood privately.",
-            style = typography.displaySmallEmphasized,
-            textAlign = TextAlign.Center,
-          )
-          Spacer(modifier = Modifier.height(12.dp))
-          Text(
-            text = "Search PDFs and screenshots by meaning, redact sensitive info, " +
-              "and catch deadlines, all on your phone.",
-            style = typography.bodyLarge,
-            color = colors.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-          )
-        }
-      }
-      Spacer(modifier = Modifier.height(32.dp))
-      AnimatedVisibility(
-        visible = detailsVisible,
-        enter = fadeIn(motion.defaultEffectsSpec()) + slideInVertically(motion.defaultSpatialSpec()) { it / 6 },
-      ) {
-        Column {
-          PermissionRationaleCard(
-            iconRes = R.drawable.ic_folder_key,
-            iconContainerColor = colors.primary,
-            iconTint = colors.onPrimary,
-            title = "All files access",
-            description = "Required to browse, search, and organize files across your device storage.",
-          )
-          Spacer(modifier = Modifier.height(12.dp))
-          PermissionRationaleCard(
-            iconRes = R.drawable.ic_shield_check,
-            iconContainerColor = colors.primaryContainer,
-            iconTint = colors.onPrimaryContainer,
-            title = "Private on-device AI",
-            description = "Your files and extracted text stay on your device. Documents are never uploaded.",
-          )
-        }
-      }
-      Spacer(modifier = Modifier.height(28.dp))
-      AnimatedVisibility(
-        visible = actionsVisible,
-        enter = fadeIn(motion.defaultEffectsSpec()) + slideInVertically(motion.defaultSpatialSpec()) { it / 5 },
-      ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-          SfmPrimaryButton(
-            onClick = onGrantAccessClick,
-            modifier = Modifier
-              .fillMaxWidth()
-              .height(56.dp),
-          ) {
-            Text(
-              text = "Grant file access",
-              style = typography.titleMediumEmphasized,
-            )
-          }
-          Spacer(modifier = Modifier.height(8.dp))
-          TextButton(onClick = { showPermissionsSheet = true }) {
-            Text(
-              text = "Learn how permissions work",
-              style = typography.labelLargeEmphasized,
-            )
-          }
-        }
+        .safeDrawingPadding(),
+      label = "onboardingStep",
+    ) { currentStep ->
+      when (currentStep) {
+        OnboardingStep.Features -> OnboardingFeaturePager(
+          initialPage = initialFeaturePage,
+          onSkipClick = { step = OnboardingStep.StorageAccess },
+          onContinueClick = { step = OnboardingStep.StorageAccess },
+        )
+        OnboardingStep.StorageAccess -> StorageAccessStepContent(
+          showStepProgress = showNotificationStep && !onboardingCompleted,
+          onGrantAccessClick = onGrantAccessClick,
+          onLearnMoreClick = { showPermissionsSheet = true },
+        )
+        OnboardingStep.Notifications -> NotificationsRationaleStepContent(
+          indexProgress = indexProgress,
+          onAllowNotificationsClick = onAllowNotificationsClick,
+          onSkipNotificationsClick = onSkipNotificationsClick,
+        )
       }
     }
   }
@@ -164,6 +148,444 @@ fun OnboardingScreen(
       PermissionsExplainerSheetContent(
         onDismiss = { showPermissionsSheet = false },
       )
+    }
+  }
+}
+
+@Composable
+private fun StepProgressBar(
+  filledSegments: Int,
+  totalSegments: Int,
+  modifier: Modifier = Modifier,
+) {
+  val colors = MaterialTheme.colorScheme
+  Row(
+    modifier = modifier
+      .fillMaxWidth()
+      .semantics { contentDescription = "Step $filledSegments of $totalSegments" },
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
+  ) {
+    repeat(totalSegments) { index ->
+      Box(
+        modifier = Modifier
+          .weight(1f)
+          .height(6.dp)
+          .background(
+            color = if (index < filledSegments) colors.primary else colors.surfaceContainerHigh,
+            shape = CircleShape,
+          ),
+      )
+    }
+  }
+}
+
+@Composable
+private fun StorageAccessStepContent(
+  showStepProgress: Boolean,
+  onGrantAccessClick: () -> Unit,
+  onLearnMoreClick: () -> Unit,
+) {
+  val colors = MaterialTheme.colorScheme
+  val typography = MaterialTheme.typography
+
+  Column(
+    modifier = Modifier
+      .fillMaxSize()
+      .padding(horizontal = 24.dp, vertical = 16.dp),
+  ) {
+    if (showStepProgress) {
+      StepProgressBar(
+        filledSegments = 1,
+        totalSegments = 2,
+        modifier = Modifier.padding(top = 8.dp, bottom = 8.dp),
+      )
+    }
+
+    Column(
+      modifier = Modifier
+        .weight(1f)
+        .fillMaxWidth()
+        .verticalScroll(rememberScrollState()),
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.Center,
+    ) {
+      OnboardingHeroIllustration()
+      Spacer(modifier = Modifier.height(24.dp))
+      if (showStepProgress) {
+        Text(
+          text = "STEP 1 OF 2 · STORAGE",
+          style = typography.labelMediumEmphasized,
+          color = colors.primary,
+          textAlign = TextAlign.Center,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+      }
+      Text(
+        text = "Allow access to your files",
+        style = typography.headlineLargeEmphasized,
+        textAlign = TextAlign.Center,
+      )
+      Spacer(modifier = Modifier.height(10.dp))
+      Text(
+        text = "Needed so you can browse folders and search across downloads, PDFs, and screenshots.",
+        style = typography.bodyLarge,
+        color = colors.onSurfaceVariant,
+        textAlign = TextAlign.Center,
+      )
+      Spacer(modifier = Modifier.height(28.dp))
+      PermissionRationaleCard(
+        iconRes = R.drawable.ic_folder_key,
+        iconContainerColor = colors.primary,
+        iconTint = colors.onPrimary,
+        title = "All files access",
+        description = "Browse, search, and organize files across your device storage.",
+      )
+      Spacer(modifier = Modifier.height(12.dp))
+      PermissionRationaleCard(
+        iconRes = R.drawable.ic_shield_check,
+        iconContainerColor = colors.primaryContainer,
+        iconTint = colors.onPrimaryContainer,
+        title = "Private on-device AI",
+        description = "Your files and extracted text stay on your device. Never uploaded.",
+      )
+    }
+
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(top = 12.dp, bottom = 4.dp),
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+      SfmPrimaryButton(
+        onClick = onGrantAccessClick,
+        modifier = Modifier
+          .fillMaxWidth()
+          .height(56.dp),
+      ) {
+        Text(
+          text = "Grant file access",
+          style = typography.titleMediumEmphasized,
+        )
+      }
+      TextButton(onClick = onLearnMoreClick) {
+        Text(
+          text = "Learn how permissions work",
+          style = typography.labelLargeEmphasized,
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun NotificationsRationaleStepContent(
+  indexProgress: IndexProgress,
+  onAllowNotificationsClick: () -> Unit,
+  onSkipNotificationsClick: () -> Unit,
+) {
+  val colors = MaterialTheme.colorScheme
+  val typography = MaterialTheme.typography
+
+  Column(
+    modifier = Modifier
+      .fillMaxSize()
+      .padding(horizontal = 24.dp, vertical = 16.dp),
+  ) {
+    StepProgressBar(
+      filledSegments = 2,
+      totalSegments = 2,
+      modifier = Modifier.padding(top = 8.dp, bottom = 8.dp),
+    )
+
+    Column(
+      modifier = Modifier
+        .weight(1f)
+        .fillMaxWidth()
+        .verticalScroll(rememberScrollState()),
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.Center,
+    ) {
+      LiveIndexingStatusPill(indexProgress = indexProgress)
+      Spacer(modifier = Modifier.height(24.dp))
+      NotificationPreviewStack()
+      Spacer(modifier = Modifier.height(28.dp))
+      Text(
+        text = "STEP 2 OF 2 · OPTIONAL",
+        style = typography.labelMediumEmphasized,
+        color = colors.primary,
+        textAlign = TextAlign.Center,
+      )
+      Spacer(modifier = Modifier.height(8.dp))
+      Text(
+        text = "Stay ahead,\nnever spammed.",
+        style = typography.headlineLargeEmphasized,
+        textAlign = TextAlign.Center,
+      )
+      Spacer(modifier = Modifier.height(10.dp))
+      Text(
+        text = "Get timely reminders for renewals, new duplicate copies, and background scan progress. " +
+          "No promos, ever.",
+        style = typography.bodyMedium,
+        color = colors.onSurfaceVariant,
+        textAlign = TextAlign.Center,
+      )
+      Spacer(modifier = Modifier.height(18.dp))
+      Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.largeIncreased,
+        color = colors.surfaceContainerLow,
+      ) {
+        Text(
+          text = buildAnnotatedString {
+            append("Skip for now and every alert still waits quietly inside your ")
+            withStyle(SpanStyle(color = colors.onSurface, fontWeight = FontWeight.Bold)) {
+              append("Now")
+            }
+            append(" tab.")
+          },
+          style = typography.bodySmall,
+          color = colors.onSurfaceVariant,
+          textAlign = TextAlign.Center,
+          modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+        )
+      }
+    }
+
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(top = 12.dp, bottom = 4.dp),
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+      SfmPrimaryButton(
+        onClick = onAllowNotificationsClick,
+        modifier = Modifier
+          .fillMaxWidth()
+          .height(56.dp),
+      ) {
+        Text(
+          text = "Allow notifications",
+          style = typography.titleMediumEmphasized,
+        )
+      }
+      TextButton(onClick = onSkipNotificationsClick) {
+        Text(
+          text = "Not now",
+          style = typography.labelLargeEmphasized,
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun LiveIndexingStatusPill(indexProgress: IndexProgress) {
+  val colors = MaterialTheme.colorScheme
+  val typography = MaterialTheme.typography
+  val isInspection = LocalInspectionMode.current
+  val shouldPulse = !isInspection && indexProgress !is IndexProgress.Completed
+  val dotAlpha = if (shouldPulse) {
+    val transition = rememberInfiniteTransition(label = "indexingDotPulse")
+    val animatedAlpha by transition.animateFloat(
+      initialValue = 1f,
+      targetValue = 0.35f,
+      animationSpec = infiniteRepeatable(
+        animation = tween(durationMillis = 900),
+        repeatMode = RepeatMode.Reverse,
+      ),
+      label = "indexingDotAlpha",
+    )
+    animatedAlpha
+  } else {
+    1f
+  }
+
+  Surface(
+    shape = CircleShape,
+    color = colors.primaryContainer,
+    contentColor = colors.onPrimaryContainer,
+  ) {
+    Row(
+      modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Box(
+        modifier = Modifier
+          .size(8.dp)
+          .alpha(dotAlpha)
+          .background(color = colors.primary, shape = CircleShape),
+      )
+      Text(
+        text = formatIndexingStatusPillText(indexProgress),
+        style = typography.labelMediumEmphasized,
+      )
+    }
+  }
+}
+
+@Composable
+private fun NotificationPreviewStack() {
+  val colors = MaterialTheme.colorScheme
+  val typography = MaterialTheme.typography
+  val shapes = MaterialTheme.shapes
+
+  Column(
+    modifier = Modifier.fillMaxWidth(),
+    horizontalAlignment = Alignment.CenterHorizontally,
+    verticalArrangement = Arrangement.spacedBy(10.dp),
+  ) {
+    Surface(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 10.dp),
+      shape = shapes.largeIncreased,
+      color = colors.surfaceContainerLowest,
+      border = BorderStroke(1.dp, colors.surfaceContainerHigh),
+      shadowElevation = 1.dp,
+    ) {
+      Column(
+        modifier = Modifier.padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Box(
+              modifier = Modifier
+                .size(20.dp)
+                .background(color = colors.primaryContainer, shape = CircleShape),
+              contentAlignment = Alignment.Center,
+            ) {
+              Icon(
+                painter = painterResource(id = R.drawable.ic_folder),
+                contentDescription = null,
+                tint = colors.onPrimaryContainer,
+                modifier = Modifier.size(12.dp),
+              )
+            }
+            Text(
+              text = "Semantic File Manager · now",
+              style = typography.labelSmallEmphasized,
+              color = colors.onSurfaceVariant,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+          Text(
+            text = "Stop",
+            style = typography.labelSmallEmphasized,
+            color = colors.primary,
+          )
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+          Text(
+            text = "Indexing local documents",
+            style = typography.titleSmallEmphasized,
+            color = colors.onSurface,
+          )
+          Text(
+            text = "Indexed 18 of 42 documents",
+            style = typography.bodySmall,
+            color = colors.onSurfaceVariant,
+          )
+        }
+        LinearProgressIndicator(
+          progress = { 0.44f },
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(5.dp),
+          color = colors.primary,
+          trackColor = colors.surfaceContainerHigh,
+          strokeCap = StrokeCap.Round,
+          gapSize = 0.dp,
+          drawStopIndicator = {},
+        )
+      }
+    }
+
+    Surface(
+      modifier = Modifier.fillMaxWidth(),
+      shape = shapes.largeIncreased,
+      color = colors.surfaceContainerLowest,
+      border = BorderStroke(1.5.dp, colors.tertiaryContainer),
+      shadowElevation = 4.dp,
+    ) {
+      Column(
+        modifier = Modifier.padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Box(
+              modifier = Modifier
+                .size(20.dp)
+                .background(color = colors.tertiaryContainer, shape = CircleShape),
+              contentAlignment = Alignment.Center,
+            ) {
+              Icon(
+                painter = painterResource(id = R.drawable.ic_onboarding_calendar),
+                contentDescription = null,
+                tint = colors.tertiary,
+                modifier = Modifier.size(12.dp),
+              )
+            }
+            Text(
+              text = "Deadline found · now",
+              style = typography.labelSmallEmphasized,
+              color = colors.onSurfaceVariant,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+          Box(
+            modifier = Modifier
+              .size(8.dp)
+              .background(color = colors.tertiary, shape = CircleShape),
+          )
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+          Text(
+            text = "Insurance renews Nov 15",
+            style = typography.titleMediumEmphasized,
+            color = colors.onSurface,
+          )
+          Text(
+            text = "in 3 weeks · policy-2026.pdf",
+            style = typography.bodySmall,
+            color = colors.onSurfaceVariant,
+          )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+          Text(
+            text = "Add to calendar",
+            style = typography.labelMediumEmphasized,
+            color = colors.primary,
+          )
+          Text(
+            text = "Open",
+            style = typography.labelMediumEmphasized,
+            color = colors.onSurfaceVariant,
+          )
+        }
+      }
     }
   }
 }
