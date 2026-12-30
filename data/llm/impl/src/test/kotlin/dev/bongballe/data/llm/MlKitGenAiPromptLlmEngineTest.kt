@@ -8,6 +8,8 @@ import com.google.mlkit.genai.common.GenAiException
 import dev.bongballe.libs.model.LlmAvailability
 import java.time.Duration
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -251,11 +253,150 @@ class MlKitGenAiPromptLlmEngineTest {
       val job = async { engine.generate("Slow prompt") }
       withTimeout(2_000L) { started.await() }
       engine.close()
-      assertThrows(LlmTransientException::class.java) {
-        runBlocking { job.await() }
+      val thrown = try {
+        job.await()
+        null
+      } catch (e: LlmTransientException) {
+        e
+      }
+      assertThat(thrown).isInstanceOf(LlmTransientException::class.java)
+    }
+    assertThat(client.closed).isTrue()
+    assertThat(client.closeCount.get()).isEqualTo(1)
+  }
+
+  @Test
+  fun close_waitsForAllInFlightGenerationsBeforeClosingClientOnce(): Unit = runBlocking {
+    val startedCount = AtomicInteger(0)
+    val firstStarted = CompletableDeferred<Unit>()
+    val secondStarted = CompletableDeferred<Unit>()
+    val firstGate = CompletableDeferred<Unit>()
+    val secondGate = CompletableDeferred<Unit>()
+
+    val client = FakePromptModelClient(
+      status = FeatureStatus.AVAILABLE,
+      onGenerate = { prompt, _ ->
+        val index = startedCount.incrementAndGet()
+        if (index == 1) {
+          firstStarted.complete(Unit)
+          withContext(NonCancellable) { firstGate.await() }
+        } else {
+          secondStarted.complete(Unit)
+          withContext(NonCancellable) { secondGate.await() }
+        }
+        prompt
+      },
+    )
+    val engine = MlKitGenAiPromptLlmEngine(clientFactory = { client })
+    withTimeout(5_000L) {
+      supervisorScope {
+        val firstJob = async { engine.generate("first") }
+        firstStarted.await()
+        val secondJob = async { engine.generate("second") }
+        secondStarted.await()
+
+        engine.close()
+        engine.close()
+        assertThat(client.closed).isFalse()
+
+        firstGate.complete(Unit)
+        val firstThrown = try {
+          firstJob.await()
+          null
+        } catch (e: LlmTransientException) {
+          e
+        }
+        assertThat(firstThrown).isInstanceOf(LlmTransientException::class.java)
+        assertThat(client.closed).isFalse()
+
+        secondGate.complete(Unit)
+        val secondThrown = try {
+          secondJob.await()
+          null
+        } catch (e: LlmTransientException) {
+          e
+        }
+        assertThat(secondThrown).isInstanceOf(LlmTransientException::class.java)
       }
     }
     assertThat(client.closed).isTrue()
+    assertThat(client.closeCount.get()).isEqualTo(1)
+  }
+
+  @Test
+  fun callerCancellation_propagatesCancellationWithoutClosingClient(): Unit = runBlocking {
+    val started = CompletableDeferred<Unit>()
+    val gate = CompletableDeferred<Unit>()
+    val client = FakePromptModelClient(
+      status = FeatureStatus.AVAILABLE,
+      onGenerate = { prompt, _ ->
+        if (prompt == "cancel-me") {
+          started.complete(Unit)
+          gate.await()
+        }
+        "ok:$prompt"
+      },
+    )
+    val engine = MlKitGenAiPromptLlmEngine(clientFactory = { client })
+    try {
+      withTimeout(5_000L) {
+        supervisorScope {
+          val job = async { engine.generate("cancel-me") }
+          started.await()
+          job.cancel()
+          val thrown = try {
+            job.await()
+            null
+          } catch (ce: CancellationException) {
+            ce
+          }
+          assertThat(thrown).isNotNull()
+        }
+        assertThat(client.closed).isFalse()
+        assertThat(engine.generate("next")).isEqualTo("ok:next")
+      }
+    } finally {
+      engine.close()
+    }
+    assertThat(client.closed).isTrue()
+    assertThat(client.closeCount.get()).isEqualTo(1)
+  }
+
+  @Test
+  fun close_completesSynchronouslyAcrossRepeatedConcurrentCloseRaces(): Unit = runBlocking {
+    repeat(50) {
+      val started = CompletableDeferred<Unit>()
+      val release = CompletableDeferred<Unit>()
+      val client = FakePromptModelClient(
+        status = FeatureStatus.AVAILABLE,
+        onGenerate = { _, _ ->
+          started.complete(Unit)
+          try {
+            release.await()
+            "late"
+          } finally {
+            withContext(NonCancellable) {}
+          }
+        },
+      )
+      val engine = MlKitGenAiPromptLlmEngine(clientFactory = { client })
+      withTimeout(5_000L) {
+        supervisorScope {
+          val job = async { engine.generate("Slow prompt") }
+          started.await()
+          engine.close()
+          val thrown = try {
+            job.await()
+            null
+          } catch (e: LlmTransientException) {
+            e
+          }
+          assertThat(thrown).isInstanceOf(LlmTransientException::class.java)
+        }
+      }
+      assertThat(client.closed).isTrue()
+      assertThat(client.closeCount.get()).isEqualTo(1)
+    }
   }
 
   private class FakePromptModelClient(
@@ -269,7 +410,10 @@ class MlKitGenAiPromptLlmEngineTest {
   ) : PromptModelClient {
     var downloadCount = 0
     var warmupCount = 0
+
+    @Volatile
     var closed = false
+    val closeCount = AtomicInteger(0)
 
     override suspend fun checkStatus(): Int = onCheckStatus()
 
@@ -293,6 +437,7 @@ class MlKitGenAiPromptLlmEngineTest {
 
     override fun close() {
       closed = true
+      closeCount.incrementAndGet()
     }
   }
 }

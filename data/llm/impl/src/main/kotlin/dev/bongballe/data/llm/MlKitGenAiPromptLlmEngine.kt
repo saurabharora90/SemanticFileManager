@@ -22,13 +22,15 @@ import kotlin.coroutines.coroutineContext
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import logcat.LogPriority
 import logcat.asLog
@@ -96,9 +98,10 @@ private class MlKitPromptModelClient(private val model: GenerativeModel) : Promp
  * GenAI Prompt API). Zero per-app model weights are bundled or downloaded into app storage.
  *
  * Coordinates client acquisition and teardown with a lock-free [AtomicReference] state machine,
- * single-flight [CompletableDeferred], and per-client [SupervisorJob] child scope so non-blocking
- * callers (`allowDownload = false`) never stall behind downloads and `close()` cancels in-flight
- * calls cleanly before releasing native handles.
+ * single-flight [CompletableDeferred], and per-client structured-concurrency lease ([Job] close
+ * signal + [SupervisorJob] drain barrier) so non-blocking callers (`allowDownload = false`) never
+ * stall behind downloads and `close()` cancels in-flight calls cleanly before releasing native
+ * handles.
  */
 @SingleIn(AppScope::class)
 @ContributesBinding(AppScope::class, binding = binding<LlmEngine>())
@@ -185,19 +188,16 @@ class MlKitGenAiPromptLlmEngine internal constructor(
     logcat(LogPriority.DEBUG) {
       "Gemini Nano generate started: promptChars=${prompt.length}, maxOutputTokens=$boundedMaxTokens"
     }
-    val deferred = loaded.scope.async {
+    val output = loaded.withLease(
+      onClosed = { ce ->
+        throw LlmTransientException("Gemini Nano client was closed during inference.", ce)
+      },
+    ) { client ->
       generateWithBudgetAndRetry(
-        client = loaded.client,
+        client = client,
         rawPrompt = prompt,
         requestedMaxOutputTokens = boundedMaxTokens,
       )
-    }
-    val output = try {
-      deferred.await()
-    } catch (ce: CancellationException) {
-      deferred.cancel(ce)
-      if (!coroutineContext.isActive) throw ce
-      throw LlmTransientException("Gemini Nano client was closed during inference.", ce)
     }
     logcat(LogPriority.INFO) {
       "Gemini Nano generate completed: model=${loaded.modelName}, outputChars=${output.length}, " +
@@ -216,16 +216,55 @@ class MlKitGenAiPromptLlmEngine internal constructor(
     }
   }
 
-  private class LoadedClient(val client: PromptModelClient, val modelName: String, ioContext: CoroutineContext) {
-    private val job = SupervisorJob()
-    val scope = CoroutineScope(job + ioContext)
+  private class LoadedClient(val client: PromptModelClient, val modelName: String) {
+    private val closeSignal = Job()
+    private val drainJob = SupervisorJob()
 
     init {
-      job.invokeOnCompletion { client.closeQuietly() }
+      drainJob.invokeOnCompletion { client.closeQuietly() }
+    }
+
+    suspend fun <T> withLease(
+      onClosed: (CancellationException) -> Nothing,
+      block: suspend (PromptModelClient) -> T,
+    ): T {
+      val lease = Job(parent = drainJob)
+      return try {
+        if (closeSignal.isCancelled) {
+          onClosed(CancellationException("Gemini Nano client was closed."))
+        }
+        coroutineScope {
+          val scopeJob = coroutineContext.job
+          val closeHandle = closeSignal.invokeOnCompletion { cause ->
+            if (cause != null) {
+              scopeJob.cancel(
+                cause as? CancellationException
+                  ?: CancellationException("Gemini Nano client was closed.", cause),
+              )
+            }
+          }
+          try {
+            ensureActive()
+            val result = block(client)
+            ensureActive()
+            result
+          } finally {
+            closeHandle.dispose()
+          }
+        }
+      } catch (ce: CancellationException) {
+        if (coroutineContext.isActive && closeSignal.isCancelled) {
+          onClosed(ce)
+        }
+        throw ce
+      } finally {
+        lease.complete()
+      }
     }
 
     fun close() {
-      job.cancel()
+      closeSignal.cancel()
+      drainJob.complete()
     }
   }
 
@@ -322,7 +361,7 @@ class MlKitGenAiPromptLlmEngine internal constructor(
       }
       val displayName = formatDisplayModelName(readBaseModelNameOrNull(client))
       logcat(LogPriority.INFO) { "Acquired Gemini Nano client: model=$displayName" }
-      val loaded = LoadedClient(client = client, modelName = displayName, ioContext = ioContext)
+      val loaded = LoadedClient(client = client, modelName = displayName)
       retained = true
       AcquireOutcome.Ready(loaded)
     } catch (ce: CancellationException) {

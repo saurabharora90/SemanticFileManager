@@ -22,13 +22,15 @@ import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import logcat.LogPriority
 import logcat.asLog
@@ -43,9 +45,10 @@ import logcat.logcat
  * [EmbeddingQuotaExceededException] so background workers pause instead of spin-retrying.
  *
  * Coordinates model acquisition and teardown with a lock-free [AtomicReference] state machine,
- * single-flight [CompletableDeferred], and per-model [SupervisorJob] child scope so non-blocking
- * callers (`allowDownload = false`) never stall behind downloads and `close()` waits for in-flight
- * inference coroutines to unwind before releasing native handles.
+ * single-flight [CompletableDeferred], and per-model structured-concurrency lease ([Job] close
+ * signal + [SupervisorJob] drain barrier) so non-blocking callers (`allowDownload = false`) never
+ * stall behind downloads and `close()` waits for in-flight inference coroutines to unwind before
+ * releasing native handles.
  *
  * Returns [EmbedderResolution.Unavailable] from [resolveDescriptor] on permanent incompatibility
  * or [targetDimension] mismatch, and [EmbedderResolution.TransientError] on transient AICore
@@ -189,20 +192,17 @@ class MlKitGenAiEmbedder internal constructor(
         is AcquireOutcome.QuotaExceeded -> throw outcome.exception
       }
       val taskConfig = task.toTaskConfig(title)
-      val deferred = loaded.scope.async {
+      val result = loaded.withLease(
+        onClosed = { ce ->
+          throw EmbedderTransientException("ML Kit GenAI EmbeddingModel was closed during inference.", ce)
+        },
+      ) { model ->
         embedWithBudgetAndRetry(
-          model = loaded.model,
+          model = model,
           rawText = text,
           taskConfig = taskConfig,
           outputDimension = loaded.requestedOutputDimension,
         )
-      }
-      val result = try {
-        deferred.await()
-      } catch (ce: CancellationException) {
-        deferred.cancel(ce)
-        if (!coroutineContext.isActive) throw ce
-        throw EmbedderTransientException("ML Kit GenAI EmbeddingModel was closed during inference.", ce)
       }
       val normalized = VectorMath.l2Normalize(result.embedding.vector)
       if (normalized.all { it == 0f } && normalized.isNotEmpty()) {
@@ -225,17 +225,55 @@ class MlKitGenAiEmbedder internal constructor(
     val model: EmbeddingModel,
     val descriptor: EmbedderDescriptor,
     val requestedOutputDimension: Int?,
-    ioContext: CoroutineContext,
   ) {
-    private val job = SupervisorJob()
-    val scope = CoroutineScope(job + ioContext)
+    private val closeSignal = Job()
+    private val drainJob = SupervisorJob()
 
     init {
-      job.invokeOnCompletion { model.closeQuietly() }
+      drainJob.invokeOnCompletion { model.closeQuietly() }
+    }
+
+    suspend fun <T> withLease(
+      onClosed: (CancellationException) -> Nothing,
+      block: suspend (EmbeddingModel) -> T,
+    ): T {
+      val lease = Job(parent = drainJob)
+      return try {
+        if (closeSignal.isCancelled) {
+          onClosed(CancellationException("ML Kit GenAI EmbeddingModel was closed."))
+        }
+        coroutineScope {
+          val scopeJob = coroutineContext.job
+          val closeHandle = closeSignal.invokeOnCompletion { cause ->
+            if (cause != null) {
+              scopeJob.cancel(
+                cause as? CancellationException
+                  ?: CancellationException("ML Kit GenAI EmbeddingModel was closed.", cause),
+              )
+            }
+          }
+          try {
+            ensureActive()
+            val result = block(model)
+            ensureActive()
+            result
+          } finally {
+            closeHandle.dispose()
+          }
+        }
+      } catch (ce: CancellationException) {
+        if (coroutineContext.isActive && closeSignal.isCancelled) {
+          onClosed(ce)
+        }
+        throw ce
+      } finally {
+        lease.complete()
+      }
     }
 
     fun close() {
-      job.cancel()
+      closeSignal.cancel()
+      drainJob.complete()
     }
   }
 
@@ -363,7 +401,6 @@ class MlKitGenAiEmbedder internal constructor(
         model = model,
         descriptor = EmbedderDescriptor(modelSignature = modelSignature, dimension = actualDimension),
         requestedOutputDimension = requestedDim,
-        ioContext = ioContext,
       )
       retained = true
       AcquireOutcome.Ready(loaded)
