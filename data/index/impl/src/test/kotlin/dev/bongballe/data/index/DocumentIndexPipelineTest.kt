@@ -12,9 +12,15 @@ import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.Dossier
 import dev.bongballe.libs.model.Insight
 import java.io.File
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Before
 import org.junit.Rule
@@ -571,5 +577,81 @@ class DocumentIndexPipelineTest {
     assertThat(hashCalls.count { it == "Documents/dup_a.bin" }).isEqualTo(1)
     assertThat(hashCalls.count { it == "Documents/dup_b.bin" }).isEqualTo(1)
     assertThat(store.getDocument(DocumentId("Documents/dup_a.bin"))?.metadata?.sha256).isNotNull()
+  }
+
+  @Test
+  fun observeInsightsAndDossiers_emitLiveUpdatesAndClearAllOnInjectedIoContext(): Unit = runBlocking {
+    val dispatchedOnIo = java.util.concurrent.atomic.AtomicInteger(0)
+    val ioExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+      Thread(runnable, "test-obx-io-thread")
+    }
+    val trackingDispatcher = object : CoroutineDispatcher() {
+      override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+        dispatchedOnIo.incrementAndGet()
+        ioExecutor.execute(block)
+      }
+    }
+    val liveDir = tempFolder.newFolder("objectbox_live_db")
+    val liveStore = ObjectBoxIndexStore(liveDir, trackingDispatcher)
+    val liveInsightRepo = DefaultInsightRepository(liveStore, trackingDispatcher)
+    val liveDossierRepo = DefaultDossierRepository(liveStore, trackingDispatcher)
+    try {
+      withTimeout(5_000L) {
+        val insightEmissions = Channel<List<Insight>>(Channel.UNLIMITED)
+        val dossierEmissions = Channel<List<Dossier>>(Channel.UNLIMITED)
+        val insightJob = launch {
+          liveInsightRepo.observeInsights(includeDismissed = true).collect { insightEmissions.trySend(it) }
+        }
+        val dossierJob = launch {
+          liveDossierRepo.observeDossiers().collect { dossierEmissions.trySend(it) }
+        }
+        try {
+          assertThat(insightEmissions.receive()).isEmpty()
+          assertThat(dossierEmissions.receive()).isEmpty()
+          assertThat(dispatchedOnIo.get()).isGreaterThan(0)
+
+          val docId = DocumentId("Documents/lease.pdf")
+          val insight = Insight.Deadline(
+            id = dev.bongballe.libs.model.InsightId("ins-live-1"),
+            status = dev.bongballe.libs.model.InsightStatus.NEW,
+            documentIds = listOf(docId),
+            createdAtEpochMillis = 1_000L,
+            title = "Lease renewal",
+            dueDateIso = "2027-09-01",
+            contextSnippet = "Lease expires",
+          )
+          liveStore.replaceInsights(listOf(insight))
+          val afterInsert = insightEmissions.receive()
+          assertThat(afterInsert.map { it.id }).containsExactly(insight.id)
+          assertThat(afterInsert.single().status).isEqualTo(dev.bongballe.libs.model.InsightStatus.NEW)
+
+          liveInsightRepo.updateStatus(insight.id, dev.bongballe.libs.model.InsightStatus.DISMISSED)
+          val afterStatus = insightEmissions.receive()
+          assertThat(afterStatus.single().status).isEqualTo(dev.bongballe.libs.model.InsightStatus.DISMISSED)
+
+          val created = liveDossierRepo.createDossier("Lease", listOf(docId))
+          val afterCreate = dossierEmissions.receive()
+          assertThat(afterCreate.map { it.name }).containsExactly("Lease")
+
+          liveDossierRepo.renameDossier(created.id, "Housing")
+          val afterRename = dossierEmissions.receive()
+          assertThat(afterRename.map { it.name }).containsExactly("Housing")
+
+          liveStore.clearAll()
+          assertThat(insightEmissions.receive()).isEmpty()
+          assertThat(dossierEmissions.receive()).isEmpty()
+        } finally {
+          withContext(NonCancellable) {
+            insightJob.cancel()
+            dossierJob.cancel()
+            insightJob.join()
+            dossierJob.join()
+          }
+        }
+      }
+    } finally {
+      liveStore.close()
+      ioExecutor.shutdownNow()
+    }
   }
 }
