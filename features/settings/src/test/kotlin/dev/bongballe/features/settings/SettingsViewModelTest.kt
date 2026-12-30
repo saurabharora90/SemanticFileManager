@@ -467,6 +467,10 @@ class SettingsViewModelTest {
     override suspend fun setOnboardingCompleted(completed: Boolean) {
       state.update { it.copy(onboardingCompleted = completed) }
     }
+
+    override suspend fun setLastStorageDigestNotifiedEpochMillis(epochMillis: Long) {
+      state.update { it.copy(lastStorageDigestNotifiedEpochMillis = epochMillis) }
+    }
   }
 
   private class FakeDocumentIndexer(

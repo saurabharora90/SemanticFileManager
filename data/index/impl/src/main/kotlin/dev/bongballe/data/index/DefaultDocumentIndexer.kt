@@ -771,8 +771,7 @@ internal constructor(
     // Recompute duplicate and storage savings insights from the current corpus, pruning stale ones.
     val duplicateGroups = duplicateDetector.detect(allDocs)
     val duplicateInsights = duplicateGroups.map { group ->
-      val sortedPaths = group.members.map { it.id.relativePath }.sorted().joinToString("|")
-      val id = InsightId("dup:${group.kind.name}:$sortedPaths")
+      val id = duplicateInsightId(group)
       val prev = existingById[id]
       Insight.Duplicate(
         id = id,
@@ -782,13 +781,16 @@ internal constructor(
         group = group,
       )
     }
+    val activeDuplicateInsights = duplicateInsights.filter {
+      it.status != InsightStatus.DISMISSED && it.status != InsightStatus.DONE
+    }
 
     val staleDocs = allDocs.filter { doc ->
       !doc.metadata.isTrashed &&
         doc.metadata.sizeBytes >= CleanupRepository.DEFAULT_LARGE_FILE_BYTES &&
         nowEpochMillis - doc.metadata.lastModifiedEpochMillis >= CleanupRepository.DEFAULT_STALE_DURATION_MILLIS
     }
-    val totalReclaimable = duplicateGroups.sumOf { it.reclaimableBytes }
+    val totalReclaimable = activeDuplicateInsights.sumOf { it.group.reclaimableBytes }
     val savingsInsight = if (totalReclaimable > 0L || staleDocs.isNotEmpty()) {
       val id = InsightId("savings:global")
       val prev = existingById[id]
@@ -796,13 +798,13 @@ internal constructor(
         id = id,
         status = prev?.status ?: InsightStatus.NEW,
         documentIds = (
-          duplicateGroups.flatMap { it.members.map { m -> m.id } } +
+          activeDuplicateInsights.flatMap { it.group.members.map { m -> m.id } } +
             staleDocs.map { it.metadata.id }
           ).distinct(),
         createdAtEpochMillis = prev?.createdAtEpochMillis ?: nowEpochMillis,
         notifiedAtEpochMillis = prev?.notifiedAtEpochMillis,
         reclaimableBytes = totalReclaimable,
-        duplicateGroupCount = duplicateGroups.size,
+        duplicateGroupCount = activeDuplicateInsights.size,
         staleFileCount = staleDocs.size,
       )
     } else {

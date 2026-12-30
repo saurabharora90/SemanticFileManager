@@ -16,4 +16,5 @@ data class UserPreferences(
   val duplicateAlertsEnabled: Boolean = true,
   val weeklyStorageDigestEnabled: Boolean = true,
   val onboardingCompleted: Boolean = false,
+  val lastStorageDigestNotifiedEpochMillis: Long? = null,
 )

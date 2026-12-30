@@ -98,6 +98,7 @@ class DefaultUserPreferencesRepositoryTest {
       repo.setDuplicateAlertsEnabled(false)
       repo.setWeeklyStorageDigestEnabled(false)
       repo.setOnboardingCompleted(true)
+      repo.setLastStorageDigestNotifiedEpochMillis(1_735_000_000_000L)
 
       val updated = repo.getPreferences()
       assertThat(updated.ocrEnabled).isFalse()
@@ -106,6 +107,7 @@ class DefaultUserPreferencesRepositoryTest {
       assertThat(updated.duplicateAlertsEnabled).isFalse()
       assertThat(updated.weeklyStorageDigestEnabled).isFalse()
       assertThat(updated.onboardingCompleted).isTrue()
+      assertThat(updated.lastStorageDigestNotifiedEpochMillis).isEqualTo(1_735_000_000_000L)
 
       closeScopes()
       val reloaded = createRepository()
