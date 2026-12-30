@@ -36,6 +36,7 @@ internal object SettingsTestFixtures {
     statsLoaded = true,
     localModel = formatLocalModelSummary(LlmAvailability.Ready(modelName = "Gemini Nano")),
     embedderStatus = EmbedderStatus.Ready(EmbedderDescriptor("embedding-gemma-256d", 256)),
+    debugVersionLabel = "Version 0.1.0 (1) · debug",
   )
 
   val unavailableUiState = SettingsUiState(

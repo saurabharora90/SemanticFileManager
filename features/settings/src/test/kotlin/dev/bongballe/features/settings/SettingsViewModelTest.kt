@@ -18,6 +18,7 @@ import dev.bongballe.data.index.DocumentIndexer
 import dev.bongballe.data.index.IndexSyncTrigger
 import dev.bongballe.data.llm.DocumentAskRepository
 import dev.bongballe.data.preferences.UserPreferencesRepository
+import dev.bongballe.libs.base.AppConfig
 import dev.bongballe.libs.model.AskAnswer
 import dev.bongballe.libs.model.DocumentComparison
 import dev.bongballe.libs.model.DocumentId
@@ -369,6 +370,24 @@ class SettingsViewModelTest {
     }
   }
 
+  @Test
+  fun debugBuild_exposesFormattedDebugVersionLabelInUiState() {
+    val vm = createViewModel(
+      appConfig = FakeAppConfig(isDebug = true, versionName = "0.2.3", versionCode = 7),
+    )
+
+    assertThat(vm.uiState.value.debugVersionLabel).isEqualTo("Version 0.2.3 (7) · debug")
+  }
+
+  @Test
+  fun releaseBuild_omitsDebugVersionLabelInUiState() {
+    val vm = createViewModel(
+      appConfig = FakeAppConfig(isDebug = false, versionName = "0.2.3", versionCode = 7),
+    )
+
+    assertThat(vm.uiState.value.debugVersionLabel).isNull()
+  }
+
   private val testScheduler
     get() = testDispatcher.scheduler
 
@@ -379,6 +398,7 @@ class SettingsViewModelTest {
     askRepo: FakeDocumentAskRepository = FakeDocumentAskRepository(),
     fileStorage: FakeFileStorageRepository = FakeFileStorageRepository(),
     textEmbedder: FakeTextEmbedder = FakeTextEmbedder(),
+    appConfig: AppConfig = FakeAppConfig(),
   ): SettingsViewModel = SettingsViewModel(
     userPreferencesRepository = prefs,
     documentIndexer = indexer,
@@ -390,10 +410,19 @@ class SettingsViewModelTest {
       override val externalStorageRoot: File get() = tempRoot
       override val trashDirectory: File get() = File(tempRoot, ".semantic_file_manager_trash")
     },
+    appConfig = appConfig,
     ioDispatcher = testDispatcher,
     appScope = appScope,
     autoLoad = true,
   )
+
+  private data class FakeAppConfig(
+    override val isDebug: Boolean = true,
+    override val applicationId: String = "dev.bongballe.semanticfilemanager.dev",
+    override val buildType: String = if (isDebug) "debug" else "release",
+    override val versionName: String = "0.1.0",
+    override val versionCode: Int = 1,
+  ) : AppConfig
 
   private class FakeUserPreferencesRepository(
     initial: UserPreferences = UserPreferences(),

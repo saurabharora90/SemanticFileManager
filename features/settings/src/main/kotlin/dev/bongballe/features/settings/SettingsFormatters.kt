@@ -1,6 +1,7 @@
 package dev.bongballe.features.settings
 
 import dev.bongballe.data.embedding.EmbedderStatus
+import dev.bongballe.libs.base.AppConfig
 import dev.bongballe.libs.model.LlmAvailability
 import java.text.NumberFormat
 import java.util.Locale
@@ -100,4 +101,9 @@ internal fun formatLocalModelSummary(availability: LlmAvailability): LocalModelS
     tone = LocalModelStatusTone.Error,
     availability = availability,
   )
+}
+
+internal fun formatDebugVersionLabel(appConfig: AppConfig): String? {
+  if (!appConfig.isDebug) return null
+  return "Version ${appConfig.versionName} (${appConfig.versionCode}) · ${appConfig.buildType}"
 }

@@ -75,6 +75,7 @@ class SettingsUiTest {
     composeTestRule.onNodeWithText("Deadline reminders").performScrollTo().performClick()
     composeTestRule.onNodeWithText("Duplicate alerts").performScrollTo().performClick()
     composeTestRule.onNodeWithText("Weekly storage digest").performScrollTo().performClick()
+    composeTestRule.onNodeWithText("Version 0.1.0 (1) · debug").performScrollTo().assertIsDisplayed()
 
     assertThat(openedNotificationSettings).isEqualTo(1)
     assertThat(ocrToggled).isFalse()
@@ -82,6 +83,30 @@ class SettingsUiTest {
     assertThat(deadlineToggled).isFalse()
     assertThat(duplicateToggled).isFalse()
     assertThat(digestToggled).isTrue()
+  }
+
+  @Test
+  fun settingsScreen_hidesVersionFooterWhenDebugVersionLabelIsNull() {
+    composeTestRule.setContentWithTheme {
+      SettingsScreenContent(
+        uiState = SettingsTestFixtures.readyUiState.copy(debugVersionLabel = null),
+        notificationsGranted = true,
+        onBack = {},
+        onOpenNotificationSettings = {},
+        onOpenLocalAiModel = {},
+        onOcrEnabledChange = {},
+        onSmartDossierLabelsChange = {},
+        onOpenIndexInspector = {},
+        onOpenExcludedFolders = {},
+        onOpenWipeIndex = {},
+        onDeadlineRemindersChange = {},
+        onDuplicateAlertsChange = {},
+        onWeeklyStorageDigestChange = {},
+      )
+    }
+
+    assertThat(composeTestRule.onAllNodesWithText("Version ", substring = true).fetchSemanticsNodes())
+      .isEmpty()
   }
 
   @Test

@@ -11,6 +11,7 @@ import dev.bongballe.data.index.DocumentIndexer
 import dev.bongballe.data.index.IndexSyncTrigger
 import dev.bongballe.data.llm.DocumentAskRepository
 import dev.bongballe.data.preferences.UserPreferencesRepository
+import dev.bongballe.libs.base.AppConfig
 import dev.bongballe.libs.base.DispatcherType
 import dev.bongballe.libs.base.qualifier.WithDispatcherType
 import dev.bongballe.libs.base.qualifier.WithScope
@@ -46,6 +47,7 @@ class SettingsViewModel internal constructor(
   private val textEmbedder: TextEmbedder,
   private val fileStorage: FileStorageRepository,
   private val storageRootProvider: StorageRootProvider,
+  private val appConfig: AppConfig,
   private val ioDispatcher: CoroutineDispatcher,
   private val appScope: CoroutineScope,
   private val autoLoad: Boolean,
@@ -60,6 +62,7 @@ class SettingsViewModel internal constructor(
     textEmbedder: TextEmbedder,
     fileStorage: FileStorageRepository,
     storageRootProvider: StorageRootProvider,
+    appConfig: AppConfig,
     @WithDispatcherType(DispatcherType.IO) ioDispatcher: CoroutineDispatcher,
     @WithScope(AppScope::class) appScope: CoroutineScope,
   ) : this(
@@ -70,13 +73,16 @@ class SettingsViewModel internal constructor(
     textEmbedder = textEmbedder,
     fileStorage = fileStorage,
     storageRootProvider = storageRootProvider,
+    appConfig = appConfig,
     ioDispatcher = ioDispatcher,
     appScope = appScope,
     autoLoad = true,
   )
 
   private val snackbarIds = AtomicLong(1L)
-  private val _uiState = MutableStateFlow(SettingsUiState())
+  private val _uiState = MutableStateFlow(
+    SettingsUiState(debugVersionLabel = formatDebugVersionLabel(appConfig)),
+  )
   val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
 
   private var lastProgress: IndexProgress = IndexProgress.Idle
