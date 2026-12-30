@@ -187,6 +187,12 @@ internal fun FoldersLensList(
       item(key = "header_folders") {
         SectionHeaderRow(
           title = "Folders",
+          trailingContent = {
+            SortOrderSelector(
+              sortOrder = sortOrder,
+              onSortSelect = onSortSelect,
+            )
+          },
           modifier = Modifier.animateItem(
             fadeInSpec = motion.defaultEffectsSpec(),
             placementSpec = motion.defaultSpatialSpec(),
@@ -246,9 +252,18 @@ internal fun FoldersLensList(
     }
     if (files.isNotEmpty()) {
       item(key = "header_files") {
-        FilesSectionHeaderWithSort(
-          sortOrder = sortOrder,
-          onSortSelect = onSortSelect,
+        SectionHeaderRow(
+          title = "Files",
+          trailingContent = if (folders.isEmpty()) {
+            {
+              SortOrderSelector(
+                sortOrder = sortOrder,
+                onSortSelect = onSortSelect,
+              )
+            }
+          } else {
+            null
+          },
           modifier = Modifier
             .padding(top = if (folders.isNotEmpty()) 8.dp else 0.dp)
             .animateItem(
@@ -329,15 +344,17 @@ internal fun FoldersLensList(
 internal fun SectionHeaderRow(
   title: String,
   modifier: Modifier = Modifier,
+  trailingContent: (@Composable () -> Unit)? = null,
 ) {
   SfmSectionHeader(
     title = { SfmSectionHeaderDefaults.Title(title) },
     modifier = modifier,
+    trailingContent = trailingContent,
   )
 }
 
 @Composable
-private fun FilesSectionHeaderWithSort(
+private fun SortOrderSelector(
   sortOrder: FilesSortOrder,
   onSortSelect: (FilesSortOrder) -> Unit,
   modifier: Modifier = Modifier,
@@ -347,64 +364,52 @@ private fun FilesSectionHeaderWithSort(
   val motion = MaterialTheme.motionScheme
   var expanded by remember { mutableStateOf(false) }
 
-  Row(
-    modifier = modifier.fillMaxWidth(),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.SpaceBetween,
-  ) {
-    Text(
-      text = "Files",
-      style = typography.titleSmallEmphasized,
-      color = colors.onSurfaceVariant,
-      modifier = Modifier.padding(horizontal = 4.dp),
-    )
-    Box {
-      Surface(
-        onClick = { expanded = true },
-        shape = CircleShape,
-        color = colors.surfaceContainerHigh,
-        contentColor = colors.onSurface,
+  Box(modifier = modifier) {
+    Surface(
+      onClick = { expanded = true },
+      shape = CircleShape,
+      color = colors.surfaceContainerHigh,
+      contentColor = colors.onSurface,
+    ) {
+      Row(
+        modifier = Modifier
+          .animateContentSize(motion.fastSpatialSpec())
+          .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
       ) {
-        Row(
-          modifier = Modifier
-            .animateContentSize(motion.fastSpatialSpec())
-            .padding(horizontal = 10.dp, vertical = 5.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-          Icon(
-            painter = painterResource(id = R.drawable.ic_files_sort),
-            contentDescription = null,
-            modifier = Modifier.size(14.dp),
-          )
-          AnimatedContent(
-            targetState = sortOrder,
-            transitionSpec = { fadeIn(motion.fastEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec()) },
-            label = "sortLabel",
-          ) { order ->
-            Text(text = order.label, style = typography.labelMediumEmphasized)
-          }
+        Icon(
+          painter = painterResource(id = R.drawable.ic_files_sort),
+          contentDescription = null,
+          modifier = Modifier.size(14.dp),
+        )
+        AnimatedContent(
+          targetState = sortOrder,
+          transitionSpec = { fadeIn(motion.fastEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec()) },
+          label = "sortLabel",
+        ) { order ->
+          Text(text = order.label, style = typography.labelMediumEmphasized)
         }
       }
-      DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-        FilesSortOrder.entries.forEach { order ->
-          DropdownMenuItem(
-            text = { Text(order.label) },
-            onClick = {
-              expanded = false
-              onSortSelect(order)
-            },
-            leadingIcon = {
-              if (order == sortOrder) {
-                Icon(
-                  painter = painterResource(id = R.drawable.ic_files_check),
-                  contentDescription = null,
-                  modifier = Modifier.size(18.dp),
-                )
-              }
-            },
-          )
-        }
+    }
+    DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+      FilesSortOrder.entries.forEach { order ->
+        DropdownMenuItem(
+          text = { Text(order.label) },
+          onClick = {
+            expanded = false
+            onSortSelect(order)
+          },
+          leadingIcon = {
+            if (order == sortOrder) {
+              Icon(
+                painter = painterResource(id = R.drawable.ic_files_check),
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+              )
+            }
+          },
+        )
       }
     }
   }
@@ -472,8 +477,9 @@ internal fun FolderListRow(
   val typography = MaterialTheme.typography
   val motion = MaterialTheme.motionScheme
   val countLabel = item.childCount?.let { count -> if (count == 1) "1 item" else "$count items" }
+  val sizeLabel = item.sizeBytes?.let(::formatByteSize)
   val dateLabel = formatRelativeDate(item.lastModifiedEpochMillis, nowEpochMillis)
-  val subtitle = listOfNotNull(countLabel, dateLabel).joinToString(" · ")
+  val subtitle = listOfNotNull(countLabel, sizeLabel, dateLabel).joinToString(" · ")
   val containerColor by animateColorAsState(
     targetValue = if (isSelected) colors.primaryContainer else colors.surfaceContainerLow,
     animationSpec = motion.fastEffectsSpec(),
@@ -554,6 +560,7 @@ internal fun FolderListRow(
           style = typography.bodySmall,
           color = subtitleColor,
           maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
         )
       }
       AnimatedVisibility(
@@ -595,8 +602,9 @@ internal fun FolderGridCard(
   val typography = MaterialTheme.typography
   val motion = MaterialTheme.motionScheme
   val countLabel = item.childCount?.let { count -> if (count == 1) "1 item" else "$count items" }
+  val sizeLabel = item.sizeBytes?.let(::formatByteSize)
+  val primaryMeta = listOfNotNull(countLabel, sizeLabel).joinToString(" · ")
   val dateLabel = formatRelativeDate(item.lastModifiedEpochMillis, nowEpochMillis)
-  val subtitle = listOfNotNull(countLabel, dateLabel).joinToString(" · ")
   val containerColor by animateColorAsState(
     targetValue = if (isSelected) colors.primaryContainer else colors.surfaceContainerLow,
     animationSpec = motion.fastEffectsSpec(),
@@ -685,13 +693,24 @@ internal fun FolderGridCard(
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
       )
-      Text(
-        text = subtitle,
-        style = typography.bodySmall,
-        color = subtitleColor,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-      )
+      Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        if (primaryMeta.isNotEmpty()) {
+          Text(
+            text = primaryMeta,
+            style = typography.bodySmall,
+            color = subtitleColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+        Text(
+          text = dateLabel,
+          style = typography.bodySmall,
+          color = subtitleColor,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
     }
   }
 }
@@ -713,7 +732,7 @@ internal fun FileListRow(
   val typography = MaterialTheme.typography
   val motion = MaterialTheme.motionScheme
   val dateLabel = formatRelativeDate(item.lastModifiedEpochMillis, nowEpochMillis)
-  val subtitle = "${formatByteSize(item.sizeBytes)} · $dateLabel"
+  val subtitle = listOfNotNull(item.sizeBytes?.let(::formatByteSize), dateLabel).joinToString(" · ")
   val containerColor by animateColorAsState(
     targetValue = if (isSelected) colors.primaryContainer else colors.surfaceContainerLow,
     animationSpec = motion.fastEffectsSpec(),
@@ -911,10 +930,11 @@ internal fun FileGridCard(
         overflow = TextOverflow.Ellipsis,
       )
       Text(
-        text = "${formatByteSize(item.sizeBytes)} · $dateLabel",
+        text = listOfNotNull(item.sizeBytes?.let(::formatByteSize), dateLabel).joinToString(" · "),
         style = typography.bodySmall,
         color = subtitleColor,
         maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
       )
       item.badge?.let { badge -> SemanticFileBadgePill(badge = badge) }
     }
@@ -932,11 +952,12 @@ internal fun FileThumbnailOrIcon(
   val visualKind = remember(item.name, item.documentType) {
     FileVisualKind.resolve(item.name, item.documentType)
   }
-  val fileExists = remember(item.file, item.lastModifiedEpochMillis, item.sizeBytes) {
+  val sizeBytes = item.sizeBytes ?: 0L
+  val fileExists = remember(item.file, item.lastModifiedEpochMillis, sizeBytes) {
     item.file.exists()
   }
   val showAsyncPreview = !isPreview && visualKind.supportsThumbnailPreview && fileExists
-  var previewLoaded by remember(item.relativePath, item.lastModifiedEpochMillis, item.sizeBytes) {
+  var previewLoaded by remember(item.relativePath, item.lastModifiedEpochMillis, sizeBytes) {
     mutableStateOf(false)
   }
   val borderModifier = if (previewLoaded && visualKind.isDocumentPaperPreview) {
@@ -957,7 +978,7 @@ internal fun FileThumbnailOrIcon(
     )
     if (showAsyncPreview) {
       val context = LocalContext.current
-      val request = remember(context, item.file, visualKind, item.lastModifiedEpochMillis, item.sizeBytes) {
+      val request = remember(context, item.file, visualKind, item.lastModifiedEpochMillis, sizeBytes) {
         val data: Any = if (visualKind == FileVisualKind.IMAGE) {
           item.file
         } else {
@@ -965,11 +986,11 @@ internal fun FileThumbnailOrIcon(
             file = item.file,
             kind = visualKind,
             lastModifiedEpochMillis = item.lastModifiedEpochMillis,
-            sizeBytes = item.sizeBytes,
+            sizeBytes = sizeBytes,
           )
         }
         val cacheKey =
-          "preview:${visualKind.name}:${item.file.absolutePath}:${item.lastModifiedEpochMillis}:${item.sizeBytes}"
+          "preview:${visualKind.name}:${item.file.absolutePath}:${item.lastModifiedEpochMillis}:$sizeBytes"
         ImageRequest.Builder(context)
           .data(data)
           .memoryCacheKey(cacheKey)

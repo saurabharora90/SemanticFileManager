@@ -59,7 +59,7 @@ data class FileEntryItem(
   val name: String,
   val isDirectory: Boolean,
   val documentType: DocumentType,
-  val sizeBytes: Long,
+  val sizeBytes: Long?,
   val childCount: Int?,
   val lastModifiedEpochMillis: Long,
   val parentLabel: String,

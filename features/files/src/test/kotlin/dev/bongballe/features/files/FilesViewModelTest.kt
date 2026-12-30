@@ -36,6 +36,7 @@ import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -858,6 +859,232 @@ class FilesViewModelTest {
     assertThat(fakeDossiers.dossiersFlow.value.single().documentIds).containsExactly(lease.documentId)
   }
 
+  @Test
+  fun computeFolderSizes_accumulatesAncestorsIgnoresRootAndZeroByteFiles() {
+    assertThat(computeFolderSizes(emptyList())).isEmpty()
+
+    val docs = listOf(
+      DocumentMetadata(DocumentId("root.txt"), "root.txt", DocumentType.TEXT, 50L, nowMillis),
+      DocumentMetadata(DocumentId("Empty/zero.txt"), "zero.txt", DocumentType.TEXT, 0L, nowMillis),
+      DocumentMetadata(DocumentId("Docs/a.pdf"), "a.pdf", DocumentType.PDF, 100L, nowMillis),
+      DocumentMetadata(DocumentId("Docs/Sub/b.pdf"), "b.pdf", DocumentType.PDF, 250L, nowMillis),
+      DocumentMetadata(DocumentId("Docs/Sub/Deep/c.pdf"), "c.pdf", DocumentType.PDF, 150L, nowMillis),
+      DocumentMetadata(DocumentId("Docs/Sub/d.txt"), "d.txt", DocumentType.TEXT, 40L, nowMillis),
+    )
+
+    assertThat(computeFolderSizes(docs)).containsExactly(
+      "Docs",
+      540L,
+      "Docs/Sub",
+      440L,
+      "Docs/Sub/Deep",
+      150L,
+    )
+  }
+
+  @Test
+  fun folderSizes_computesRecursiveSizesEmptyZeroAndNullForExcludedDirs() {
+    File(storageRoot, "EmptyFolder").mkdirs()
+    File(storageRoot, "Android/media/com.app").mkdirs()
+    File(storageRoot, "Android/media/com.app/photo.jpg").writeText("1234567890")
+    File(storageRoot, "Android/data/com.secret").mkdirs()
+    File(storageRoot, "Android/data/com.secret/hidden.bin").writeText("secret")
+    File(storageRoot, "Android/obb/com.game").mkdirs()
+    File(storageRoot, "Android/obb/com.game/patch.obb").writeText("obbdata")
+
+    val vm = createViewModel()
+    settle()
+
+    val expectedDownload = "lease content".length + "policy copy".length + "notes".length
+    val rootFolders = vm.uiState.value.folders.associateBy { it.name }
+    assertThat(rootFolders["Download"]?.sizeBytes).isEqualTo(expectedDownload.toLong())
+    assertThat(rootFolders["Documents"]?.sizeBytes).isEqualTo("policy original".length.toLong())
+    assertThat(rootFolders["Pictures"]?.sizeBytes).isEqualTo("png bytes".length.toLong())
+    assertThat(rootFolders["EmptyFolder"]?.sizeBytes).isEqualTo(0L)
+    assertThat(rootFolders["Android"]?.sizeBytes).isEqualTo("1234567890".length.toLong())
+
+    vm.navigateToDirectory(File(storageRoot, "Android"))
+    settle()
+
+    val androidFolders = vm.uiState.value.folders.associateBy { it.name }
+    assertThat(androidFolders["media"]?.sizeBytes).isEqualTo("1234567890".length.toLong())
+    assertThat(androidFolders["data"]?.sizeBytes).isNull()
+    assertThat(androidFolders["obb"]?.sizeBytes).isNull()
+  }
+
+  @Test
+  fun folderSizes_stayNullWhileScanPendingAndPopulateAndResortWhenScanCompletes() {
+    File(storageRoot, "EmptyFolder").mkdirs()
+    File(storageRoot, "Documents/Policy_Original.pdf").writeText("a".repeat(200))
+    File(storageRoot, "Pictures/Screenshots/Ticket.png").writeText("b".repeat(500))
+    val scanGate = CompletableDeferred<Unit>()
+    fakeStorage.onBeforeScan = { scanGate.await() }
+
+    val vm = createViewModel()
+    settle()
+
+    // While scan is suspended, non-empty folders omit size instead of flashing 0 B.
+    val pendingFolders = vm.uiState.value.folders.associateBy { it.name }
+    assertThat(pendingFolders["Download"]?.sizeBytes).isNull()
+    assertThat(pendingFolders["Documents"]?.sizeBytes).isNull()
+    assertThat(pendingFolders["EmptyFolder"]?.sizeBytes).isEqualTo(0L)
+
+    val documentsBefore = pendingFolders.getValue("Documents")
+    vm.openDetailsDialog(documentsBefore)
+    vm.setSortOrder(FilesSortOrder.LARGEST)
+
+    scanGate.complete(Unit)
+    settle()
+
+    assertThat(vm.uiState.value.folders.map { it.name })
+      .containsExactly("Pictures", "Documents", "Download", "EmptyFolder")
+      .inOrder()
+    assertThat(vm.uiState.value.detailsTarget?.sizeBytes).isEqualTo(200L)
+
+    // Verify an open action sheet also receives the resolved folder size when the scan finishes.
+    val sheetScanGate = CompletableDeferred<Unit>()
+    fakeStorage.onBeforeScan = { sheetScanGate.await() }
+    val sheetVm = createViewModel()
+    settle()
+    val downloadBefore = sheetVm.uiState.value.folders.first { it.name == "Download" }
+    assertThat(downloadBefore.sizeBytes).isNull()
+    sheetVm.openActionSheet(downloadBefore)
+
+    sheetScanGate.complete(Unit)
+    settle()
+
+    val expectedDownload = ("lease content".length + "policy copy".length + "notes".length).toLong()
+    assertThat(sheetVm.uiState.value.actionSheetItem?.sizeBytes).isEqualTo(expectedDownload)
+  }
+
+  @Test
+  fun folderSorting_followsNameNewestAndLargestWithNullsLastAndPersistsAcrossNavigation() {
+    File(storageRoot, "EmptyFolder").mkdirs()
+    File(storageRoot, "Android/data").mkdirs()
+    File(storageRoot, "Android/obb").mkdirs()
+    File(storageRoot, "Android/z_empty").mkdirs()
+    File(storageRoot, "Documents/Policy_Original.pdf").writeText("x".repeat(300))
+    File(storageRoot, "Pictures/Screenshots/Ticket.png").writeText("y".repeat(600))
+    File(storageRoot, "Download/Tax Returns/sub.txt").writeText("z".repeat(40))
+    File(storageRoot, "Download/Receipts").mkdirs()
+
+    val rootDir = storageRoot
+    File(rootDir, "Pictures").setLastModified(1_000L)
+    File(rootDir, "Download").setLastModified(5_000L)
+    File(rootDir, "Documents").setLastModified(5_000L)
+    File(rootDir, "EmptyFolder").setLastModified(3_000L)
+    File(rootDir, "Android").setLastModified(2_000L)
+
+    val vm = createViewModel()
+    settle()
+
+    // Default NAME sort.
+    assertThat(vm.uiState.value.folders.map { it.name })
+      .containsExactly("Android", "Documents", "Download", "EmptyFolder", "Pictures")
+      .inOrder()
+
+    // NEWEST sort with alphabetical tie-breaker (Documents before Download).
+    vm.setSortOrder(FilesSortOrder.NEWEST)
+    assertThat(vm.uiState.value.folders.map { it.name })
+      .containsExactly("Documents", "Download", "EmptyFolder", "Android", "Pictures")
+      .inOrder()
+
+    // LARGEST sort places known sizes descending and breaks 0L ties alphabetically (Android before EmptyFolder).
+    vm.setSortOrder(FilesSortOrder.LARGEST)
+    assertThat(vm.uiState.value.folders.map { it.name })
+      .containsExactly("Pictures", "Documents", "Download", "Android", "EmptyFolder")
+      .inOrder()
+
+    // Navigating into Android keeps LARGEST and sorts 0L (z_empty) before null excluded dirs (data, obb).
+    vm.navigateToDirectory(File(storageRoot, "Android"))
+    settle()
+    assertThat(vm.uiState.value.folders.map { it.name }).containsExactly("z_empty", "data", "obb").inOrder()
+    val androidByName = vm.uiState.value.folders.associateBy { it.name }
+    assertThat(androidByName["z_empty"]?.sizeBytes).isEqualTo(0L)
+    assertThat(androidByName["data"]?.sizeBytes).isNull()
+    assertThat(androidByName["obb"]?.sizeBytes).isNull()
+
+    // Navigating into Download keeps LARGEST (Tax Returns 40 B before Receipts 0 B).
+    vm.navigateToDirectory(File(storageRoot, "Download"))
+    settle()
+    assertThat(vm.uiState.value.folders.map { it.name }).containsExactly("Tax Returns", "Receipts").inOrder()
+  }
+
+  @Test
+  fun trashAndRestore_propagateOptimisticFolderSizeAndUpdateParentFolderSize() {
+    val nestedFile = File(storageRoot, "Download/Tax Returns/return-2026.txt").apply {
+      writeText("tax return data")
+    }
+    val expectedSize = nestedFile.length()
+    val writeStarted = CountDownLatch(1)
+    val allowWriteToFinish = CountDownLatch(1)
+    val writeFinished = CountDownLatch(1)
+    val restoreFinished = CountDownLatch(1)
+    fakeStorage.onBeforeTrash = {
+      writeStarted.countDown()
+      check(allowWriteToFinish.await(5, TimeUnit.SECONDS)) { "Timed out waiting for folder trash" }
+    }
+    fakeStorage.onAfterTrash = { writeFinished.countDown() }
+    fakeStorage.onAfterRestore = { restoreFinished.countDown() }
+
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    try {
+      val vm = createViewModel(appScope = appScope)
+      vm.navigateToDirectory(File(storageRoot, "Download"))
+      settle()
+
+      val taxFolder = vm.uiState.value.folders.first { it.name == "Tax Returns" }
+      assertThat(taxFolder.sizeBytes).isEqualTo(expectedSize)
+
+      vm.trashItem(taxFolder)
+      assertThat(writeStarted.await(5, TimeUnit.SECONDS)).isTrue()
+      assertThat(vm.uiState.value.trashedItems.single().document.sizeBytes).isEqualTo(expectedSize)
+
+      allowWriteToFinish.countDown()
+      assertThat(writeFinished.await(5, TimeUnit.SECONDS)).isTrue()
+      val trashDeadline = System.currentTimeMillis() + 5_000L
+      while (vm.uiState.value.snackbarEvent == null && System.currentTimeMillis() < trashDeadline) {
+        settle()
+        Thread.sleep(10L)
+      }
+      val folderUndo = vm.uiState.value.snackbarEvent as FilesSnackbarEvent.UndoTrash
+      vm.undoTrash(folderUndo.trashedItems)
+      assertThat(restoreFinished.await(5, TimeUnit.SECONDS)).isTrue()
+      val restoreDeadline = System.currentTimeMillis() + 5_000L
+      while (
+        vm.uiState.value.folders.none { it.name == "Tax Returns" } &&
+        System.currentTimeMillis() < restoreDeadline
+      ) {
+        settle()
+        Thread.sleep(10L)
+      }
+      assertThat(vm.uiState.value.folders.first { it.name == "Tax Returns" }.sizeBytes).isEqualTo(expectedSize)
+    } finally {
+      allowWriteToFinish.countDown()
+      appScope.cancel()
+    }
+
+    // Trashing a nested file from Types immediately updates the parent folder size in uiState.folders.
+    val parentVm = createViewModel()
+    settle()
+    val initialPicturesSize = parentVm.uiState.value.folders.first { it.name == "Pictures" }.sizeBytes
+    assertThat(initialPicturesSize).isEqualTo("png bytes".length.toLong())
+
+    parentVm.selectLens(FilesLens.TYPES)
+    parentVm.selectType(FileTypeCategory.IMAGES)
+    settle()
+    val ticket = parentVm.uiState.value.typeFiles.single { it.name == "Ticket.png" }
+    parentVm.trashItem(ticket)
+    settle()
+
+    assertThat(parentVm.uiState.value.folders.first { it.name == "Pictures" }.sizeBytes).isEqualTo(0L)
+    val ticketUndo = parentVm.uiState.value.snackbarEvent as FilesSnackbarEvent.UndoTrash
+    parentVm.undoTrash(ticketUndo.trashedItems)
+    settle()
+    assertThat(parentVm.uiState.value.folders.first { it.name == "Pictures" }.sizeBytes)
+      .isEqualTo("png bytes".length.toLong())
+  }
+
   private class FakeInsightRepository : InsightRepository {
     val insightsFlow = MutableStateFlow<List<Insight>>(emptyList())
     override fun observeInsights(includeDismissed: Boolean): Flow<List<Insight>> = insightsFlow
@@ -1156,6 +1383,7 @@ class FilesViewModelTest {
   private class TempDirFileStorageRepository(private val root: File, private val trashDir: File) :
     FileStorageRepository {
     private val trashed = LinkedHashMap<DocumentId, Pair<TrashedDocument, File>>()
+    var onBeforeScan: (suspend () -> Unit)? = null
     var onBeforeTrash: ((DocumentId) -> Unit)? = null
     var onAfterTrash: ((DocumentId) -> Unit)? = null
     var onBeforeRestore: ((DocumentId) -> Unit)? = null
@@ -1164,6 +1392,7 @@ class FilesViewModelTest {
     var onAfterPurge: (() -> Unit)? = null
 
     override suspend fun scanDocuments(excludedRelativeDirs: Set<String>): List<DocumentMetadata> {
+      onBeforeScan?.invoke()
       val rootCanon = root.canonicalFile
       val results = mutableListOf<DocumentMetadata>()
       rootCanon.walkTopDown()
