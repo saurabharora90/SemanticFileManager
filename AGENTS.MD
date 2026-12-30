@@ -59,14 +59,26 @@ Module names will evolve as the project grows. Follow these layer responsibiliti
 - **Fakes only, no mocks:** Never use mocking libraries. Use real implementations (e.g., real in-memory/temp-dir DB in JVM tests) and deterministic fakes at ML or platform boundaries.
 - **Functional tests only:** Every test must verify real functional behavior or invariants that matter to the app. Do not write tautological, wiring-only, or inventory tests (such as asserting that a hardcoded list of models all expose a serializer) that break or require maintenance every time a class is added without catching real bugs.
 
-## Stacked PRs (`gh stack`)
+## Pull Requests
+
+Opening or pushing to a PR is not complete until CI is green and the PR has no merge conflicts. Never hand back to the user right after running `gh pr create` or `git push` while checks are still queued, running, failing, or unverified.
+
+### CI Monitoring and Mergeability
+
+- **Wait for the latest commit's CI checks to finish:** After opening or updating a PR targeting `main`, wait for GitHub to register the `PR Checks` (`build`) workflow run for the latest pushed `headRefOid` (check `gh run list --branch <headRefName> --commit <headRefOid> --json databaseId,status,conclusion`), then monitor it to completion with `gh pr checks <pr> --watch -i 20`. Do not treat an empty check list right after a push, or stale green checks from an earlier commit, as passing CI. Full CI runs can take several minutes, so run watch/polling in the background instead of timing out early.
+- **Fix CI failures end-to-end:** If any check fails, inspect the failure logs with `gh run view <run-id> --log-failed` (and download `lint-reports`, `roborazzi-reports`, or `roborazzi-failures` artifacts via `gh run download <run-id>` when needed), fix the root cause (Spotless formatting, Android Lint, Detekt, Dependency Guard baselines, unit tests, or Roborazzi screenshot baselines), push the fix, and repeat monitoring until all checks pass.
+- **Confirm zero merge conflicts before handoff:** After CI passes, query `gh pr view <pr> --json number,baseRefName,headRefOid,mergeable,mergeStateStatus`. If `mergeable` is `UNKNOWN`, wait a few seconds and re-check until GitHub finishes computing it. Never hand back a PR in `CONFLICTING` or `DIRTY` state: rebase onto the latest base branch (`git fetch origin && git rebase origin/<base>`, never merge `main` into the feature branch since `main` requires linear history), re-run affected local checks, push with `--force-with-lease`, and wait for the new CI run to go green.
+- **Stacked PRs targeting non-`main` branches:** `.github/workflows/ci.yml` triggers on `pull_request` targeting `main`, so monitor CI to green on the bottom PR targeting `main` (and on any upper PR once it is rebased onto `main`), while confirming every open PR in the stack is `MERGEABLE` and running scoped local verification on upper branches.
+- **Only exception (external infrastructure outages):** Only hand back without green CI if a failure is clearly an external infrastructure issue (such as a GitHub Actions runner outage or upstream download failure) after retrying once with `gh run rerun <run-id> --failed`, and explicitly report the failing run URL and error.
+
+### Stacked PRs (`gh stack`)
 
 Use `gh stack` to break multi-step or multi-module changes into small, reviewable stacked PRs wherever possible (layering bottom-up from `:libs:*` -> `:data:*` -> `:features:*` -> `:app`).
 
 - **Install first if missing:** Run `gh extension install github/gh-stack`.
 - **Always link PRs as a GitHub Stack (never rely on `--base` alone):** Plain `git push` plus `gh pr create --base <parent-branch>` only sets the base branch and **does not** link PRs into a Stack on GitHub. Always create and push stacked PRs with `gh stack submit` (from a stack started via `gh stack init` and grown with `gh stack add <branch>`). If PRs already exist, link them bottom-to-top with `gh stack link <pr-or-branch> <pr-or-branch> ...` so GitHub creates and renders the linked Stack object.
 - **Rebase and sync when lower layers change or merge:** Whenever a lower PR is updated or merged (especially squash-merges into `main`), rebase and push the remaining stack instead of leaving stale bases or conflicts. Use `gh stack sync` (or `gh stack rebase` plus `gh stack push`; if managing branches manually, rebase with `git rebase --onto` and push atomically with `git push --atomic --force-with-lease`). Never merge the base branch into child PRs when a rebase is needed, and re-verify affected tests and Roborazzi goldens after rebasing.
-- **Verify before handing back:** Confirm with `gh pr list --state open --json number,baseRefName,mergeable` that zero stacked PRs are `CONFLICTING` and that `gh stack link` / `gh stack submit` reported the linked GitHub Stack URL.
+- **Verify before handing back:** Confirm with `gh pr list --state open --json number,baseRefName,mergeable` that zero stacked PRs are `CONFLICTING`, that `gh stack link` / `gh stack submit` reported the linked GitHub Stack URL, and that CI is green on the PR targeting `main`.
 
 ## Dependency Injection
 
@@ -81,7 +93,7 @@ Dependency Guard fails CI when the libraries we ship change. After changing one 
 
 ## Local Verification vs. CI
 
-Keep local Gradle runs scoped to affected modules and tests, and rely on `.github/workflows/ci.yml` for the full repository matrix on PRs.
+Keep local Gradle runs scoped to affected modules and tests, and rely on `.github/workflows/ci.yml` for the full repository matrix on PRs (then monitor the PR until CI is green and conflict-free, per the Pull Requests section above).
 
 - **Build and test only what changed:** Run module-scoped tasks for touched modules (for example, `:<module>:compileDebugKotlin`, `:<module>:testDebugUnitTest --tests <AffectedTestClass>`, `:<module>:spotlessCheck`, and `:<module>:detekt`).
 - **Avoid slow repo-wide tasks locally unless directly relevant:**
