@@ -40,7 +40,6 @@ import java.io.File
 internal fun FileActionSheetContent(
   item: FileEntryItem,
   nowEpochMillis: Long,
-  onOpenClick: () -> Unit,
   onShareCleanClick: () -> Unit,
   onShareClick: () -> Unit,
   onRenameClick: () -> Unit,
@@ -121,19 +120,11 @@ internal fun FileActionSheetContent(
 
     HorizontalDivider(color = colors.outlineVariant)
 
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-      SheetQuickActionTile(
-        iconRes = R.drawable.ic_files_open_in_new,
-        label = "Open",
-        containerColor = colors.surfaceContainerHigh,
-        contentColor = colors.onSurface,
-        onClick = onOpenClick,
-        modifier = Modifier.weight(1f),
-      )
-      if (!item.isDirectory) {
+    if (!item.isDirectory) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
         SheetQuickActionTile(
           iconRes = R.drawable.ic_files_share_clean,
           label = "Share Clean",
@@ -151,17 +142,14 @@ internal fun FileActionSheetContent(
           modifier = Modifier.weight(1f),
         )
       }
-      SheetQuickActionTile(
-        iconRes = R.drawable.ic_files_edit,
-        label = "Rename",
-        containerColor = colors.surfaceContainerHigh,
-        contentColor = colors.onSurface,
-        onClick = onRenameClick,
-        modifier = Modifier.weight(1f),
-      )
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+      SheetListActionRow(
+        iconRes = R.drawable.ic_files_edit,
+        label = "Rename",
+        onClick = onRenameClick,
+      )
       SheetListActionRow(
         iconRes = R.drawable.ic_files_move,
         label = "Move to folder",
@@ -188,31 +176,29 @@ internal fun FileActionSheetContent(
       }
       SheetListActionRow(
         iconRes = R.drawable.ic_files_info,
-        label = "File details",
+        label = if (item.isDirectory) "Folder details" else "File details",
         onClick = onDetailsClick,
       )
     }
 
-    if (!item.isDirectory) {
-      Surface(
-        onClick = onTrashClick,
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.large,
-        color = colors.errorContainer,
-        contentColor = colors.onErrorContainer,
+    Surface(
+      onClick = onTrashClick,
+      modifier = Modifier.fillMaxWidth(),
+      shape = MaterialTheme.shapes.large,
+      color = colors.errorContainer,
+      contentColor = colors.onErrorContainer,
+    ) {
+      Row(
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
       ) {
-        Row(
-          modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-          Icon(
-            painter = painterResource(id = R.drawable.ic_files_trash),
-            contentDescription = null,
-            modifier = Modifier.size(20.dp),
-          )
-          Text(text = "Move to Trash", style = typography.titleSmallEmphasized)
-        }
+        Icon(
+          painter = painterResource(id = R.drawable.ic_files_trash),
+          contentDescription = null,
+          modifier = Modifier.size(20.dp),
+        )
+        Text(text = "Move to Trash", style = typography.titleSmallEmphasized)
       }
     }
   }
@@ -397,6 +383,10 @@ internal fun FileDetailsDialog(
         DetailLine(label = "Type", value = typeText)
         if (!target.isDirectory) {
           DetailLine(label = "Size", value = formatByteSize(target.sizeBytes))
+        } else {
+          target.childCount?.let { count ->
+            DetailLine(label = "Items", value = if (count == 1) "1 item" else "$count items")
+          }
         }
         DetailLine(label = "Location", value = target.relativePath)
         DetailLine(label = "Modified", value = modifiedText)

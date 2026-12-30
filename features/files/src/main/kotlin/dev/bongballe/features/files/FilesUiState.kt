@@ -161,6 +161,9 @@ data class FilesUiState(
   val hasSelectedFiles: Boolean
     get() = selectedItems.any { !it.isDirectory }
 
+  val hasTrashableSelection: Boolean
+    get() = selectedItems.any { it.documentId != null }
+
   val canHandleBack: Boolean
     get() = when {
       isSelectionMode -> true

@@ -10,6 +10,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -62,7 +64,14 @@ class FilesUiTest {
     composeTestRule.onNodeWithContentDescription("Switch to list view").assertIsDisplayed()
 
     composeTestRule.onNodeWithContentDescription("More actions for PayStub_Dec2026.pdf").performClick()
+    composeTestRule.onNodeWithText("Open").assertDoesNotExist()
     composeTestRule.onNodeWithText("Share Clean").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Share").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Rename").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Move to folder").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Copy to...").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Add to Dossier").assertIsDisplayed()
+    composeTestRule.onNodeWithText("File details").assertIsDisplayed()
     composeTestRule.onNodeWithText("Move to Trash").assertIsDisplayed()
     composeTestRule.onNodeWithText("Rename").performClick()
     composeTestRule.onNode(hasSetTextAction()).performTextClearance()
@@ -76,10 +85,51 @@ class FilesUiTest {
 
     composeTestRule.onNodeWithText("Trash").performClick()
     composeTestRule.onNodeWithText("Items are permanently deleted after 30 days").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Old Scans").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Folder · 4.0 MB · Deleted 5d ago").assertIsDisplayed()
     composeTestRule.onNodeWithText("Empty Trash").performClick()
     composeTestRule.onNodeWithText("Empty Trash?").assertIsDisplayed()
     composeTestRule.onAllNodes(hasText("Empty Trash"))[1].performClick()
     assertThat(emptyTrashConfirmed).isTrue()
+  }
+
+  @Test
+  fun filesContent_folderActionSheetHidesOpenAndShareAndMovesFolderToTrash() {
+    var trashedItem: FileEntryItem? = null
+
+    composeTestRule.setContentWithTheme {
+      TestFilesHost(onTrash = { trashedItem = it })
+    }
+
+    composeTestRule.onNodeWithContentDescription("More actions for Tax Returns").performClick()
+    composeTestRule.onNodeWithText("Open").assertDoesNotExist()
+    composeTestRule.onNodeWithText("Share Clean").assertDoesNotExist()
+    composeTestRule.onNodeWithText("Share").assertDoesNotExist()
+    composeTestRule.onNodeWithText("Add to Dossier").assertDoesNotExist()
+    composeTestRule.onNodeWithText("Rename").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Move to folder").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Copy to...").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Folder details").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Move to Trash").performClick()
+
+    assertThat(trashedItem?.name).isEqualTo("Tax Returns")
+    assertThat(trashedItem?.isDirectory).isTrue()
+  }
+
+  @Test
+  fun filesContent_folderOnlyMultiSelectDisablesShareAndEnablesTrash() {
+    var batchTrashed = false
+
+    composeTestRule.setContentWithTheme {
+      TestFilesHost(onBatchTrash = { batchTrashed = true })
+    }
+
+    composeTestRule.onNodeWithText("Tax Returns").performTouchInput { longClick() }
+    composeTestRule.onNodeWithText("1 selected").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Share").assertIsNotEnabled()
+    composeTestRule.onNodeWithContentDescription("Move selected to Trash").assertIsEnabled()
+    composeTestRule.onNodeWithContentDescription("Move selected to Trash").performClick()
+    assertThat(batchTrashed).isTrue()
   }
 
   @Test
@@ -215,7 +265,6 @@ class FilesUiTest {
       onEmptyTrashRequest = { state = state.copy(showEmptyTrashDialog = true) },
       onRestoreTrash = {},
       onDismissActionSheet = { state = state.copy(actionSheetItem = null) },
-      onSheetOpen = {},
       onSheetShareClean = {},
       onSheetShare = {},
       onSheetRename = { item -> state = state.copy(actionSheetItem = null, renameTarget = item) },

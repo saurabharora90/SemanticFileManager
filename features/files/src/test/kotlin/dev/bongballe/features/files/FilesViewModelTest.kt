@@ -227,7 +227,7 @@ class FilesViewModelTest {
     settle()
     vm.selectAllVisible()
     assertThat(vm.uiState.value.selectedPaths).hasSize(2)
-    vm.trashSelectedFiles()
+    vm.trashSelectedItems()
     settle()
     val undo = vm.uiState.value.snackbarEvent as FilesSnackbarEvent.UndoTrash
     assertThat(undo.trashedItems).hasSize(2)
@@ -337,7 +337,7 @@ class FilesViewModelTest {
     settle()
 
     val lease = vm.uiState.value.files.first { it.name == "Lease_2027.pdf" }
-    vm.trashFile(lease)
+    vm.trashItem(lease)
     settle()
 
     val snackbar = vm.uiState.value.snackbarEvent as FilesSnackbarEvent.UndoTrash
@@ -348,7 +348,7 @@ class FilesViewModelTest {
     settle()
     assertThat(File(storageRoot, "Download/Lease_2027.pdf").isFile).isTrue()
 
-    vm.trashFile(lease)
+    vm.trashItem(lease)
     settle()
     vm.selectLens(FilesLens.TRASH)
     settle()
@@ -408,7 +408,7 @@ class FilesViewModelTest {
       settle()
 
       val lease = vm.uiState.value.files.first { it.name == "Lease_2027.pdf" }
-      vm.trashFile(lease)
+      vm.trashItem(lease)
 
       assertThat(writeStarted.await(5, TimeUnit.SECONDS)).isTrue()
       // Clearing the ViewModelStore cancels viewModelScope while the trash write is in flight.
@@ -453,7 +453,7 @@ class FilesViewModelTest {
       val notes = vm.uiState.value.files.first { it.name == "Notes.txt" }
       vm.startSelection(lease)
       vm.toggleSelection(notes)
-      vm.trashSelectedFiles()
+      vm.trashSelectedItems()
 
       assertThat(firstWriteStarted.await(5, TimeUnit.SECONDS)).isTrue()
       store.clear()
@@ -514,7 +514,7 @@ class FilesViewModelTest {
   }
 
   @Test
-  fun trashFile_removesItemImmediatelyAcrossFoldersTypesDossiersAndTrashBeforeWriteFinishes() {
+  fun trashItem_removesItemImmediatelyAcrossFoldersTypesDossiersAndTrashBeforeWriteFinishes() {
     val writeStarted = CountDownLatch(1)
     val allowWriteToFinish = CountDownLatch(1)
     val writeFinished = CountDownLatch(1)
@@ -540,7 +540,7 @@ class FilesViewModelTest {
       val lease = vm.uiState.value.files.first { it.name == "Lease_2027.pdf" }
       val initialPdfCount = vm.uiState.value.typeSummaries.first { it.bucket == TypeBucket.PDFS }.fileCount
       vm.openDossier("dos-lease")
-      vm.trashFile(lease)
+      vm.trashItem(lease)
 
       assertThat(writeStarted.await(5, TimeUnit.SECONDS)).isTrue()
       // Before disk write finishes, item is already gone from Folders, Types, Dossiers, and present in Trash.
@@ -568,14 +568,53 @@ class FilesViewModelTest {
   }
 
   @Test
-  fun trashFile_rollsBackWhenStorageWriteThrowsIoException() {
+  fun trashItem_removesFolderImmediatelyFromFoldersBeforeWriteFinishes() {
+    val writeStarted = CountDownLatch(1)
+    val allowWriteToFinish = CountDownLatch(1)
+    val writeFinished = CountDownLatch(1)
+    fakeStorage.onBeforeTrash = {
+      writeStarted.countDown()
+      check(allowWriteToFinish.await(5, TimeUnit.SECONDS)) { "Timed out waiting for folder trash write" }
+    }
+    fakeStorage.onAfterTrash = { writeFinished.countDown() }
+
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    try {
+      val vm = createViewModel(appScope = appScope)
+      vm.navigateToDirectory(File(storageRoot, "Download"))
+      settle()
+
+      val taxFolder = vm.uiState.value.folders.first { it.name == "Tax Returns" }
+      vm.trashItem(taxFolder)
+
+      assertThat(writeStarted.await(5, TimeUnit.SECONDS)).isTrue()
+      assertThat(vm.uiState.value.folders.map { it.name }).doesNotContain("Tax Returns")
+      assertThat(vm.uiState.value.trashedItems.single().document.isDirectory).isTrue()
+      assertThat(vm.uiState.value.trashedItems.single().document.displayName).isEqualTo("Tax Returns")
+
+      allowWriteToFinish.countDown()
+      assertThat(writeFinished.await(5, TimeUnit.SECONDS)).isTrue()
+      val deadline = System.currentTimeMillis() + 5_000L
+      while (vm.uiState.value.snackbarEvent == null && System.currentTimeMillis() < deadline) {
+        settle()
+        Thread.sleep(10L)
+      }
+      assertThat(vm.uiState.value.snackbarEvent).isInstanceOf(FilesSnackbarEvent.UndoTrash::class.java)
+    } finally {
+      allowWriteToFinish.countDown()
+      appScope.cancel()
+    }
+  }
+
+  @Test
+  fun trashItem_rollsBackWhenStorageWriteThrowsIoException() {
     fakeStorage.onBeforeTrash = { throw java.io.IOException("disk read-only") }
     val vm = createViewModel()
     vm.navigateToDirectory(File(storageRoot, "Download"))
     settle()
 
     val lease = vm.uiState.value.files.first { it.name == "Lease_2027.pdf" }
-    vm.trashFile(lease)
+    vm.trashItem(lease)
     settle()
 
     assertThat(vm.uiState.value.files.map { it.name }).contains("Lease_2027.pdf")
@@ -598,7 +637,7 @@ class FilesViewModelTest {
     settle()
 
     val lease = vm.uiState.value.files.first { it.name == "Lease_2027.pdf" }
-    vm.trashFile(lease)
+    vm.trashItem(lease)
     settle()
     val trashedEntry = vm.uiState.value.trashedItems.single()
 
@@ -649,7 +688,7 @@ class FilesViewModelTest {
     settle()
 
     val lease = vm.uiState.value.files.first { it.name == "Lease_2027.pdf" }
-    vm.trashFile(lease)
+    vm.trashItem(lease)
     settle()
     assertThat(vm.uiState.value.trashedItems).hasSize(1)
 
@@ -686,6 +725,120 @@ class FilesViewModelTest {
       allowPurge.countDown()
       appScope.cancel()
     }
+  }
+
+  @Test
+  fun folderTrashUndoRestoreAndEmptyTrash_workEndToEnd() {
+    val nestedFile = File(storageRoot, "Download/Tax Returns/return-2026.txt").apply {
+      writeText("tax return data")
+    }
+    val vm = createViewModel()
+    vm.navigateToDirectory(File(storageRoot, "Download"))
+    settle()
+
+    val taxFolder = vm.uiState.value.folders.first { it.name == "Tax Returns" }
+    assertThat(taxFolder.documentId).isEqualTo(DocumentId("Download/Tax Returns"))
+
+    // Trash non-empty folder and verify undo snackbar + trash metadata + index sync.
+    vm.trashItem(taxFolder)
+    settle()
+    val snackbar = vm.uiState.value.snackbarEvent as FilesSnackbarEvent.UndoTrash
+    assertThat(snackbar.trashedItems).containsExactly(DocumentId("Download/Tax Returns") to "Tax Returns")
+    assertThat(File(storageRoot, "Download/Tax Returns").exists()).isFalse()
+    assertThat(syncTriggerCount).isEqualTo(1)
+
+    val trashedEntry = vm.uiState.value.trashedItems.single()
+    assertThat(trashedEntry.document.isDirectory).isTrue()
+    assertThat(trashedEntry.document.sizeBytes).isEqualTo("tax return data".length.toLong())
+    assertThat(trashedEntry.documentType).isEqualTo(DocumentType.OTHER)
+
+    // Undo restores the folder and nested file.
+    vm.undoTrash(snackbar.trashedItems)
+    settle()
+    assertThat(nestedFile.readText()).isEqualTo("tax return data")
+    assertThat(syncTriggerCount).isEqualTo(2)
+
+    // Trash again, restore from Trash lens, then trash and empty Trash permanently.
+    vm.trashItem(taxFolder)
+    settle()
+    vm.selectLens(FilesLens.TRASH)
+    settle()
+    vm.restoreTrashedDocument(vm.uiState.value.trashedItems.single())
+    settle()
+    assertThat(nestedFile.readText()).isEqualTo("tax return data")
+    assertThat(syncTriggerCount).isEqualTo(4)
+
+    vm.trashItem(taxFolder)
+    settle()
+    vm.selectLens(FilesLens.TRASH)
+    settle()
+    vm.confirmEmptyTrash()
+    settle()
+    assertThat(vm.uiState.value.trashedItems).isEmpty()
+    assertThat(File(trashDir, "Tax Returns").exists()).isFalse()
+  }
+
+  @Test
+  fun multiSelect_folderOnlyAndMixedSelectionsTrashAndUndoBoth() {
+    File(storageRoot, "Download/Tax Returns/nested.txt").writeText("inside folder")
+    val vm = createViewModel()
+    vm.navigateToDirectory(File(storageRoot, "Download"))
+    settle()
+
+    val taxFolder = vm.uiState.value.folders.first { it.name == "Tax Returns" }
+    val notesFile = vm.uiState.value.files.first { it.name == "Notes.txt" }
+
+    // Folder-only selection disables Share capability while keeping Trash enabled.
+    vm.startSelection(taxFolder)
+    assertThat(vm.uiState.value.hasSelectedFiles).isFalse()
+    assertThat(vm.uiState.value.hasTrashableSelection).isTrue()
+    vm.trashSelectedItems()
+    settle()
+    assertThat(File(storageRoot, "Download/Tax Returns").exists()).isFalse()
+    val folderUndo = vm.uiState.value.snackbarEvent as FilesSnackbarEvent.UndoTrash
+    vm.undoTrash(folderUndo.trashedItems)
+    settle()
+    assertThat(File(storageRoot, "Download/Tax Returns/nested.txt").readText()).isEqualTo("inside folder")
+
+    // Mixed folder + file selection trashes and restores both together.
+    val refreshedFolder = vm.uiState.value.folders.first { it.name == "Tax Returns" }
+    vm.startSelection(refreshedFolder)
+    vm.toggleSelection(notesFile)
+    assertThat(vm.uiState.value.hasSelectedFiles).isTrue()
+    assertThat(vm.uiState.value.hasTrashableSelection).isTrue()
+    vm.trashSelectedItems()
+    settle()
+    assertThat(File(storageRoot, "Download/Tax Returns").exists()).isFalse()
+    assertThat(File(storageRoot, "Download/Notes.txt").exists()).isFalse()
+    val mixedUndo = vm.uiState.value.snackbarEvent as FilesSnackbarEvent.UndoTrash
+    assertThat(mixedUndo.trashedItems).hasSize(2)
+    vm.undoTrash(mixedUndo.trashedItems)
+    settle()
+    assertThat(File(storageRoot, "Download/Tax Returns/nested.txt").readText()).isEqualTo("inside folder")
+    assertThat(File(storageRoot, "Download/Notes.txt").readText()).isEqualTo("notes")
+  }
+
+  @Test
+  fun dossierMutations_rejectDirectoryItemsEvenWithDocumentId() {
+    val vm = createViewModel()
+    vm.navigateToDirectory(File(storageRoot, "Download"))
+    settle()
+
+    val lease = vm.uiState.value.files.first { it.name == "Lease_2027.pdf" }
+    val taxFolder = vm.uiState.value.folders.first { it.name == "Tax Returns" }
+    assertThat(taxFolder.documentId).isNotNull()
+
+    vm.createDossierWithDocument("Apartment", lease)
+    settle()
+    val existingId = fakeDossiers.dossiersFlow.value.single().id
+
+    vm.createDossierWithDocument("ShouldNotExist", taxFolder)
+    settle()
+    assertThat(fakeDossiers.dossiersFlow.value).hasSize(1)
+
+    vm.addDocumentToExistingDossier(existingId, taxFolder)
+    settle()
+    assertThat(fakeDossiers.dossiersFlow.value.single().documentIds).containsExactly(lease.documentId)
   }
 
   private class FakeInsightRepository : InsightRepository {
@@ -810,7 +963,11 @@ class FilesViewModelTest {
 
     override suspend fun copyFile(file: File, targetDirectory: File): File? {
       val target = uniqueFile(targetDirectory, file.name)
-      file.copyTo(target)
+      if (file.isDirectory) {
+        file.copyRecursively(target, overwrite = false)
+      } else {
+        file.copyTo(target)
+      }
       return target
     }
 
@@ -818,9 +975,14 @@ class FilesViewModelTest {
       onBeforeTrash?.invoke(id)
       val source = resolveFile(id)
       val payload = File(trashDir, source.name)
-      val size = source.length()
+      val isDirectory = source.isDirectory
+      val size = if (isDirectory) {
+        source.walkTopDown().filter { it.isFile }.sumOf { it.length().coerceAtLeast(0L) }
+      } else {
+        source.length()
+      }
       source.renameTo(payload)
-      val doc = TrashedDocument(id, source.name, id.relativePath, nowEpochMillis, size)
+      val doc = TrashedDocument(id, source.name, id.relativePath, nowEpochMillis, size, isDirectory = isDirectory)
       trashed[id] = doc to payload
       onAfterTrash?.invoke(id)
       return doc
@@ -841,7 +1003,7 @@ class FilesViewModelTest {
     override suspend fun purgeExpiredTrash(nowEpochMillis: Long, retentionMillis: Long): Int {
       onBeforePurge?.invoke()
       val count = trashed.size
-      trashed.values.forEach { it.second.delete() }
+      trashed.values.forEach { it.second.deleteRecursively() }
       trashed.clear()
       onAfterPurge?.invoke()
       return count

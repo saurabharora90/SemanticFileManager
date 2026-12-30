@@ -39,7 +39,32 @@ class FileActionSheetContentScreenshotTest {
             FileActionSheetContent(
               item = sampleFiles()[1],
               nowEpochMillis = TEST_NOW_MILLIS,
-              onOpenClick = {},
+              onShareCleanClick = {},
+              onShareClick = {},
+              onRenameClick = {},
+              onMoveClick = {},
+              onCopyClick = {},
+              onAddToDossierClick = {},
+              onDetailsClick = {},
+              onTrashClick = {},
+              modifier = Modifier.padding(top = 16.dp),
+            )
+          }
+        }
+      }
+    }
+    composeTestRule.onRoot().captureRoboImage()
+  }
+
+  @Test
+  fun files_folder_action_sheet() {
+    composeTestRule.setContent {
+      CompositionLocalProvider(LocalInspectionMode provides true) {
+        SemanticFileManagerTheme(dynamicColor = false) {
+          Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
+            FileActionSheetContent(
+              item = sampleFolders()[0],
+              nowEpochMillis = TEST_NOW_MILLIS,
               onShareCleanClick = {},
               onShareClick = {},
               onRenameClick = {},

@@ -1092,7 +1092,7 @@ internal fun TrashLensList(
         EmptyStateCard(
           iconRes = R.drawable.ic_files_trash,
           title = "Trash is empty",
-          subtitle = "Files moved to Trash stay recoverable here for 30 days.",
+          subtitle = "Files and folders moved to Trash stay recoverable here for 30 days.",
           modifier = Modifier.animateItem(
             fadeInSpec = motion.defaultEffectsSpec(),
             placementSpec = motion.defaultSpatialSpec(),
@@ -1127,6 +1127,15 @@ private fun TrashItemCard(
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
   val deletedLabel = formatTrashDeletedAgo(entry.document.trashedAtEpochMillis, nowEpochMillis)
+  val subtitle = if (entry.document.isDirectory) {
+    if (entry.document.sizeBytes > 0L) {
+      "Folder · ${formatByteSize(entry.document.sizeBytes)} · $deletedLabel"
+    } else {
+      "Folder · $deletedLabel"
+    }
+  } else {
+    "${formatByteSize(entry.document.sizeBytes)} · $deletedLabel"
+  }
 
   Surface(
     modifier = modifier.fillMaxWidth(),
@@ -1139,11 +1148,28 @@ private fun TrashItemCard(
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      FileTypeIconBadge(
-        type = entry.documentType,
-        fileName = entry.document.displayName,
-        modifier = Modifier.size(40.dp),
-      )
+      if (entry.document.isDirectory) {
+        Box(
+          modifier = Modifier
+            .size(40.dp)
+            .clip(MaterialTheme.shapes.medium)
+            .background(colors.tertiaryContainer),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            painter = painterResource(id = R.drawable.ic_files_folder),
+            contentDescription = null,
+            tint = colors.onTertiaryContainer,
+            modifier = Modifier.size(22.dp),
+          )
+        }
+      } else {
+        FileTypeIconBadge(
+          type = entry.documentType,
+          fileName = entry.document.displayName,
+          modifier = Modifier.size(40.dp),
+        )
+      }
       Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
           text = entry.document.displayName,
@@ -1152,7 +1178,7 @@ private fun TrashItemCard(
           overflow = TextOverflow.Ellipsis,
         )
         Text(
-          text = "${formatByteSize(entry.document.sizeBytes)} · $deletedLabel",
+          text = subtitle,
           style = typography.bodySmall,
           color = colors.onSurfaceVariant,
           maxLines = 1,

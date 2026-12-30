@@ -92,6 +92,7 @@ internal fun SelectionTopBar(
 @Composable
 internal fun MultiSelectFloatingToolbar(
   hasSelectedFiles: Boolean,
+  canTrashSelected: Boolean,
   onShareClick: () -> Unit,
   onMoveClick: () -> Unit,
   onCopyClick: () -> Unit,
@@ -112,12 +113,12 @@ internal fun MultiSelectFloatingToolbar(
     label = "shareContentColor",
   )
   val trashContainerColor by animateColorAsState(
-    targetValue = if (hasSelectedFiles) colors.errorContainer else colors.surfaceContainerHigh,
+    targetValue = if (canTrashSelected) colors.errorContainer else colors.surfaceContainerHigh,
     animationSpec = motion.fastEffectsSpec(),
     label = "trashContainerColor",
   )
   val trashContentColor by animateColorAsState(
-    targetValue = if (hasSelectedFiles) colors.onErrorContainer else colors.onSurfaceVariant,
+    targetValue = if (canTrashSelected) colors.onErrorContainer else colors.onSurfaceVariant,
     animationSpec = motion.fastEffectsSpec(),
     label = "trashContentColor",
   )
@@ -181,7 +182,7 @@ internal fun MultiSelectFloatingToolbar(
 
     Surface(
       onClick = onTrashClick,
-      enabled = hasSelectedFiles,
+      enabled = canTrashSelected,
       modifier = Modifier.size(60.dp),
       shape = MaterialTheme.shapes.largeIncreased,
       color = trashContainerColor,

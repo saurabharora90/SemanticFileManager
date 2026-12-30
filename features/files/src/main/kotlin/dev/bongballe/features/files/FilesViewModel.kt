@@ -364,7 +364,7 @@ class FilesViewModel internal constructor(
   fun addDocumentToExistingDossier(dossierId: String, item: FileEntryItem) {
     val docId = item.documentId
     _uiState.update { it.copy(addToDossierTarget = null) }
-    if (docId == null) {
+    if (item.isDirectory || docId == null) {
       logcat(LogPriority.WARN) { "Rejected add-to-dossier for non-storage item: name=${item.name}" }
       showMessage("Only files inside storage can be added to dossiers")
       return
@@ -383,9 +383,10 @@ class FilesViewModel internal constructor(
     val trimmed = name.trim()
     val docId = item.documentId
     _uiState.update { it.copy(addToDossierTarget = null) }
-    if (trimmed.isEmpty() || docId == null) {
+    if (trimmed.isEmpty() || item.isDirectory || docId == null) {
       logcat(LogPriority.DEBUG) {
-        "Rejected dossier creation: blankName=${trimmed.isEmpty()}, hasDocId=${docId != null}"
+        "Rejected dossier creation: blankName=${trimmed.isEmpty()}, isDir=${item.isDirectory}, " +
+          "hasDocId=${docId != null}"
       }
       showMessage("Enter a valid dossier name")
       return
@@ -402,6 +403,7 @@ class FilesViewModel internal constructor(
 
   fun removeDocumentFromActiveDossier(item: FileEntryItem) {
     val activeDossier = _uiState.value.activeDossier ?: return
+    if (item.isDirectory) return
     val docId = item.documentId ?: return
     _uiState.update { it.copy(actionSheetItem = null) }
     viewModelScope.launch {
@@ -581,40 +583,58 @@ class FilesViewModel internal constructor(
     }
   }
 
-  fun trashFile(item: FileEntryItem) {
+  fun trashItem(item: FileEntryItem) {
     _uiState.update { it.copy(actionSheetItem = null) }
     val docId = item.documentId
-    if (item.isDirectory || docId == null) {
-      logcat(LogPriority.WARN) { "Rejected trash for non-storage or directory entry: name=${item.name}" }
-      showMessage("Only files inside storage can be moved to Trash")
+    if (docId == null) {
+      logcat(LogPriority.WARN) { "Rejected trash for non-storage entry: name=${item.name}" }
+      showMessage("Only items inside storage can be moved to Trash")
       return
     }
-    trashFilesInternal(listOf(item))
+    trashItemsInternal(listOf(item))
   }
 
-  fun trashSelectedFiles() {
-    val filesToTrash = _uiState.value.selectedItems.filter { !it.isDirectory && it.documentId != null }
+  fun trashSelectedItems() {
+    val itemsToTrash = _uiState.value.selectedItems.filter { it.documentId != null }
     _uiState.update { it.copy(selectedPaths = emptySet()) }
-    if (filesToTrash.isEmpty()) {
-      logcat(LogPriority.DEBUG) { "Ignored batch trash with zero eligible files" }
-      showMessage("Trash is available for files")
+    if (itemsToTrash.isEmpty()) {
+      logcat(LogPriority.DEBUG) { "Ignored batch trash with zero eligible items" }
+      showMessage("Only items inside storage can be moved to Trash")
       return
     }
-    trashFilesInternal(filesToTrash)
+    trashItemsInternal(itemsToTrash)
   }
 
-  private fun trashFilesInternal(items: List<FileEntryItem>) {
-    val eligible = items.filter { !it.isDirectory && it.documentId != null }
+  private fun trashItemsInternal(items: List<FileEntryItem>) {
+    val eligible = items.filter { it.documentId != null }
     if (eligible.isEmpty()) return
     val now = clockMillis()
     val targetIds = eligible.mapNotNull { it.documentId }.toSet()
     val targetPaths = eligible.map { it.relativePath }.toSet()
+    val trashedDirPrefixes = eligible.filter { it.isDirectory }.map { "${it.relativePath}/" }
+    val affectedDocIds = buildSet {
+      addAll(targetIds)
+      if (trashedDirPrefixes.isNotEmpty()) {
+        for (doc in cachedScannedDocs) {
+          if (trashedDirPrefixes.any { prefix -> doc.id.relativePath.startsWith(prefix) }) {
+            add(doc.id)
+          }
+        }
+        for (dossier in observedDossiers) {
+          for (docId in dossier.documentIds) {
+            if (trashedDirPrefixes.any { prefix -> docId.relativePath.startsWith(prefix) }) {
+              add(docId)
+            }
+          }
+        }
+      }
+    }
 
     currentDirectoryJob?.cancel()
     scannedBucketsJob?.cancel()
     trashJob?.cancel()
-    inFlightTrashIds.addAll(targetIds)
-    cachedScannedDocs = cachedScannedDocs.filterNot { it.id in targetIds }
+    inFlightTrashIds.addAll(affectedDocIds)
+    cachedScannedDocs = cachedScannedDocs.filterNot { it.id in affectedDocIds }
 
     val optimisticTrashed = eligible.map { item ->
       val docId = checkNotNull(item.documentId)
@@ -625,20 +645,24 @@ class FilesViewModel internal constructor(
           originalPath = item.relativePath,
           trashedAtEpochMillis = now,
           sizeBytes = item.sizeBytes,
-          isDirectory = false,
+          isDirectory = item.isDirectory,
         ),
-        documentType = item.documentType,
+        documentType = if (item.isDirectory) DocumentType.OTHER else item.documentType,
         daysRemaining = computeTrashDaysRemaining(now, now),
       )
     }
     val updatedTypeSummaries = buildTypeSummaries(cachedScannedDocs)
-    val updatedDossiers = buildDossierModels(now, extraHiddenIds = targetIds)
+    val updatedDossiers = buildDossierModels(now, extraHiddenIds = affectedDocIds)
     _uiState.update { state ->
       val nextTrashed = optimisticTrashed + state.trashedItems.filterNot { it.document.id in targetIds }
       val nextActiveDossierId = state.activeDossierId?.takeIf { id -> updatedDossiers.any { it.id == id } }
       state.copy(
+        folders = state.folders.filterNot { it.relativePath in targetPaths },
         files = state.files.filterNot { it.relativePath in targetPaths },
-        typeFiles = state.typeFiles.filterNot { it.relativePath in targetPaths },
+        typeFiles = state.typeFiles.filterNot { entry ->
+          entry.relativePath in targetPaths ||
+            trashedDirPrefixes.any { prefix -> entry.relativePath.startsWith(prefix) }
+        },
         typeSummaries = updatedTypeSummaries,
         dossiers = updatedDossiers,
         activeDossierId = nextActiveDossierId,
@@ -663,6 +687,9 @@ class FilesViewModel internal constructor(
           } catch (e: IOException) {
             failedIds.add(docId)
             logcat(LogPriority.WARN) { "Trash failed for ${docId.relativePath}: ${e.asLog()}" }
+          } catch (e: SecurityException) {
+            failedIds.add(docId)
+            logcat(LogPriority.WARN) { "Trash denied for ${docId.relativePath}: ${e.asLog()}" }
           }
         }
         logcat(LogPriority.INFO) {
@@ -671,7 +698,7 @@ class FilesViewModel internal constructor(
         TrashBatchOutcome(trashedPairs = pairs, failedIds = failedIds.toSet())
       }.await()
 
-      inFlightTrashIds.removeAll(targetIds)
+      inFlightTrashIds.removeAll(affectedDocIds)
       if (outcome.failedIds.isNotEmpty()) {
         _uiState.update { state ->
           val remaining = state.trashedItems.filterNot { it.document.id in outcome.failedIds }
@@ -710,10 +737,15 @@ class FilesViewModel internal constructor(
   fun undoTrash(items: List<Pair<DocumentId, String>>) {
     if (items.isEmpty()) return
     val targetIds = items.map { it.first }.toSet()
+    val restoredDirPrefixes = _uiState.value.trashedItems
+      .filter { it.document.id in targetIds && it.document.isDirectory }
+      .map { "${it.document.id.relativePath}/" }
     val now = clockMillis()
     trashJob?.cancel()
     inFlightRestoreIds.addAll(targetIds)
-    purgedDocIds.removeAll(targetIds)
+    purgedDocIds.removeAll { id ->
+      id in targetIds || restoredDirPrefixes.any { prefix -> id.relativePath.startsWith(prefix) }
+    }
     _uiState.update { state ->
       val remainingTrashed = state.trashedItems.filterNot { it.document.id in targetIds }
       val rebuiltDossiers = buildDossierModels(
@@ -743,24 +775,30 @@ class FilesViewModel internal constructor(
       }.await()
 
       inFlightRestoreIds.removeAll(targetIds)
+      var restoredDirectory = false
       if (restoredIds.isNotEmpty()) {
-        val restoredDocs = withContext(ioDispatcher) {
-          restoredIds.mapNotNull { docId ->
+        val (restoredDocs, foundDirectory) = withContext(ioDispatcher) {
+          val docs = mutableListOf<DocumentMetadata>()
+          var sawDirectory = false
+          for (docId in restoredIds) {
             val file = fileStorage.resolveFile(docId)
-            if (file.isFile) {
-              DocumentMetadata(
-                id = docId,
-                displayName = file.name,
-                type = DocumentTypeResolver.resolve(file.name),
-                sizeBytes = file.length().coerceAtLeast(0L),
-                lastModifiedEpochMillis = file.lastModified(),
-                extractionStatus = ExtractionStatus.PENDING,
+            when {
+              file.isDirectory -> sawDirectory = true
+              file.isFile -> docs.add(
+                DocumentMetadata(
+                  id = docId,
+                  displayName = file.name,
+                  type = DocumentTypeResolver.resolve(file.name),
+                  sizeBytes = file.length().coerceAtLeast(0L),
+                  lastModifiedEpochMillis = file.lastModified(),
+                  extractionStatus = ExtractionStatus.PENDING,
+                ),
               )
-            } else {
-              null
             }
           }
+          docs to sawDirectory
         }
+        restoredDirectory = foundDirectory
         if (restoredDocs.isNotEmpty()) {
           val restoredDocIds = restoredDocs.map { it.id }.toSet()
           cachedScannedDocs = cachedScannedDocs.filterNot { it.id in restoredDocIds } + restoredDocs
@@ -799,7 +837,7 @@ class FilesViewModel internal constructor(
       loadCurrentDirectory()
       loadTrash()
       loadReclaimableBytes()
-      if (!hasLoadedScannedDocs || restoredIds.size < items.size) {
+      if (!hasLoadedScannedDocs || restoredDirectory || restoredIds.size < items.size) {
         loadScannedBuckets()
       }
     }
@@ -966,7 +1004,7 @@ class FilesViewModel internal constructor(
         .map { doc ->
           TrashedEntryItem(
             document = doc,
-            documentType = DocumentTypeResolver.resolve(doc.displayName),
+            documentType = if (doc.isDirectory) DocumentType.OTHER else DocumentTypeResolver.resolve(doc.displayName),
             daysRemaining = computeTrashDaysRemaining(doc.trashedAtEpochMillis, now),
           )
         }
@@ -1111,7 +1149,7 @@ class FilesViewModel internal constructor(
     } else {
       file.name
     }
-    val docId = if (!file.isDirectory && canonical.path.startsWith(rootPrefix)) {
+    val docId = if (canonical.path.startsWith(rootPrefix)) {
       DocumentId(relativePath)
     } else {
       null
@@ -1128,8 +1166,8 @@ class FilesViewModel internal constructor(
       lastModifiedEpochMillis = file.lastModified(),
       parentLabel = parentName,
       relativePath = relativePath,
-      badge = docId?.let { badgesByDocumentId[it] },
-      dossierName = docId?.let { dossierNamesByDocumentId[it] },
+      badge = if (file.isDirectory) null else docId?.let { badgesByDocumentId[it] },
+      dossierName = if (file.isDirectory) null else docId?.let { dossierNamesByDocumentId[it] },
     )
   }
 

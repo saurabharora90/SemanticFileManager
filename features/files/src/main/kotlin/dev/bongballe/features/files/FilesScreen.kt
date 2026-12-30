@@ -107,7 +107,7 @@ fun FilesScreen(
         val label = if (event.trashedItems.size == 1) {
           "Moved ${event.trashedItems.first().second} to Trash"
         } else {
-          "Moved ${event.trashedItems.size} files to Trash"
+          "Moved ${event.trashedItems.size} items to Trash"
         }
         val result = snackbarHostState.showSnackbar(
           message = label,
@@ -159,7 +159,7 @@ fun FilesScreen(
     },
     onBatchMove = { viewModel.openBatchFolderPicker(FolderPickerMode.MOVE) },
     onBatchCopy = { viewModel.openBatchFolderPicker(FolderPickerMode.COPY) },
-    onBatchTrash = viewModel::trashSelectedFiles,
+    onBatchTrash = viewModel::trashSelectedItems,
     onTypeSelect = viewModel::selectType,
     onReviewReclaimable = onReviewReclaimable,
     onDossierClick = { dossier -> viewModel.openDossier(dossier.id) },
@@ -176,17 +176,9 @@ fun FilesScreen(
     onEmptyTrashRequest = viewModel::requestEmptyTrash,
     onRestoreTrash = viewModel::restoreTrashedDocument,
     onDismissActionSheet = viewModel::dismissActionSheet,
-    onSheetOpen = { item ->
-      viewModel.dismissActionSheet()
-      if (item.isDirectory) {
-        viewModel.navigateToDirectory(item.file)
-      } else if (!openFileNatively(context, item.file)) {
-        viewModel.showMessage("No app installed to open ${item.name}")
-      }
-    },
     onSheetShareClean = { item ->
       viewModel.dismissActionSheet()
-      item.documentId?.let(onShareClean)
+      item.documentId?.takeIf { !item.isDirectory }?.let(onShareClean)
         ?: viewModel.showMessage("Share Clean supports files inside storage")
     },
     onSheetShare = { item ->
@@ -201,7 +193,7 @@ fun FilesScreen(
     onSheetAddToDossier = viewModel::openAddToDossierSheet,
     onSheetRemoveFromDossier = viewModel::removeDocumentFromActiveDossier,
     onSheetDetails = viewModel::openDetailsDialog,
-    onSheetTrash = viewModel::trashFile,
+    onSheetTrash = viewModel::trashItem,
     onRenameConfirm = viewModel::confirmRename,
     onRenameDismiss = viewModel::dismissRenameDialog,
     onDetailsDismiss = viewModel::dismissDetailsDialog,
@@ -252,7 +244,6 @@ internal fun FilesContent(
   onEmptyTrashRequest: () -> Unit,
   onRestoreTrash: (TrashedEntryItem) -> Unit,
   onDismissActionSheet: () -> Unit,
-  onSheetOpen: (FileEntryItem) -> Unit,
   onSheetShareClean: (FileEntryItem) -> Unit,
   onSheetShare: (FileEntryItem) -> Unit,
   onSheetRename: (FileEntryItem) -> Unit,
@@ -379,6 +370,7 @@ internal fun FilesContent(
     ) {
       MultiSelectFloatingToolbar(
         hasSelectedFiles = state.hasSelectedFiles,
+        canTrashSelected = state.hasTrashableSelection,
         onShareClick = onBatchShare,
         onMoveClick = onBatchMove,
         onCopyClick = onBatchCopy,
@@ -406,7 +398,6 @@ internal fun FilesContent(
   FilesModalHosts(
     state = state,
     onDismissActionSheet = onDismissActionSheet,
-    onSheetOpen = onSheetOpen,
     onSheetShareClean = onSheetShareClean,
     onSheetShare = onSheetShare,
     onSheetRename = onSheetRename,
@@ -605,7 +596,6 @@ private fun FilesMainColumn(
 private fun FilesModalHosts(
   state: FilesUiState,
   onDismissActionSheet: () -> Unit,
-  onSheetOpen: (FileEntryItem) -> Unit,
   onSheetShareClean: (FileEntryItem) -> Unit,
   onSheetShare: (FileEntryItem) -> Unit,
   onSheetRename: (FileEntryItem) -> Unit,
@@ -635,7 +625,6 @@ private fun FilesModalHosts(
       FileActionSheetContent(
         item = item,
         nowEpochMillis = state.nowEpochMillis,
-        onOpenClick = { onSheetOpen(item) },
         onShareCleanClick = { onSheetShareClean(item) },
         onShareClick = { onSheetShare(item) },
         onRenameClick = { onSheetRename(item) },
