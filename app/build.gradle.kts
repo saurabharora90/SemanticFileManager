@@ -1,3 +1,6 @@
+import java.io.StringReader
+import java.util.Properties
+
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.dependency.guard)
@@ -5,15 +8,36 @@ plugins {
   alias(libs.plugins.kotlin.serialization)
 }
 
+val versionPropsText =
+  providers.fileContents(rootProject.layout.projectDirectory.file("version.properties")).asText.get()
+val versionProps = Properties().apply { load(StringReader(versionPropsText)) }
+val appVersionCode =
+  requireNotNull(versionProps.getProperty("VERSION_CODE")?.trim()?.toIntOrNull()) {
+    "Missing or invalid VERSION_CODE in version.properties"
+  }
+val appVersionName =
+  requireNotNull(versionProps.getProperty("VERSION_NAME")?.trim()?.takeIf { it.isNotEmpty() }) {
+    "Missing or blank VERSION_NAME in version.properties"
+  }
+
 android {
   namespace = "dev.bongballe.semanticfilemanager"
 
   defaultConfig {
     applicationId = "dev.bongballe.semanticfilemanager"
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = appVersionCode
+    versionName = appVersionName
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+  }
+
+  signingConfigs {
+    getByName("debug") {
+      storeFile = file("debug.keystore")
+      storePassword = "android"
+      keyAlias = "androiddebugkey"
+      keyPassword = "android"
+    }
   }
 
   buildTypes {
@@ -27,6 +51,7 @@ android {
 
     debug {
       applicationIdSuffix = ".dev"
+      signingConfig = signingConfigs.getByName("debug")
     }
   }
 
