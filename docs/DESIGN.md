@@ -114,13 +114,16 @@ Tapping the floating pill expands a focused bottom-sheet / overlay that responds
 3. Tapping a deadline/duplicate notification deep-links into `Now` carrying only `insightId`; acting or dismissing updates `InsightStatus` in sync across both surfaces.
 
 ### 4.3 Onboarding & On-Device Privacy Flow
-- **Onboarding cards:**
-  - **"All files access":** *"Required to browse, search, and organize files across your device storage."*
-  - **"Private on-device AI":** *"Your files and extracted text stay on your device. Documents are never uploaded."*
-- **Explainer sheet:**
-  - **"Files on your device":** full shared storage, skipping `Android/data`, `Android/obb`, and hidden system folders.
-  - **"Documents stay on device":** local indexing, OCR, search, and redaction; cloud backup disabled.
-  - **"Safe by default":** zero-move virtual Dossiers and 30-day undoable Trash.
+- **Feature slides (swipeable 3-page pager with `Skip` and no visible Back button):**
+  1. **Hybrid semantic + OCR:** searching PDFs and screenshots offline (`espresso-manual.pdf` + `IMG_receipt_scan.jpg`).
+  2. **Share Clean:** global-by-default redaction (IDs, bank numbers, phones), diagonal watermark, and stripped metadata.
+  3. **Living Dossiers:** zero-move grouping across `WhatsApp`, `Downloads`, and `Screenshots`.
+- **Step 1 (`All files access`):**
+  - Progress bar (when notification step will follow on first run), hero illustration, **"Allow access to your files"**, rationale cards (**"All files access"** and **"Private on-device AI"**), **"Grant file access"**, and **"Learn how permissions work"** explainer sheet (*Files on your device*, *Documents stay on device*, *Safe by default*).
+  - Returning users who already completed onboarding and later revoke storage access jump straight here without replaying the slides.
+- **Step 2 (`Notifications`, optional, API 33+ when not yet granted):**
+  - Progress bar (2/2, no back arrow), live indexing status pill (sync begins immediately on storage grant), stacked notification previews (deadline reminder and quiet indexing progress), **"Stay ahead, never spammed."**, calm `Now`-tab fallback note, **"Allow notifications"**, and **"Not now"**.
+  - `onboardingCompleted` is persisted in `UserPreferences` once the user accepts, declines, or skips notifications (or automatically on API < 33 / already-granted notifications).
 - **Settings (`:features:settings`):**
   - Hero card: **"On-device privacy"** (*"Your files, OCR text, and local index stay on this device. Cloud backup is disabled and documents are never uploaded."*) with no internet permission copy or permissions button.
   - Grouped sections for **On-device intelligence** (Local AI model status and setup for shared Gemini Nano via Android AICore, OCR toggle, Smart dossier labels toggle), **Index & folders** (Index inspector with live counts and full-scan trigger, Excluded folders picker, Wipe AI index), and **Proactive insights** (Deadline reminders, Duplicate alerts, Weekly storage digest toggles, plus an Android 13+ notification-off banner), followed by a quiet centered version footer on debug builds.

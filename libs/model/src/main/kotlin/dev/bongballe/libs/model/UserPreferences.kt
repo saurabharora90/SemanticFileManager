@@ -15,4 +15,5 @@ data class UserPreferences(
   val deadlineRemindersEnabled: Boolean = true,
   val duplicateAlertsEnabled: Boolean = true,
   val weeklyStorageDigestEnabled: Boolean = true,
+  val onboardingCompleted: Boolean = false,
 )

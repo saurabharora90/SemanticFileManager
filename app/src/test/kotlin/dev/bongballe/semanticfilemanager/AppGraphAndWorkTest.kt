@@ -530,6 +530,9 @@ class AppGraphAndWorkTest {
     override suspend fun setWeeklyStorageDigestEnabled(enabled: Boolean) {
       state.value = state.value.copy(weeklyStorageDigestEnabled = enabled)
     }
+    override suspend fun setOnboardingCompleted(completed: Boolean) {
+      state.value = state.value.copy(onboardingCompleted = completed)
+    }
   }
 
   private class FakeDossierRepository(initial: List<Dossier>) : DossierRepository {

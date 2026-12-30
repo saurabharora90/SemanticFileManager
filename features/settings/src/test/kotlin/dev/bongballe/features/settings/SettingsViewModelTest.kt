@@ -463,6 +463,10 @@ class SettingsViewModelTest {
     override suspend fun setWeeklyStorageDigestEnabled(enabled: Boolean) {
       state.update { it.copy(weeklyStorageDigestEnabled = enabled) }
     }
+
+    override suspend fun setOnboardingCompleted(completed: Boolean) {
+      state.update { it.copy(onboardingCompleted = completed) }
+    }
   }
 
   private class FakeDocumentIndexer(
