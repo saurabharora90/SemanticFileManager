@@ -1,0 +1,215 @@
+name: Build APK
+run-name: "Build APK (${{ inputs.bump }})"
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version increment"
+        type: choice
+        required: true
+        default: patch
+        options:
+          - patch
+          - minor
+          - major
+
+concurrency:
+  group: build-apk
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      GRADLE_OPTS: "-Dorg.gradle.daemon=true -Dorg.gradle.parallel=true -Dorg.gradle.caching=true"
+      GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+      HAS_RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN != '' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          token: ${{ secrets.RELEASE_TOKEN || github.token }}
+
+      - name: Validate branch and open bump PRs
+        id: preflight
+        env:
+          BUMP_TYPE: ${{ inputs.bump }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+            echo "::error::This workflow must be run from refs/heads/main (got $GITHUB_REF)."
+            exit 1
+          fi
+
+          open_bump_pr="$(gh pr list \
+            --state open \
+            --base main \
+            --json number,headRefName,url \
+            --jq '[.[] | select(.headRefName | startswith("bump/v"))][0] | select(. != null) | "#\(.number) (\(.headRefName)): \(.url)"')"
+
+          if [[ -n "$open_bump_pr" ]]; then
+            echo "::error::An open version bump PR already exists: $open_bump_pr. Merge or close it before building again."
+            exit 1
+          fi
+
+          bump_output="$(./scripts/bump-version.sh --dry-run "$BUMP_TYPE")"
+          previous_version="$(echo "$bump_output" | awk -F= '/^PREVIOUS_VERSION=/{print $2}')"
+          previous_code="$(echo "$bump_output" | awk -F= '/^PREVIOUS_CODE=/{print $2}')"
+          version_name="$(echo "$bump_output" | awk -F= '/^VERSION_NAME=/{print $2}')"
+          version_code="$(echo "$bump_output" | awk -F= '/^VERSION_CODE=/{print $2}')"
+          tag="v${version_name}"
+          branch="bump/${tag}"
+
+          if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
+            echo "::error::Git tag ${tag} already exists."
+            exit 1
+          fi
+
+          set +e
+          git ls-remote --exit-code --heads origin "${branch}" >/dev/null
+          ls_remote_status=$?
+          set -e
+          if [[ "$ls_remote_status" -eq 0 ]]; then
+            echo "::error::Remote branch ${branch} already exists."
+            exit 1
+          elif [[ "$ls_remote_status" -ne 2 ]]; then
+            echo "::error::Failed to inspect remote branch ${branch} (git ls-remote exit ${ls_remote_status})."
+            exit "$ls_remote_status"
+          fi
+
+          {
+            echo "previous_version=${previous_version}"
+            echo "previous_code=${previous_code}"
+            echo "version_name=${version_name}"
+            echo "version_code=${version_code}"
+            echo "tag=${tag}"
+            echo "branch=${branch}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Bump version.properties
+        env:
+          BUMP_TYPE: ${{ inputs.bump }}
+        run: ./scripts/bump-version.sh "$BUMP_TYPE"
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Assemble debug APK
+        run: ./gradlew :app:assembleDebug
+
+      - name: Prepare versioned APK filename
+        id: apk
+        env:
+          TAG: ${{ steps.preflight.outputs.tag }}
+          VERSION_CODE: ${{ steps.preflight.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          filename="semantic-file-manager-${TAG}-code${VERSION_CODE}-debug.apk"
+          apk_path="app/build/outputs/apk/debug/${filename}"
+          cp app/build/outputs/apk/debug/app-debug.apk "$apk_path"
+          {
+            echo "path=${apk_path}"
+            echo "filename=${filename}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.apk.outputs.path }}
+          archive: false
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Create git tag and version bump PR
+        id: publish
+        env:
+          BUMP_TYPE: ${{ inputs.bump }}
+          PREVIOUS_VERSION: ${{ steps.preflight.outputs.previous_version }}
+          PREVIOUS_CODE: ${{ steps.preflight.outputs.previous_code }}
+          VERSION_NAME: ${{ steps.preflight.outputs.version_name }}
+          VERSION_CODE: ${{ steps.preflight.outputs.version_code }}
+          TAG: ${{ steps.preflight.outputs.tag }}
+          BRANCH: ${{ steps.preflight.outputs.branch }}
+          APK_FILENAME: ${{ steps.apk.outputs.filename }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git checkout -b "$BRANCH"
+          git add version.properties
+          git commit -m "Bump version to ${VERSION_NAME} (${VERSION_CODE})"
+          git tag -a "$TAG" -m "Build ${TAG} (versionCode ${VERSION_CODE})"
+          git push --atomic origin "$BRANCH" "$TAG"
+
+          pr_body="$(cat <<EOF
+          Automated version bump from manual **Build APK** workflow run.
+
+          - Previous version: \`${PREVIOUS_VERSION}\` (\`${PREVIOUS_CODE}\`)
+          - New version: \`${VERSION_NAME}\` (\`${VERSION_CODE}\`)
+          - Bump type: \`${BUMP_TYPE}\`
+          - Tag: \`${TAG}\`
+          - APK artifact: \`${APK_FILENAME}\`
+          EOF
+          )"
+
+          pr_url="$(gh pr create \
+            --base main \
+            --head "$BRANCH" \
+            --title "Bump version to ${VERSION_NAME} (${VERSION_CODE})" \
+            --body "$pr_body")"
+
+          if gh pr merge "$pr_url" --auto --squash; then
+            auto_merge_status="enabled (squash)"
+          else
+            echo "::warning::Could not enable auto-merge on ${pr_url}. Merge it manually."
+            auto_merge_status="not enabled (merge manually)"
+          fi
+
+          {
+            echo "pr_url=${pr_url}"
+            echo "auto_merge_status=${auto_merge_status}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Write job summary
+        env:
+          BUMP_TYPE: ${{ inputs.bump }}
+          VERSION_NAME: ${{ steps.preflight.outputs.version_name }}
+          VERSION_CODE: ${{ steps.preflight.outputs.version_code }}
+          TAG: ${{ steps.preflight.outputs.tag }}
+          APK_FILENAME: ${{ steps.apk.outputs.filename }}
+          PR_URL: ${{ steps.publish.outputs.pr_url }}
+          AUTO_MERGE_STATUS: ${{ steps.publish.outputs.auto_merge_status }}
+        run: |
+          set -euo pipefail
+          {
+            echo "### Build APK Summary"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Version | \`${VERSION_NAME}\` (\`${VERSION_CODE}\`) |"
+            echo "| Bump type | \`${BUMP_TYPE}\` |"
+            echo "| APK artifact | \`${APK_FILENAME}\` |"
+            echo "| Git tag | \`${TAG}\` |"
+            echo "| Bump PR | ${PR_URL} |"
+            echo "| Auto-merge | ${AUTO_MERGE_STATUS} |"
+            if [[ "$HAS_RELEASE_TOKEN" != "true" ]]; then
+              echo ""
+              echo "> **Note:** Because this PR was opened with \`GITHUB_TOKEN\`, GitHub pauses \`PR Checks\` behind an **Approve workflows to run** banner before auto-merge can complete. Add a fine-grained PAT secret named \`RELEASE_TOKEN\` (\`Contents: Read and write\`, \`Pull requests: Read and write\`) for zero-click checks and auto-merge."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
