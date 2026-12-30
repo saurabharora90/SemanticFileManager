@@ -78,7 +78,7 @@ slot cleanly into the same architecture and 2-tab UI shell (see [DESIGN](DESIGN.
    - **Duplicates & Version Chains:** exact SHA-256 + near-duplicate perceptual/embedding matches + content- or same-folder-verified filename chains (`lease.pdf`, `lease-final.pdf`), plus real large/stale file counts in `StorageSavings`.
    - **Unified surfaces:** tapping any notification deep-links to the exact interactive card in `Now`; acting or dismissing syncs across both.
 7. **On-Device Privacy Controls**
-   - Settings highlights that files, OCR text, and the local index stay on-device with cloud backup disabled (`android:allowBackup="false"` and exclude-all rules), alongside an `"Inspect permissions"` shortcut, per-folder AI exclusion toggles, and an Index Inspector with 1-tap wipe.
+   - Settings highlights that files, OCR text, and the local index stay on-device with cloud backup disabled (`android:allowBackup="false"` and exclude-all rules), alongside on-device model/OCR/overnight-enrichment controls, per-folder AI exclusions, an Index Inspector with full scan and 1-tap wipe, and proactive notification preference toggles.
 
 ### V2: Living Context & Intelligence
 *Goal: Deepen daily retention as the app understands recurring patterns, bursts, and changes automatically.*

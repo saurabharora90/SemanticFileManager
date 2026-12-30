@@ -2,6 +2,7 @@ package dev.bongballe.semanticfilemanager
 
 import android.Manifest
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -34,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
@@ -41,6 +43,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.bongballe.data.index.DocumentIndexer
 import dev.bongballe.features.files.FilesScreen
+import dev.bongballe.features.settings.SettingsScreen
 import dev.bongballe.libs.design.SfmModalBottomSheet
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.theme.SemanticFileManagerTheme
@@ -88,6 +91,7 @@ class MainActivity(
     setContent {
       val context = LocalContext.current
       var hasAllFilesAccess by remember { mutableStateOf(Environment.isExternalStorageManager()) }
+      var notificationsEnabled by remember { mutableStateOf(areNotificationsEnabled(context)) }
       var showCommandSheet by remember { mutableStateOf(false) }
       var commandSheetContext by remember { mutableStateOf<String?>(null) }
       var shareCleanTarget by remember { mutableStateOf<DocumentId?>(null) }
@@ -96,7 +100,9 @@ class MainActivity(
       val indexProgress by documentIndexer.progress.collectAsStateWithLifecycle()
       val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
-      ) {}
+      ) {
+        notificationsEnabled = areNotificationsEnabled(context)
+      }
 
       LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         val granted = Environment.isExternalStorageManager()
@@ -106,6 +112,7 @@ class MainActivity(
           }
           hasAllFilesAccess = granted
         }
+        notificationsEnabled = areNotificationsEnabled(context)
         if (granted) {
           logcat(LogPriority.DEBUG) { "Ensuring periodic and MediaStore observer sync on resume" }
           workScheduler.schedulePeriodicSync()
@@ -121,10 +128,7 @@ class MainActivity(
           workScheduler.ensureMediaStoreObserverScheduled()
           if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             !requestedNotifications &&
-            ContextCompat.checkSelfPermission(
-              context,
-              Manifest.permission.POST_NOTIFICATIONS,
-            ) != PackageManager.PERMISSION_GRANTED
+            !hasNotificationRuntimePermission(context)
           ) {
             logcat(LogPriority.INFO) { "Requesting POST_NOTIFICATIONS runtime permission" }
             requestedNotifications = true
@@ -158,7 +162,6 @@ class MainActivity(
                 commandSheetContext = null
                 showCommandSheet = true
               },
-              onInspectPermissions = { openAppDetailsSettings(context) },
               onScanPhotosNow = { workScheduler.enqueueFullSync() },
               hideBottomChrome = suppressBottomChrome,
               filesContent = { filesPadding, onOpenSettings, filesModifier ->
@@ -182,6 +185,14 @@ class MainActivity(
                   },
                   reselectTick = filesReselectTick,
                   modifier = filesModifier,
+                )
+              },
+              settingsContent = { onBack, settingsModifier ->
+                SettingsScreen(
+                  onBack = onBack,
+                  notificationsGranted = notificationsEnabled,
+                  onOpenNotificationSettings = { openNotificationSettings(context) },
+                  modifier = settingsModifier,
                 )
               },
             )
@@ -246,6 +257,16 @@ private fun PlaceholderBottomSheet(
   }
 }
 
+private fun areNotificationsEnabled(context: Context): Boolean =
+  NotificationManagerCompat.from(context).areNotificationsEnabled()
+
+private fun hasNotificationRuntimePermission(context: Context): Boolean =
+  Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+    ContextCompat.checkSelfPermission(
+      context,
+      Manifest.permission.POST_NOTIFICATIONS,
+    ) == PackageManager.PERMISSION_GRANTED
+
 private fun openAllFilesAccessSettings(context: Context) {
   val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
     data = "package:${context.packageName}".toUri()
@@ -253,9 +274,16 @@ private fun openAllFilesAccessSettings(context: Context) {
   context.startActivity(intent)
 }
 
-private fun openAppDetailsSettings(context: Context) {
-  val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-    data = "package:${context.packageName}".toUri()
+private fun openNotificationSettings(context: Context) {
+  val notificationIntent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
   }
-  context.startActivity(intent)
+  try {
+    context.startActivity(notificationIntent)
+  } catch (_: ActivityNotFoundException) {
+    val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+      data = "package:${context.packageName}".toUri()
+    }
+    context.startActivity(fallback)
+  }
 }

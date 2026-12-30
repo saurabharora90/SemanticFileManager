@@ -62,11 +62,15 @@ class AppShellUiTest {
         navigationState = navState,
         indexProgress = IndexProgress.Completed(indexedCount = 42, skippedCount = 5, removedCount = 0),
         onOpenCommandSearch = { commandClicks++ },
-        onInspectPermissions = {},
         filesContent = { innerPadding, onOpenSettings, filesModifier ->
           Column(modifier = filesModifier.padding(innerPadding)) {
             TopLevelHeader(title = "Files", onOpenSettings = onOpenSettings)
             Text("Files Content Stub")
+          }
+        },
+        settingsContent = { onBack, settingsModifier ->
+          Column(modifier = settingsModifier) {
+            TopLevelHeader(title = "Settings Stub", onOpenSettings = onBack)
           }
         },
       )
@@ -88,11 +92,11 @@ class AppShellUiTest {
     composeTestRule.onNodeWithText("Files Content Stub").assertIsDisplayed()
 
     composeTestRule.onNodeWithContentDescription("Settings").performClick()
-    composeTestRule.onNodeWithText("On-device privacy").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Settings Stub").assertIsDisplayed()
     composeTestRule.onNodeWithText("Search or ask your files...").assertDoesNotExist()
     composeTestRule.onNode(hasText("Now") and isSelectable()).assertDoesNotExist()
 
-    composeTestRule.onNodeWithContentDescription("Back").performClick()
+    composeTestRule.onNodeWithContentDescription("Settings").performClick()
     composeTestRule.onNodeWithText("Files Content Stub").assertIsDisplayed()
     composeTestRule.onNodeWithText("Search or ask your files...").assertIsDisplayed()
   }
@@ -105,9 +109,9 @@ class AppShellUiTest {
         navigationState = navState,
         indexProgress = IndexProgress.Idle,
         onOpenCommandSearch = {},
-        onInspectPermissions = {},
         hideBottomChrome = true,
         filesContent = { _, _, _ -> Text("Files Content") },
+        settingsContent = { _, _ -> Text("Settings Content") },
       )
     }
 
@@ -131,9 +135,9 @@ class AppShellUiTest {
           pendingOcrModelCount = 2,
         ),
         onOpenCommandSearch = {},
-        onInspectPermissions = {},
         onScanPhotosNow = { scanClicks++ },
         filesContent = { _, _, _ -> Text("Files Content") },
+        settingsContent = { _, _ -> Text("Settings Content") },
       )
     }
 
