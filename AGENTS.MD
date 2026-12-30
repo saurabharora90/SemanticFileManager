@@ -113,12 +113,15 @@ Use `dev.bongballe.libs.base.annotation.WithDispatcherType` annotation with
 - **Match the dispatcher to the work:** Use `DispatcherType.IO` for disk/database I/O, filesystem
   operations, and synchronous Binder IPC. Use `DispatcherType.DEFAULT` for pure CPU work. Never run
   blocking I/O or Binder IPC on `DispatcherType.DEFAULT`.
-- **Avoid locks (`synchronized`) in coroutine code:** Treat `synchronized` blocks, manual
-  ref-counting, and hand-rolled lock + `MutableStateFlow` mirrors as a code smell. Locks pin
-  threads and do not cooperate with cancellation. Prefer structured concurrency, native reactive
-  primitives (such as database query subscriptions wrapped in `callbackFlow`), or single-owner
-  serialization (`Mutex` or a dedicated single-thread dispatcher only when a native/JNI API
-  requires thread affinity).
+- **Avoid locks (`synchronized` and `Mutex`) in coroutine code:** Treat `synchronized` blocks,
+  `Mutex` locks, dual-locking schemes, manual ref-counting, and hand-rolled lock +
+  `MutableStateFlow` mirrors as a code smell. `synchronized` pins threads and ignores
+  cancellation, and holding a `Mutex` across I/O, network downloads, or slow IPC creates
+  head-of-line blocking for unrelated readers. Prefer structured concurrency: native reactive
+  primitives (such as ObjectBox `BoxStore.subscribe(...)` wrapped in `callbackFlow`),
+  single-flight `CompletableDeferred` / `AtomicReference` state transitions, coroutine child-job
+  lifecycle ownership, or a single-owner `Channel`/actor. Reserve a dedicated single-thread
+  dispatcher strictly for native/JNI APIs that require thread affinity.
 - **Cancellation and lifecycle ownership:** Never swallow `CancellationException` in broad
   `catch (Throwable)` blocks or `runCatching` around suspending calls. Do not store ad-hoc
   `CoroutineScope`s in repositories when a `suspend` function already gives the caller lifecycle
