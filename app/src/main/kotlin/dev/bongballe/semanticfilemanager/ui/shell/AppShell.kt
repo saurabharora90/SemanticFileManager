@@ -1,11 +1,8 @@
 package dev.bongballe.semanticfilemanager.ui.shell
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -19,10 +16,8 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -31,12 +26,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -59,10 +52,8 @@ import androidx.navigation3.ui.NavDisplay
 import dev.bongballe.libs.design.SfmCommandBar
 import dev.bongballe.libs.design.SfmCommandBarDefaults
 import dev.bongballe.libs.design.SfmNestedScaffold
-import dev.bongballe.libs.design.SfmOutlinedButton
 import dev.bongballe.libs.design.SfmTopBar
 import dev.bongballe.libs.design.SfmTopBarDefaults
-import dev.bongballe.libs.model.IndexProgress
 import dev.bongballe.semanticfilemanager.R
 import dev.bongballe.semanticfilemanager.navigation.AppNavigationState
 import dev.bongballe.semanticfilemanager.navigation.AppRoute
@@ -71,13 +62,12 @@ import dev.bongballe.semanticfilemanager.navigation.TopLevelTab
 @Composable
 fun AppShell(
   navigationState: AppNavigationState,
-  indexProgress: IndexProgress,
   onOpenCommandSearch: () -> Unit,
+  nowContent: @Composable (() -> Unit, Modifier) -> Unit,
   filesContent: @Composable (PaddingValues, () -> Unit, Modifier) -> Unit,
   settingsContent: @Composable (() -> Unit, Modifier) -> Unit,
   modifier: Modifier = Modifier,
   cleanupContent: @Composable (String?, () -> Unit, Modifier) -> Unit = { _, _, _ -> },
-  onScanPhotosNow: () -> Unit = {},
   hideBottomChrome: Boolean = false,
 ) {
   val colors = MaterialTheme.colorScheme
@@ -141,14 +131,9 @@ fun AppShell(
     }
     val contentProvider = entryProvider<AppRoute> {
       entry<AppRoute.Now> {
-        NowTabContent(
-          indexProgress = indexProgress,
-          contentPadding = innerPadding,
-          onOpenSettings = { navigationState.navigate(AppRoute.Settings) },
-          onScanPhotosNow = onScanPhotosNow,
-          modifier = Modifier
-            .fillMaxSize()
-            .consumeWindowInsets(innerPadding),
+        nowContent(
+          { navigationState.navigate(AppRoute.Settings) },
+          Modifier.fillMaxSize(),
         )
       }
       entry<AppRoute.Files> {
@@ -340,215 +325,4 @@ internal fun TopLevelHeader(
       }
     },
   )
-}
-
-@Composable
-internal fun NowTabContent(
-  indexProgress: IndexProgress,
-  contentPadding: PaddingValues,
-  onOpenSettings: () -> Unit,
-  modifier: Modifier = Modifier,
-  onScanPhotosNow: () -> Unit = {},
-) {
-  val colors = MaterialTheme.colorScheme
-  val typography = MaterialTheme.typography
-
-  LazyColumn(
-    modifier = modifier.fillMaxSize(),
-    contentPadding = contentPadding,
-    verticalArrangement = Arrangement.spacedBy(16.dp),
-  ) {
-    item {
-      TopLevelHeader(
-        title = "Now",
-        onOpenSettings = onOpenSettings,
-        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
-      )
-    }
-    item {
-      IndexStatusCard(
-        indexProgress = indexProgress,
-        onScanPhotosNow = onScanPhotosNow,
-        modifier = Modifier.padding(horizontal = 16.dp),
-      )
-    }
-    item {
-      Surface(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 16.dp),
-        shape = MaterialTheme.shapes.extraLarge,
-        color = colors.surfaceContainerLow,
-        contentColor = colors.onSurface,
-      ) {
-        Column(
-          modifier = Modifier.padding(20.dp),
-          verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-          Text(
-            text = "Heads-Up Insights",
-            style = typography.titleMediumEmphasized,
-          )
-          Text(
-            text = "Upcoming deadlines, duplicate cleanup cards, and pinned dossiers will appear here " +
-              "as your local index fills in.",
-            style = typography.bodyMedium,
-            color = colors.onSurfaceVariant,
-          )
-        }
-      }
-    }
-  }
-}
-
-@Composable
-private fun IndexStatusCard(
-  indexProgress: IndexProgress,
-  onScanPhotosNow: () -> Unit,
-  modifier: Modifier = Modifier,
-) {
-  val colors = MaterialTheme.colorScheme
-  val typography = MaterialTheme.typography
-  val motion = MaterialTheme.motionScheme
-  val isError = indexProgress is IndexProgress.Failed
-  val targetContainerColor = when {
-    isError -> colors.errorContainer
-    indexProgress is IndexProgress.Completed -> colors.primaryContainer
-    else -> colors.secondaryContainer
-  }
-  val targetContentColor = when {
-    isError -> colors.onErrorContainer
-    indexProgress is IndexProgress.Completed -> colors.onPrimaryContainer
-    else -> colors.onSecondaryContainer
-  }
-  val containerColor by animateColorAsState(
-    targetValue = targetContainerColor,
-    animationSpec = motion.defaultEffectsSpec(),
-    label = "indexStatusContainerColor",
-  )
-  val contentColor by animateColorAsState(
-    targetValue = targetContentColor,
-    animationSpec = motion.defaultEffectsSpec(),
-    label = "indexStatusContentColor",
-  )
-
-  Surface(
-    modifier = modifier.fillMaxWidth(),
-    shape = MaterialTheme.shapes.extraLarge,
-    color = containerColor,
-    contentColor = contentColor,
-  ) {
-    AnimatedContent(
-      targetState = indexProgress,
-      contentKey = ::indexProgressBranchKey,
-      transitionSpec = { fadeIn(motion.defaultEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec()) },
-      label = "indexStatusContent",
-    ) { progress ->
-      Column(
-        modifier = Modifier
-          .animateContentSize(motion.defaultSpatialSpec())
-          .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        when (progress) {
-          is IndexProgress.Idle -> {
-            Text(text = "Local index ready", style = typography.titleLargeEmphasized)
-            Text(
-              text = "New documents and screenshots are scanned automatically on-device.",
-              style = typography.bodyMedium,
-            )
-          }
-          is IndexProgress.Scanning -> {
-            Text(text = "Scanning storage", style = typography.titleLargeEmphasized)
-            Text(
-              text = "${progress.discoveredCount} files discovered so far.",
-              style = typography.bodyMedium,
-            )
-            LinearProgressIndicator(
-              modifier = Modifier.fillMaxWidth(),
-              color = contentColor,
-              trackColor = contentColor.copy(alpha = 0.2f),
-            )
-          }
-          is IndexProgress.Indexing -> {
-            val title = if (progress.isFullMediaPass) {
-              "Indexing photos & documents"
-            } else {
-              "Indexing local documents"
-            }
-            Text(text = title, style = typography.titleLargeEmphasized)
-            val fileLabel = progress.currentDocumentName?.let { " ($it)" }.orEmpty()
-            Text(
-              text = "${progress.processedCount} of ${progress.totalCount}$fileLabel",
-              style = typography.bodyMedium,
-            )
-            val animatedFraction by animateFloatAsState(
-              targetValue = progress.fraction,
-              animationSpec = motion.defaultEffectsSpec(),
-              label = "indexProgressFraction",
-            )
-            LinearProgressIndicator(
-              progress = { animatedFraction },
-              modifier = Modifier.fillMaxWidth(),
-              color = contentColor,
-              trackColor = contentColor.copy(alpha = 0.2f),
-            )
-          }
-          is IndexProgress.Completed -> {
-            val hasDeferredWork = progress.deferredCameraCount > 0 || progress.pendingOcrModelCount > 0
-            val title = if (hasDeferredWork) "Documents up to date" else "Index up to date"
-            Text(text = title, style = typography.titleLargeEmphasized)
-            Text(
-              text = "${progress.indexedCount} indexed · ${progress.skippedCount} unchanged",
-              style = typography.bodyMedium,
-            )
-            if (hasDeferredWork) {
-              val detailParts = buildList {
-                if (progress.deferredCameraCount > 0) {
-                  val noun = if (progress.deferredCameraCount == 1) "photo" else "photos"
-                  add(
-                    "${progress.deferredCameraCount} camera $noun queued to scan while charging and idle.",
-                  )
-                }
-                if (progress.pendingOcrModelCount > 0) {
-                  val noun = if (progress.pendingOcrModelCount == 1) "file" else "files"
-                  add(
-                    "${progress.pendingOcrModelCount} $noun waiting for an on-device OCR model download.",
-                  )
-                }
-              }
-              Text(
-                text = detailParts.joinToString(" "),
-                style = typography.bodyMedium,
-              )
-              if (progress.deferredCameraCount > 0) {
-                Spacer(modifier = Modifier.height(2.dp))
-                SfmOutlinedButton(
-                  onClick = onScanPhotosNow,
-                  contentColor = contentColor,
-                ) {
-                  Text(
-                    text = "Scan photos now",
-                    style = typography.labelLargeEmphasized,
-                  )
-                }
-              }
-            }
-          }
-          is IndexProgress.Failed -> {
-            Text(text = "Indexing paused", style = typography.titleLargeEmphasized)
-            Text(text = progress.message, style = typography.bodyMedium)
-          }
-        }
-      }
-    }
-  }
-}
-
-private fun indexProgressBranchKey(progress: IndexProgress): String = when (progress) {
-  IndexProgress.Idle -> "idle"
-  is IndexProgress.Scanning -> "scanning"
-  is IndexProgress.Indexing -> "indexing"
-  is IndexProgress.Completed -> "completed"
-  is IndexProgress.Failed -> "failed"
 }

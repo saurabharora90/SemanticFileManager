@@ -355,6 +355,27 @@ class FilesViewModelTest {
   }
 
   @Test
+  fun externalDossierNavigation_opensTargetDossierAndDossiersLens() {
+    val leaseId = DocumentId("Download/Lease_2027.pdf")
+    fakeDossiers.dossiersFlow.value = listOf(
+      Dossier(id = "dos-lease", name = "Apartment", documentIds = listOf(leaseId), isPinned = true),
+    )
+    val vm = createViewModel()
+    settle()
+
+    vm.openDossierFromExternal("dos-lease")
+    settle()
+    assertThat(vm.uiState.value.activeLens).isEqualTo(FilesLens.DOSSIERS)
+    assertThat(vm.uiState.value.activeDossierId).isEqualTo("dos-lease")
+    assertThat(vm.uiState.value.activeDossier?.name).isEqualTo("Apartment")
+
+    vm.openDossiersLens()
+    settle()
+    assertThat(vm.uiState.value.activeLens).isEqualTo(FilesLens.DOSSIERS)
+    assertThat(vm.uiState.value.activeDossierId).isNull()
+  }
+
+  @Test
   fun renameMoveCopy_updatesFilesystemAndPickerGuards() {
     val vm = createViewModel()
     vm.navigateToDirectory(File(storageRoot, "Download"))

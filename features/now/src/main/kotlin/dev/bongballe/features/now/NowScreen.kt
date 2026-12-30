@@ -1,0 +1,248 @@
+package dev.bongballe.features.now
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.bongballe.libs.base.openAddToCalendar
+import dev.bongballe.libs.base.openFileNatively
+import dev.bongballe.libs.design.SfmEmptyStateCard
+import dev.bongballe.libs.design.SfmNestedScaffold
+import dev.bongballe.libs.design.SfmSectionHeader
+import dev.bongballe.libs.design.SfmSectionHeaderDefaults
+import dev.bongballe.libs.design.SfmTopBar
+import dev.bongballe.libs.design.SfmTopBarDefaults
+import dev.bongballe.libs.model.DocumentId
+import dev.bongballe.libs.model.InsightId
+import dev.zacsweers.metrox.viewmodel.metroViewModel
+import kotlinx.coroutines.launch
+import dev.bongballe.libs.design.R as DesignR
+
+@Composable
+fun NowScreen(
+  onOpenSettings: () -> Unit,
+  onReviewCleanup: () -> Unit,
+  onOpenDossier: (String) -> Unit,
+  onSeeAllDossiers: () -> Unit,
+  modifier: Modifier = Modifier,
+  focusRequest: NowFocusRequest? = null,
+  onConsumeFocusRequest: () -> Unit = {},
+  onResolveInsights: (Collection<InsightId>) -> Unit = {},
+  viewModel: NowViewModel = metroViewModel(),
+) {
+  val context = LocalContext.current
+  val actionScope = rememberCoroutineScope()
+  val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+  val snackbarHostState = remember { SnackbarHostState() }
+  val latestOnConsumeFocusRequest by rememberUpdatedState(onConsumeFocusRequest)
+
+  LaunchedEffect(focusRequest?.id) {
+    val request = focusRequest ?: return@LaunchedEffect
+    viewModel.setFocusInsightId(request.insightId)
+    latestOnConsumeFocusRequest()
+  }
+
+  LaunchedEffect(uiState.snackbarEvent) {
+    val event = uiState.snackbarEvent ?: return@LaunchedEffect
+    snackbarHostState.showSnackbar(message = event.text, duration = SnackbarDuration.Short)
+    viewModel.consumeSnackbar(event.id)
+  }
+
+  NowScreenContent(
+    uiState = uiState,
+    snackbarHostState = snackbarHostState,
+    onOpenSettings = onOpenSettings,
+    onScanPhotosNow = viewModel::scanPhotosNow,
+    onAddDeadlineToCalendar = { deadline ->
+      val opened = openAddToCalendar(context, deadline.title, deadline.dueDateIso)
+      if (opened) {
+        viewModel.markDeadlineAddedToCalendar(deadline.insightId, onResolveInsights)
+      } else {
+        viewModel.showMessage("No calendar app available.")
+      }
+    },
+    onOpenDocument = { docId ->
+      actionScope.launch {
+        val opened = openFileNatively(context, viewModel.resolveFile(docId), viewModel.ioContext)
+        if (!opened) {
+          viewModel.showMessage("No app available to open this file.")
+        }
+      }
+    },
+    onDismissDeadline = { insightId ->
+      viewModel.dismissDeadline(insightId, onResolveInsights)
+    },
+    onReviewCleanup = onReviewCleanup,
+    onOpenDossier = onOpenDossier,
+    onSeeAllDossiers = onSeeAllDossiers,
+    modifier = modifier,
+  )
+}
+
+@Composable
+internal fun NowScreenContent(
+  uiState: NowUiState,
+  onOpenSettings: () -> Unit,
+  onScanPhotosNow: () -> Unit,
+  onAddDeadlineToCalendar: (NowDeadlineCardUiModel) -> Unit,
+  onOpenDocument: (DocumentId) -> Unit,
+  onDismissDeadline: (InsightId) -> Unit,
+  onReviewCleanup: () -> Unit,
+  onOpenDossier: (String) -> Unit,
+  onSeeAllDossiers: () -> Unit,
+  modifier: Modifier = Modifier,
+  snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
+) {
+  val colors = MaterialTheme.colorScheme
+  val typography = MaterialTheme.typography
+  val listState = rememberLazyListState()
+  var scrolledFocusId by rememberSaveable { mutableStateOf<String?>(null) }
+
+  LaunchedEffect(uiState.focusInsightId, uiState.deadlines) {
+    val target = uiState.focusInsightId ?: run {
+      scrolledFocusId = null
+      return@LaunchedEffect
+    }
+    if (target == scrolledFocusId) return@LaunchedEffect
+    val deadlineIdx = uiState.deadlines.indexOfFirst { it.insightId.value == target }
+    if (deadlineIdx >= 0) {
+      val headerItems = 1 + if (uiState.showIndexStatusCard) 1 else 0
+      listState.animateScrollToItem(headerItems + deadlineIdx)
+      scrolledFocusId = target
+    }
+  }
+
+  SfmNestedScaffold(
+    modifier = modifier.fillMaxSize(),
+    containerColor = colors.surface,
+    contentColor = colors.onSurface,
+    snackbarHost = { SnackbarHost(snackbarHostState) },
+  ) { innerPadding ->
+    LazyColumn(
+      state = listState,
+      modifier = Modifier.fillMaxSize(),
+      contentPadding = PaddingValues(
+        start = 16.dp,
+        end = 16.dp,
+        top = innerPadding.calculateTopPadding() + 12.dp,
+        bottom = innerPadding.calculateBottomPadding() + 16.dp,
+      ),
+      verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+      item(key = "now_header") {
+        SfmTopBar(
+          title = { SfmTopBarDefaults.Title("Now") },
+          actions = {
+            SfmTopBarDefaults.ActionPill {
+              SfmTopBarDefaults.SettingsButton(onClick = onOpenSettings)
+            }
+          },
+        )
+      }
+
+      if (uiState.showIndexStatusCard) {
+        item(key = "index_status") {
+          NowIndexStatusCard(
+            indexProgress = uiState.indexProgress,
+            onScanPhotosNow = onScanPhotosNow,
+          )
+        }
+      }
+
+      items(uiState.deadlines, key = { "deadline:${it.insightId.value}" }) { deadline ->
+        NowDeadlineHeroCard(
+          deadline = deadline,
+          onAddToCalendar = { onAddDeadlineToCalendar(deadline) },
+          onOpenSourceFile = { onOpenDocument(deadline.documentId) },
+          onDismiss = { onDismissDeadline(deadline.insightId) },
+        )
+      }
+
+      uiState.storageSavings?.let { savings ->
+        item(key = "storage_savings") {
+          NowStorageSavingsHeroCard(
+            savings = savings,
+            onReviewCleanup = onReviewCleanup,
+          )
+        }
+      }
+
+      if (uiState.dossiers.isNotEmpty()) {
+        item(key = "dossiers_strip") {
+          NowDossiersStrip(
+            dossiers = uiState.dossiers,
+            hasPinnedDossiers = uiState.hasPinnedDossiers,
+            onOpenDossier = onOpenDossier,
+            onSeeAllDossiers = onSeeAllDossiers,
+          )
+        }
+      }
+
+      if (uiState.recentFiles.isNotEmpty()) {
+        item(key = "recent_header") {
+          SfmSectionHeader(
+            title = { SfmSectionHeaderDefaults.Title("Recent activity") },
+          )
+        }
+        items(uiState.recentFiles, key = { "recent:${it.documentId.relativePath}" }) { item ->
+          NowRecentActivityRow(
+            item = item,
+            nowEpochMillis = uiState.nowEpochMillis,
+            onClick = { onOpenDocument(item.documentId) },
+          )
+        }
+      }
+
+      if (uiState.showEmptyState) {
+        item(key = "now_empty") {
+          SfmEmptyStateCard(
+            icon = {
+              Icon(
+                painter = painterResource(id = DesignR.drawable.ic_design_sparkle),
+                contentDescription = null,
+                tint = colors.primary,
+                modifier = Modifier.size(32.dp),
+              )
+            },
+            title = {
+              Text(text = "All caught up", style = typography.titleMediumEmphasized)
+            },
+            subtitle = {
+              Text(
+                text = "Deadlines, duplicate cleanup cards, and recent files will appear here " +
+                  "as your local index updates.",
+                style = typography.bodyMedium,
+                color = colors.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+              )
+            },
+          )
+        }
+      }
+    }
+  }
+}

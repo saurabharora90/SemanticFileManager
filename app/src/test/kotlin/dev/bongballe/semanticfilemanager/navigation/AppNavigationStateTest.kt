@@ -76,4 +76,20 @@ class AppNavigationStateTest {
     assertThat(restored.backStackFor(TopLevelTab.Now)).containsExactly(AppRoute.Now)
     assertThat(restored.backStackFor(TopLevelTab.Files)).containsExactly(AppRoute.Files, AppRoute.Settings).inOrder()
   }
+
+  @Test
+  fun openFilesRoot_switchesToFilesAndPopsSubRoutes() {
+    val state = AppNavigationState(startTab = TopLevelTab.Now)
+    state.selectTab(TopLevelTab.Files)
+    state.navigate(AppRoute.Settings)
+    state.selectTab(TopLevelTab.Now)
+
+    assertThat(state.selectedTab).isEqualTo(TopLevelTab.Now)
+    assertThat(state.backStackFor(TopLevelTab.Files)).containsExactly(AppRoute.Files, AppRoute.Settings).inOrder()
+
+    state.openFilesRoot()
+    assertThat(state.selectedTab).isEqualTo(TopLevelTab.Files)
+    assertThat(state.currentRoute).isEqualTo(AppRoute.Files)
+    assertThat(state.backStackFor(TopLevelTab.Files)).containsExactly(AppRoute.Files)
+  }
 }

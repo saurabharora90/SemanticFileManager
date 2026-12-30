@@ -86,6 +86,11 @@ import java.io.File
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
+sealed interface PendingFilesNavigation {
+  data class OpenDossier(val dossierId: String) : PendingFilesNavigation
+  data object OpenDossiersLens : PendingFilesNavigation
+}
+
 @Composable
 fun FilesScreen(
   contentPadding: PaddingValues,
@@ -96,6 +101,8 @@ fun FilesScreen(
   onReviewReclaimable: () -> Unit,
   modifier: Modifier = Modifier,
   reselectTick: Int = 0,
+  pendingNavigation: PendingFilesNavigation? = null,
+  onConsumePendingNavigation: () -> Unit = {},
   viewModel: FilesViewModel = metroViewModel(),
 ) {
   val context = LocalContext.current
@@ -103,12 +110,27 @@ fun FilesScreen(
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val snackbarHostState = remember { SnackbarHostState() }
   val latestOnSuppressBottomChromeChange by rememberUpdatedState(onSuppressBottomChromeChange)
+  val latestOnConsumePendingNavigation by rememberUpdatedState(onConsumePendingNavigation)
   var lastReselectTick by remember { mutableIntStateOf(reselectTick) }
 
   LaunchedEffect(reselectTick) {
     if (reselectTick != lastReselectTick) {
       lastReselectTick = reselectTick
       viewModel.navigateToStorageRoot()
+    }
+  }
+
+  LaunchedEffect(pendingNavigation) {
+    when (val nav = pendingNavigation) {
+      is PendingFilesNavigation.OpenDossier -> {
+        viewModel.openDossierFromExternal(nav.dossierId)
+        latestOnConsumePendingNavigation()
+      }
+      PendingFilesNavigation.OpenDossiersLens -> {
+        viewModel.openDossiersLens()
+        latestOnConsumePendingNavigation()
+      }
+      null -> Unit
     }
   }
 

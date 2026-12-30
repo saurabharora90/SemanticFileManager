@@ -52,6 +52,8 @@ import dev.bongballe.data.index.DocumentIndexer
 import dev.bongballe.data.preferences.UserPreferencesRepository
 import dev.bongballe.features.cleanup.CleanupScreen
 import dev.bongballe.features.files.FilesScreen
+import dev.bongballe.features.files.PendingFilesNavigation
+import dev.bongballe.features.now.NowScreen
 import dev.bongballe.features.settings.SettingsScreen
 import dev.bongballe.libs.design.SfmModalBottomSheet
 import dev.bongballe.libs.model.DocumentId
@@ -225,6 +227,7 @@ class MainActivity(
               AppEntryDestination.AppShell -> {
                 val navigationState = rememberAppNavigationState()
                 var filesReselectTick by remember { mutableIntStateOf(0) }
+                var pendingFilesNavigation by remember { mutableStateOf<PendingFilesNavigation?>(null) }
 
                 LaunchedEffect(navigationState) {
                   navigationState.reselectEvents.collect { tab ->
@@ -236,13 +239,31 @@ class MainActivity(
 
                 AppShell(
                   navigationState = navigationState,
-                  indexProgress = indexProgress,
                   onOpenCommandSearch = {
                     commandSheetContext = null
                     showCommandSheet = true
                   },
-                  onScanPhotosNow = { workScheduler.enqueueFullSync() },
                   hideBottomChrome = suppressBottomChrome,
+                  nowContent = { onOpenSettings, nowModifier ->
+                    NowScreen(
+                      onOpenSettings = onOpenSettings,
+                      onReviewCleanup = {
+                        logcat(LogPriority.DEBUG) { "Navigating to Review & clean from Now" }
+                        navigationState.navigate(AppRoute.Cleanup())
+                      },
+                      onOpenDossier = { dossierId ->
+                        logcat(LogPriority.DEBUG) { "Navigating to dossier from Now: id=$dossierId" }
+                        pendingFilesNavigation = PendingFilesNavigation.OpenDossier(dossierId)
+                        navigationState.openFilesRoot()
+                      },
+                      onSeeAllDossiers = {
+                        logcat(LogPriority.DEBUG) { "Navigating to Dossiers lens from Now" }
+                        pendingFilesNavigation = PendingFilesNavigation.OpenDossiersLens
+                        navigationState.openFilesRoot()
+                      },
+                      modifier = nowModifier,
+                    )
+                  },
                   filesContent = { filesPadding, onOpenSettings, filesModifier ->
                     FilesScreen(
                       contentPadding = filesPadding,
@@ -262,6 +283,8 @@ class MainActivity(
                         navigationState.navigate(AppRoute.Cleanup())
                       },
                       reselectTick = filesReselectTick,
+                      pendingNavigation = pendingFilesNavigation,
+                      onConsumePendingNavigation = { pendingFilesNavigation = null },
                       modifier = filesModifier,
                     )
                   },

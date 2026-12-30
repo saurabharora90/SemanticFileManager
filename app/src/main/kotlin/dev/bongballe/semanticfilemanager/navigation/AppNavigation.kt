@@ -105,6 +105,15 @@ class AppNavigationState(
     }
   }
 
+  fun openFilesRoot() {
+    selectedTab = TopLevelTab.Files
+    val filesStack = checkNotNull(backStacks[TopLevelTab.Files]) { "Missing back stack for Files" }
+    while (filesStack.size > 1) {
+      filesStack.removeAt(filesStack.lastIndex)
+    }
+    logcat(LogPriority.DEBUG) { "Navigation openFilesRoot" }
+  }
+
   fun goBack(): Boolean {
     val stack = activeStack()
     if (stack.size > 1) {
