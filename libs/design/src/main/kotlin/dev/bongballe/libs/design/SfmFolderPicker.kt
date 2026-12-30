@@ -1,13 +1,26 @@
 package dev.bongballe.libs.design
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.HorizontalDivider
@@ -52,10 +65,12 @@ fun SfmFolderPickerContent(
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
+  val motion = MaterialTheme.motionScheme
 
   Column(
     modifier = modifier
       .fillMaxWidth()
+      .animateContentSize(motion.defaultSpatialSpec())
       .padding(horizontal = 20.dp)
       .padding(bottom = 28.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -63,15 +78,26 @@ fun SfmFolderPickerContent(
     Row(
       modifier = Modifier.fillMaxWidth(),
       verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-      if (canNavigateUp) {
-        IconButton(onClick = onNavigateUp, modifier = Modifier.size(36.dp)) {
-          Icon(
-            painter = painterResource(id = R.drawable.ic_design_arrow_back),
-            contentDescription = "Parent folder",
-            modifier = Modifier.size(20.dp),
-          )
+      AnimatedVisibility(
+        visible = canNavigateUp,
+        enter = fadeIn(motion.fastEffectsSpec()) +
+          expandHorizontally(motion.fastSpatialSpec(), expandFrom = Alignment.Start) +
+          scaleIn(motion.fastSpatialSpec(), initialScale = 0.7f),
+        exit = fadeOut(motion.fastEffectsSpec()) +
+          shrinkHorizontally(motion.fastSpatialSpec(), shrinkTowards = Alignment.Start) +
+          scaleOut(motion.fastSpatialSpec(), targetScale = 0.7f),
+        label = "folderPickerBackButton",
+      ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          IconButton(onClick = onNavigateUp, modifier = Modifier.size(36.dp)) {
+            Icon(
+              painter = painterResource(id = R.drawable.ic_design_arrow_back),
+              contentDescription = "Parent folder",
+              modifier = Modifier.size(20.dp),
+            )
+          }
+          Spacer(modifier = Modifier.width(8.dp))
         }
       }
       Column(modifier = Modifier.weight(1f)) {
@@ -88,17 +114,34 @@ fun SfmFolderPickerContent(
 
     HorizontalDivider(color = colors.outlineVariant)
 
-    if (folders.isEmpty()) {
-      emptyContent()
-    } else {
-      LazyColumn(
-        modifier = Modifier
-          .fillMaxWidth()
-          .heightIn(max = 280.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-      ) {
-        items(folders, key = { it.key }) { folder ->
-          folderRowContent(folder)
+    AnimatedContent(
+      targetState = folders,
+      contentKey = { it.isEmpty() },
+      transitionSpec = {
+        fadeIn(motion.defaultEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec())
+      },
+      label = "folderPickerContent",
+    ) { targetFolders ->
+      if (targetFolders.isEmpty()) {
+        emptyContent()
+      } else {
+        LazyColumn(
+          modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 280.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          items(targetFolders, key = { it.key }) { folder ->
+            Box(
+              modifier = Modifier.animateItem(
+                fadeInSpec = motion.defaultEffectsSpec(),
+                placementSpec = motion.defaultSpatialSpec(),
+                fadeOutSpec = motion.defaultEffectsSpec(),
+              ),
+            ) {
+              folderRowContent(folder)
+            }
+          }
         }
       }
     }

@@ -1,6 +1,18 @@
 package dev.bongballe.features.files
 
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -23,7 +35,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.DropdownMenu
@@ -34,6 +48,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,12 +56,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
 import dev.bongballe.libs.design.SfmBadgeTone
 import dev.bongballe.libs.design.SfmEmptyStateCard
 import dev.bongballe.libs.design.SfmOutlinedButton
@@ -66,6 +87,13 @@ internal fun BreadcrumbStorageBar(
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
+  val motion = MaterialTheme.motionScheme
+  val scrollState = rememberScrollState()
+  val isPreview = LocalInspectionMode.current
+
+  LaunchedEffect(breadcrumbs.size) {
+    if (isPreview) scrollState.scrollTo(scrollState.maxValue) else scrollState.animateScrollTo(scrollState.maxValue)
+  }
 
   Row(
     modifier = modifier
@@ -77,7 +105,8 @@ internal fun BreadcrumbStorageBar(
     Row(
       modifier = Modifier
         .weight(1f)
-        .horizontalScroll(rememberScrollState()),
+        .horizontalScroll(scrollState)
+        .animateContentSize(motion.fastSpatialSpec()),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
@@ -139,6 +168,8 @@ internal fun FoldersLensList(
   onSortSelect: (FilesSortOrder) -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val motion = MaterialTheme.motionScheme
+
   LazyColumn(
     modifier = modifier.fillMaxSize(),
     contentPadding = PaddingValues(
@@ -150,7 +181,16 @@ internal fun FoldersLensList(
     verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {
     if (folders.isNotEmpty()) {
-      item(key = "header_folders") { SectionHeaderRow(title = "Folders") }
+      item(key = "header_folders") {
+        SectionHeaderRow(
+          title = "Folders",
+          modifier = Modifier.animateItem(
+            fadeInSpec = motion.defaultEffectsSpec(),
+            placementSpec = motion.defaultSpatialSpec(),
+            fadeOutSpec = motion.defaultEffectsSpec(),
+          ),
+        )
+      }
       items(folders, key = { "dir:${it.relativePath}" }) { folder ->
         FolderListRow(
           item = folder,
@@ -160,6 +200,11 @@ internal fun FoldersLensList(
           onClick = { onFolderClick(folder) },
           onLongClick = { onItemLongClick(folder) },
           onMoreClick = { onMoreClick(folder) },
+          modifier = Modifier.animateItem(
+            fadeInSpec = motion.defaultEffectsSpec(),
+            placementSpec = motion.defaultSpatialSpec(),
+            fadeOutSpec = motion.defaultEffectsSpec(),
+          ),
         )
       }
     }
@@ -168,7 +213,13 @@ internal fun FoldersLensList(
         FilesSectionHeaderWithSort(
           sortOrder = sortOrder,
           onSortSelect = onSortSelect,
-          modifier = Modifier.padding(top = if (folders.isNotEmpty()) 8.dp else 0.dp),
+          modifier = Modifier
+            .padding(top = if (folders.isNotEmpty()) 8.dp else 0.dp)
+            .animateItem(
+              fadeInSpec = motion.defaultEffectsSpec(),
+              placementSpec = motion.defaultSpatialSpec(),
+              fadeOutSpec = motion.defaultEffectsSpec(),
+            ),
         )
       }
       if (viewMode == FilesViewMode.LIST) {
@@ -181,6 +232,11 @@ internal fun FoldersLensList(
             onClick = { onFileClick(file) },
             onLongClick = { onItemLongClick(file) },
             onMoreClick = { onMoreClick(file) },
+            modifier = Modifier.animateItem(
+              fadeInSpec = motion.defaultEffectsSpec(),
+              placementSpec = motion.defaultSpatialSpec(),
+              fadeOutSpec = motion.defaultEffectsSpec(),
+            ),
           )
         }
       } else {
@@ -189,7 +245,12 @@ internal fun FoldersLensList(
           Row(
             modifier = Modifier
               .fillMaxWidth()
-              .height(IntrinsicSize.Max),
+              .height(IntrinsicSize.Max)
+              .animateItem(
+                fadeInSpec = motion.defaultEffectsSpec(),
+                placementSpec = motion.defaultSpatialSpec(),
+                fadeOutSpec = motion.defaultEffectsSpec(),
+              ),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
           ) {
             pair.forEach { file ->
@@ -217,6 +278,11 @@ internal fun FoldersLensList(
           iconRes = R.drawable.ic_files_folder_outlined,
           title = "This folder is empty",
           subtitle = "Documents and screenshots added here will show up automatically.",
+          modifier = Modifier.animateItem(
+            fadeInSpec = motion.defaultEffectsSpec(),
+            placementSpec = motion.defaultSpatialSpec(),
+            fadeOutSpec = motion.defaultEffectsSpec(),
+          ),
         )
       }
     }
@@ -242,6 +308,7 @@ private fun FilesSectionHeaderWithSort(
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
+  val motion = MaterialTheme.motionScheme
   var expanded by remember { mutableStateOf(false) }
 
   Row(
@@ -263,7 +330,9 @@ private fun FilesSectionHeaderWithSort(
         contentColor = colors.onSurface,
       ) {
         Row(
-          modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+          modifier = Modifier
+            .animateContentSize(motion.fastSpatialSpec())
+            .padding(horizontal = 10.dp, vertical = 5.dp),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
@@ -272,7 +341,13 @@ private fun FilesSectionHeaderWithSort(
             contentDescription = null,
             modifier = Modifier.size(14.dp),
           )
-          Text(text = sortOrder.label, style = typography.labelMediumEmphasized)
+          AnimatedContent(
+            targetState = sortOrder,
+            transitionSpec = { fadeIn(motion.fastEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec()) },
+            label = "sortLabel",
+          ) { order ->
+            Text(text = order.label, style = typography.labelMediumEmphasized)
+          }
         }
       }
       DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
@@ -302,20 +377,39 @@ private fun FilesSectionHeaderWithSort(
 @Composable
 private fun SelectionCheckIndicator(isSelected: Boolean) {
   val colors = MaterialTheme.colorScheme
+  val motion = MaterialTheme.motionScheme
+  val fillColor = animateColorAsState(
+    targetValue = if (isSelected) colors.primary else Color.Transparent,
+    animationSpec = motion.fastEffectsSpec(),
+    label = "selectionCheckFill",
+  )
+  val borderColor = animateColorAsState(
+    targetValue = if (isSelected) colors.primary else colors.outline,
+    animationSpec = motion.fastEffectsSpec(),
+    label = "selectionCheckBorder",
+  )
+
   Box(
     modifier = Modifier
       .size(24.dp)
       .clip(CircleShape)
-      .then(
-        if (isSelected) {
-          Modifier.background(colors.primary)
-        } else {
-          Modifier.border(width = 2.dp, color = colors.outline, shape = CircleShape)
-        },
-      ),
+      .drawBehind {
+        val strokeWidthPx = 2.dp.toPx()
+        drawCircle(color = fillColor.value)
+        drawCircle(
+          color = borderColor.value,
+          radius = (size.minDimension - strokeWidthPx) / 2f,
+          style = Stroke(width = strokeWidthPx),
+        )
+      },
     contentAlignment = Alignment.Center,
   ) {
-    if (isSelected) {
+    AnimatedVisibility(
+      visible = isSelected,
+      enter = scaleIn(motion.fastSpatialSpec(), initialScale = 0.35f) + fadeIn(motion.fastEffectsSpec()),
+      exit = scaleOut(motion.fastSpatialSpec(), targetScale = 0.35f) + fadeOut(motion.fastEffectsSpec()),
+      label = "selectionCheckmark",
+    ) {
       Icon(
         painter = painterResource(id = R.drawable.ic_files_check),
         contentDescription = "Selected",
@@ -340,11 +434,35 @@ internal fun FolderListRow(
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
+  val motion = MaterialTheme.motionScheme
   val countLabel = item.childCount?.let { count -> if (count == 1) "1 item" else "$count items" }
   val dateLabel = formatRelativeDate(item.lastModifiedEpochMillis, nowEpochMillis)
   val subtitle = listOfNotNull(countLabel, dateLabel).joinToString(" · ")
-  val containerColor = if (isSelected) colors.primaryContainer else colors.surfaceContainerLow
-  val contentColor = if (isSelected) colors.onPrimaryContainer else colors.onSurface
+  val containerColor by animateColorAsState(
+    targetValue = if (isSelected) colors.primaryContainer else colors.surfaceContainerLow,
+    animationSpec = motion.fastEffectsSpec(),
+    label = "folderRowContainerColor",
+  )
+  val contentColor by animateColorAsState(
+    targetValue = if (isSelected) colors.onPrimaryContainer else colors.onSurface,
+    animationSpec = motion.fastEffectsSpec(),
+    label = "folderRowContentColor",
+  )
+  val subtitleColor by animateColorAsState(
+    targetValue = if (isSelected) colors.onPrimaryContainer.copy(alpha = 0.8f) else colors.onSurfaceVariant,
+    animationSpec = motion.fastEffectsSpec(),
+    label = "folderRowSubtitleColor",
+  )
+  val folderTint by animateColorAsState(
+    targetValue = if (isSelected) colors.onPrimaryContainer else colors.tertiary,
+    animationSpec = motion.fastEffectsSpec(),
+    label = "folderRowIconTint",
+  )
+  val endPadding by animateDpAsState(
+    targetValue = if (isSelectionMode) 14.dp else 2.dp,
+    animationSpec = motion.fastSpatialSpec(),
+    label = "folderRowEndPadding",
+  )
 
   Surface(
     modifier = modifier
@@ -358,22 +476,34 @@ internal fun FolderListRow(
     Row(
       modifier = Modifier.padding(
         start = 12.dp,
-        end = if (isSelectionMode) 14.dp else 2.dp,
+        end = endPadding,
         top = 12.dp,
         bottom = 12.dp,
       ),
       verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-      if (isSelectionMode) {
-        SelectionCheckIndicator(isSelected = isSelected)
+      AnimatedVisibility(
+        visible = isSelectionMode,
+        enter = fadeIn(motion.fastEffectsSpec()) +
+          expandHorizontally(motion.fastSpatialSpec(), expandFrom = Alignment.Start) +
+          scaleIn(motion.fastSpatialSpec(), initialScale = 0.6f),
+        exit = fadeOut(motion.fastEffectsSpec()) +
+          shrinkHorizontally(motion.fastSpatialSpec(), shrinkTowards = Alignment.Start) +
+          scaleOut(motion.fastSpatialSpec(), targetScale = 0.6f),
+        label = "folderSelectionCheck",
+      ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          SelectionCheckIndicator(isSelected = isSelected)
+          Spacer(modifier = Modifier.width(10.dp))
+        }
       }
       Icon(
         painter = painterResource(id = R.drawable.ic_files_folder),
         contentDescription = null,
-        tint = if (isSelected) colors.onPrimaryContainer else colors.tertiary,
+        tint = folderTint,
         modifier = Modifier.size(28.dp),
       )
+      Spacer(modifier = Modifier.width(10.dp))
       Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(
           text = item.name,
@@ -384,17 +514,27 @@ internal fun FolderListRow(
         Text(
           text = subtitle,
           style = typography.bodySmall,
-          color = if (isSelected) colors.onPrimaryContainer.copy(alpha = 0.8f) else colors.onSurfaceVariant,
+          color = subtitleColor,
           maxLines = 1,
         )
       }
-      if (!isSelectionMode) {
-        IconButton(onClick = onMoreClick) {
-          Icon(
-            painter = painterResource(id = R.drawable.ic_files_more_vert),
-            contentDescription = "More actions for ${item.name}",
-            tint = colors.onSurfaceVariant,
-          )
+      AnimatedVisibility(
+        visible = !isSelectionMode,
+        enter = fadeIn(motion.fastEffectsSpec()) +
+          expandHorizontally(motion.fastSpatialSpec(), expandFrom = Alignment.End),
+        exit = fadeOut(motion.fastEffectsSpec()) +
+          shrinkHorizontally(motion.fastSpatialSpec(), shrinkTowards = Alignment.End),
+        label = "folderTrailingActions",
+      ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Spacer(modifier = Modifier.width(10.dp))
+          IconButton(onClick = onMoreClick) {
+            Icon(
+              painter = painterResource(id = R.drawable.ic_files_more_vert),
+              contentDescription = "More actions for ${item.name}",
+              tint = colors.onSurfaceVariant,
+            )
+          }
         }
       }
     }
@@ -416,10 +556,29 @@ internal fun FileListRow(
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
+  val motion = MaterialTheme.motionScheme
   val dateLabel = formatRelativeDate(item.lastModifiedEpochMillis, nowEpochMillis)
   val subtitle = "${formatByteSize(item.sizeBytes)} · $dateLabel"
-  val containerColor = if (isSelected) colors.primaryContainer else colors.surfaceContainerLow
-  val contentColor = if (isSelected) colors.onPrimaryContainer else colors.onSurface
+  val containerColor by animateColorAsState(
+    targetValue = if (isSelected) colors.primaryContainer else colors.surfaceContainerLow,
+    animationSpec = motion.fastEffectsSpec(),
+    label = "fileRowContainerColor",
+  )
+  val contentColor by animateColorAsState(
+    targetValue = if (isSelected) colors.onPrimaryContainer else colors.onSurface,
+    animationSpec = motion.fastEffectsSpec(),
+    label = "fileRowContentColor",
+  )
+  val subtitleColor by animateColorAsState(
+    targetValue = if (isSelected) colors.onPrimaryContainer.copy(alpha = 0.8f) else colors.onSurfaceVariant,
+    animationSpec = motion.fastEffectsSpec(),
+    label = "fileRowSubtitleColor",
+  )
+  val endPadding by animateDpAsState(
+    targetValue = if (isSelectionMode) 14.dp else 2.dp,
+    animationSpec = motion.fastSpatialSpec(),
+    label = "fileRowEndPadding",
+  )
 
   Surface(
     modifier = modifier
@@ -433,17 +592,29 @@ internal fun FileListRow(
     Row(
       modifier = Modifier.padding(
         start = 12.dp,
-        end = if (isSelectionMode) 14.dp else 2.dp,
+        end = endPadding,
         top = 12.dp,
         bottom = 12.dp,
       ),
       verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-      if (isSelectionMode) {
-        SelectionCheckIndicator(isSelected = isSelected)
+      AnimatedVisibility(
+        visible = isSelectionMode,
+        enter = fadeIn(motion.fastEffectsSpec()) +
+          expandHorizontally(motion.fastSpatialSpec(), expandFrom = Alignment.Start) +
+          scaleIn(motion.fastSpatialSpec(), initialScale = 0.6f),
+        exit = fadeOut(motion.fastEffectsSpec()) +
+          shrinkHorizontally(motion.fastSpatialSpec(), shrinkTowards = Alignment.Start) +
+          scaleOut(motion.fastSpatialSpec(), targetScale = 0.6f),
+        label = "fileSelectionCheck",
+      ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          SelectionCheckIndicator(isSelected = isSelected)
+          Spacer(modifier = Modifier.width(10.dp))
+        }
       }
       FileThumbnailOrIcon(item = item, modifier = Modifier.size(40.dp))
+      Spacer(modifier = Modifier.width(10.dp))
       Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(
           text = item.name,
@@ -454,7 +625,7 @@ internal fun FileListRow(
         Text(
           text = subtitle,
           style = typography.bodySmall,
-          color = if (isSelected) colors.onPrimaryContainer.copy(alpha = 0.8f) else colors.onSurfaceVariant,
+          color = subtitleColor,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
         )
@@ -474,16 +645,27 @@ internal fun FileListRow(
           }
         }
       }
-      item.badge?.let { badge ->
-        if (!isSelectionMode) SemanticFileBadgePill(badge = badge)
-      }
-      if (!isSelectionMode) {
-        IconButton(onClick = onMoreClick) {
-          Icon(
-            painter = painterResource(id = R.drawable.ic_files_more_vert),
-            contentDescription = "More actions for ${item.name}",
-            tint = colors.onSurfaceVariant,
-          )
+      AnimatedVisibility(
+        visible = !isSelectionMode,
+        enter = fadeIn(motion.fastEffectsSpec()) +
+          expandHorizontally(motion.fastSpatialSpec(), expandFrom = Alignment.End),
+        exit = fadeOut(motion.fastEffectsSpec()) +
+          shrinkHorizontally(motion.fastSpatialSpec(), shrinkTowards = Alignment.End),
+        label = "fileTrailingActions",
+      ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          item.badge?.let { badge ->
+            Spacer(modifier = Modifier.width(10.dp))
+            SemanticFileBadgePill(badge = badge)
+          }
+          Spacer(modifier = Modifier.width(10.dp))
+          IconButton(onClick = onMoreClick) {
+            Icon(
+              painter = painterResource(id = R.drawable.ic_files_more_vert),
+              contentDescription = "More actions for ${item.name}",
+              tint = colors.onSurfaceVariant,
+            )
+          }
         }
       }
     }
@@ -504,9 +686,23 @@ internal fun FileGridCard(
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
+  val motion = MaterialTheme.motionScheme
   val dateLabel = formatRelativeDate(item.lastModifiedEpochMillis, nowEpochMillis)
-  val containerColor = if (isSelected) colors.primaryContainer else colors.surfaceContainerLow
-  val contentColor = if (isSelected) colors.onPrimaryContainer else colors.onSurface
+  val containerColor by animateColorAsState(
+    targetValue = if (isSelected) colors.primaryContainer else colors.surfaceContainerLow,
+    animationSpec = motion.fastEffectsSpec(),
+    label = "gridCardContainerColor",
+  )
+  val contentColor by animateColorAsState(
+    targetValue = if (isSelected) colors.onPrimaryContainer else colors.onSurface,
+    animationSpec = motion.fastEffectsSpec(),
+    label = "gridCardContentColor",
+  )
+  val subtitleColor by animateColorAsState(
+    targetValue = if (isSelected) colors.onPrimaryContainer.copy(alpha = 0.8f) else colors.onSurfaceVariant,
+    animationSpec = motion.fastEffectsSpec(),
+    label = "gridCardSubtitleColor",
+  )
 
   Surface(
     modifier = modifier
@@ -527,16 +723,25 @@ internal fun FileGridCard(
         horizontalArrangement = Arrangement.SpaceBetween,
       ) {
         FileThumbnailOrIcon(item = item, modifier = Modifier.size(48.dp))
-        if (isSelectionMode) {
-          SelectionCheckIndicator(isSelected = isSelected)
-        } else {
-          IconButton(onClick = onMoreClick, modifier = Modifier.size(32.dp)) {
-            Icon(
-              painter = painterResource(id = R.drawable.ic_files_more_vert),
-              contentDescription = "More actions for ${item.name}",
-              tint = colors.onSurfaceVariant,
-              modifier = Modifier.size(20.dp),
-            )
+        AnimatedContent(
+          targetState = isSelectionMode,
+          transitionSpec = {
+            (fadeIn(motion.fastEffectsSpec()) + scaleIn(motion.fastSpatialSpec(), initialScale = 0.6f)) togetherWith
+              (fadeOut(motion.fastEffectsSpec()) + scaleOut(motion.fastSpatialSpec(), targetScale = 0.6f))
+          },
+          label = "gridSelectionSlot",
+        ) { selecting ->
+          if (selecting) {
+            SelectionCheckIndicator(isSelected = isSelected)
+          } else {
+            IconButton(onClick = onMoreClick, modifier = Modifier.size(32.dp)) {
+              Icon(
+                painter = painterResource(id = R.drawable.ic_files_more_vert),
+                contentDescription = "More actions for ${item.name}",
+                tint = colors.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
+              )
+            }
           }
         }
       }
@@ -549,7 +754,7 @@ internal fun FileGridCard(
       Text(
         text = "${formatByteSize(item.sizeBytes)} · $dateLabel",
         style = typography.bodySmall,
-        color = if (isSelected) colors.onPrimaryContainer.copy(alpha = 0.8f) else colors.onSurfaceVariant,
+        color = subtitleColor,
         maxLines = 1,
       )
       item.badge?.let { badge -> SemanticFileBadgePill(badge = badge) }
@@ -562,17 +767,82 @@ internal fun FileThumbnailOrIcon(
   item: FileEntryItem,
   modifier: Modifier = Modifier,
 ) {
+  val colors = MaterialTheme.colorScheme
+  val shape = MaterialTheme.shapes.medium
   val isPreview = LocalInspectionMode.current
-  val showAsyncImage = item.documentType == DocumentType.IMAGE && !isPreview && item.file.exists()
-  if (showAsyncImage) {
-    AsyncImage(
-      model = item.file,
-      contentDescription = null,
-      contentScale = ContentScale.Crop,
-      modifier = modifier.clip(MaterialTheme.shapes.medium),
-    )
+  val visualKind = remember(item.name, item.documentType) {
+    FileVisualKind.resolve(item.name, item.documentType)
+  }
+  val fileExists = remember(item.file, item.lastModifiedEpochMillis, item.sizeBytes) {
+    item.file.exists()
+  }
+  val showAsyncPreview = !isPreview && visualKind.supportsThumbnailPreview && fileExists
+  var previewLoaded by remember(item.relativePath, item.lastModifiedEpochMillis, item.sizeBytes) {
+    mutableStateOf(false)
+  }
+  val borderModifier = if (previewLoaded && visualKind.isDocumentPaperPreview) {
+    Modifier.border(width = 1.dp, color = colors.outlineVariant.copy(alpha = 0.7f), shape = shape)
   } else {
-    FileTypeIconBadge(type = item.documentType, modifier = modifier)
+    Modifier
+  }
+
+  Box(
+    modifier = modifier
+      .clip(shape)
+      .then(borderModifier),
+  ) {
+    FileTypeIconBadge(
+      type = item.documentType,
+      fileName = item.name,
+      modifier = Modifier.fillMaxSize(),
+    )
+    if (showAsyncPreview) {
+      val context = LocalContext.current
+      val request = remember(context, item.file, visualKind, item.lastModifiedEpochMillis, item.sizeBytes) {
+        val data: Any = if (visualKind == FileVisualKind.IMAGE) {
+          item.file
+        } else {
+          FilePreviewRequest(
+            file = item.file,
+            kind = visualKind,
+            lastModifiedEpochMillis = item.lastModifiedEpochMillis,
+            sizeBytes = item.sizeBytes,
+          )
+        }
+        val cacheKey =
+          "preview:${visualKind.name}:${item.file.absolutePath}:${item.lastModifiedEpochMillis}:${item.sizeBytes}"
+        ImageRequest.Builder(context)
+          .data(data)
+          .memoryCacheKey(cacheKey)
+          .crossfade(true)
+          .build()
+      }
+      AsyncImage(
+        model = request,
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        onSuccess = { previewLoaded = true },
+        onError = { previewLoaded = false },
+        modifier = Modifier.fillMaxSize(),
+      )
+    }
+    if (previewLoaded && visualKind == FileVisualKind.VIDEO) {
+      Box(
+        modifier = Modifier
+          .align(Alignment.Center)
+          .size(20.dp)
+          .clip(CircleShape)
+          .background(Color.Black.copy(alpha = 0.55f)),
+        contentAlignment = Alignment.Center,
+      ) {
+        Icon(
+          painter = painterResource(id = R.drawable.ic_files_play),
+          contentDescription = null,
+          tint = Color.White,
+          modifier = Modifier.size(12.dp),
+        )
+      }
+    }
   }
 }
 
@@ -580,18 +850,20 @@ internal fun FileThumbnailOrIcon(
 internal fun FileTypeIconBadge(
   type: DocumentType,
   modifier: Modifier = Modifier,
+  fileName: String = "",
 ) {
   val colors = MaterialTheme.colorScheme
-  val (iconRes, containerColor, iconTint) = when (type) {
-    DocumentType.PDF -> Triple(R.drawable.ic_files_pdf, colors.tertiaryContainer, colors.onTertiaryContainer)
-    DocumentType.IMAGE -> Triple(R.drawable.ic_files_image, colors.secondaryContainer, colors.onSecondaryContainer)
-    DocumentType.DOCX -> Triple(R.drawable.ic_files_doc, colors.primaryContainer, colors.onPrimaryContainer)
-    DocumentType.TEXT, DocumentType.MARKDOWN -> Triple(
-      R.drawable.ic_files_doc,
-      colors.surfaceContainerHigh,
-      colors.onSurfaceVariant,
-    )
-    DocumentType.OTHER -> Triple(R.drawable.ic_files_doc, colors.surfaceContainerHigh, colors.onSurfaceVariant)
+  val visualKind = remember(fileName, type) { FileVisualKind.resolve(fileName, type) }
+  val (containerColor, iconTint) = when (visualKind) {
+    FileVisualKind.PDF -> colors.tertiaryContainer to colors.onTertiaryContainer
+    FileVisualKind.IMAGE -> colors.secondaryContainer to colors.onSecondaryContainer
+    FileVisualKind.DOCX -> colors.primaryContainer to colors.onPrimaryContainer
+    FileVisualKind.HTML -> colors.tertiaryContainer to colors.onTertiaryContainer
+    FileVisualKind.TEXT -> colors.surfaceContainerHigh to colors.onSurfaceVariant
+    FileVisualKind.AUDIO -> colors.secondaryContainer to colors.onSecondaryContainer
+    FileVisualKind.VIDEO -> colors.primaryContainer to colors.onPrimaryContainer
+    FileVisualKind.ARCHIVE -> colors.surfaceContainerHigh to colors.onSurfaceVariant
+    FileVisualKind.OTHER -> colors.surfaceContainerHigh to colors.onSurfaceVariant
   }
   Box(
     modifier = modifier
@@ -600,7 +872,7 @@ internal fun FileTypeIconBadge(
     contentAlignment = Alignment.Center,
   ) {
     Icon(
-      painter = painterResource(id = iconRes),
+      painter = painterResource(id = visualKind.iconRes),
       contentDescription = null,
       tint = iconTint,
       modifier = Modifier.size(22.dp),
@@ -635,11 +907,14 @@ internal fun <T> BucketSummaryList(
   bottomContentPadding: PaddingValues,
   onSelect: (T) -> Unit,
   modifier: Modifier = Modifier,
+  listState: LazyListState = rememberLazyListState(),
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
+  val motion = MaterialTheme.motionScheme
 
   LazyColumn(
+    state = listState,
     modifier = modifier.fillMaxSize(),
     contentPadding = PaddingValues(
       start = 16.dp,
@@ -649,13 +924,28 @@ internal fun <T> BucketSummaryList(
     ),
     verticalArrangement = Arrangement.spacedBy(10.dp),
   ) {
-    item(key = "bucket_header") { SectionHeaderRow(title = title) }
+    item(key = "bucket_header") {
+      SectionHeaderRow(
+        title = title,
+        modifier = Modifier.animateItem(
+          fadeInSpec = motion.defaultEffectsSpec(),
+          placementSpec = motion.defaultSpatialSpec(),
+          fadeOutSpec = motion.defaultEffectsSpec(),
+        ),
+      )
+    }
     items(items, key = { labelOf(it.bucket) }) { summary ->
       val label = labelOf(summary.bucket)
       val countText = if (summary.fileCount == 1) "1 file" else "${summary.fileCount} files"
       Surface(
         onClick = { onSelect(summary.bucket) },
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+          .fillMaxWidth()
+          .animateItem(
+            fadeInSpec = motion.defaultEffectsSpec(),
+            placementSpec = motion.defaultSpatialSpec(),
+            fadeOutSpec = motion.defaultEffectsSpec(),
+          ),
         shape = MaterialTheme.shapes.largeIncreased,
         color = colors.surfaceContainerLow,
         contentColor = colors.onSurface,
@@ -741,11 +1031,19 @@ internal fun TrashLensList(
   onEmptyTrashClick: () -> Unit,
   onRestoreClick: (TrashedEntryItem) -> Unit,
   modifier: Modifier = Modifier,
+  listState: LazyListState = rememberLazyListState(),
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
+  val motion = MaterialTheme.motionScheme
+  val emptyTrashBorderColor by animateColorAsState(
+    targetValue = if (trashedItems.isNotEmpty()) colors.error else colors.outlineVariant,
+    animationSpec = motion.fastEffectsSpec(),
+    label = "emptyTrashBorderColor",
+  )
 
   LazyColumn(
+    state = listState,
     modifier = modifier.fillMaxSize(),
     contentPadding = PaddingValues(
       start = 16.dp,
@@ -757,7 +1055,13 @@ internal fun TrashLensList(
   ) {
     item(key = "trash_banner") {
       Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+          .fillMaxWidth()
+          .animateItem(
+            fadeInSpec = motion.defaultEffectsSpec(),
+            placementSpec = motion.defaultSpatialSpec(),
+            fadeOutSpec = motion.defaultEffectsSpec(),
+          ),
         shape = MaterialTheme.shapes.extraLarge,
         color = colors.surfaceContainerHigh,
         contentColor = colors.onSurface,
@@ -776,7 +1080,7 @@ internal fun TrashLensList(
             onClick = onEmptyTrashClick,
             enabled = trashedItems.isNotEmpty(),
             contentColor = colors.error,
-            borderColor = if (trashedItems.isNotEmpty()) colors.error else colors.outlineVariant,
+            borderColor = emptyTrashBorderColor,
           ) {
             Text(text = "Empty Trash", style = typography.labelLargeEmphasized, maxLines = 1)
           }
@@ -789,11 +1093,25 @@ internal fun TrashLensList(
           iconRes = R.drawable.ic_files_trash,
           title = "Trash is empty",
           subtitle = "Files moved to Trash stay recoverable here for 30 days.",
+          modifier = Modifier.animateItem(
+            fadeInSpec = motion.defaultEffectsSpec(),
+            placementSpec = motion.defaultSpatialSpec(),
+            fadeOutSpec = motion.defaultEffectsSpec(),
+          ),
         )
       }
     } else {
       items(trashedItems, key = { "${it.document.id.relativePath}:${it.document.trashedAtEpochMillis}" }) { entry ->
-        TrashItemCard(entry = entry, nowEpochMillis = nowEpochMillis, onRestoreClick = { onRestoreClick(entry) })
+        TrashItemCard(
+          entry = entry,
+          nowEpochMillis = nowEpochMillis,
+          onRestoreClick = { onRestoreClick(entry) },
+          modifier = Modifier.animateItem(
+            fadeInSpec = motion.defaultEffectsSpec(),
+            placementSpec = motion.defaultSpatialSpec(),
+            fadeOutSpec = motion.defaultEffectsSpec(),
+          ),
+        )
       }
     }
   }
@@ -804,13 +1122,14 @@ private fun TrashItemCard(
   entry: TrashedEntryItem,
   nowEpochMillis: Long,
   onRestoreClick: () -> Unit,
+  modifier: Modifier = Modifier,
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
   val deletedLabel = formatTrashDeletedAgo(entry.document.trashedAtEpochMillis, nowEpochMillis)
 
   Surface(
-    modifier = Modifier.fillMaxWidth(),
+    modifier = modifier.fillMaxWidth(),
     shape = MaterialTheme.shapes.extraLarge,
     color = colors.surfaceContainerLow,
     contentColor = colors.onSurface,
@@ -820,7 +1139,11 @@ private fun TrashItemCard(
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      FileTypeIconBadge(type = entry.documentType, modifier = Modifier.size(40.dp))
+      FileTypeIconBadge(
+        type = entry.documentType,
+        fileName = entry.document.displayName,
+        modifier = Modifier.size(40.dp),
+      )
       Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
           text = entry.document.displayName,
@@ -883,5 +1206,5 @@ internal fun typeBucketIcon(bucket: TypeBucket): Int = when (bucket) {
   TypeBucket.PDFS -> R.drawable.ic_files_pdf
   TypeBucket.IMAGES -> R.drawable.ic_files_image
   TypeBucket.WORD_DOCS -> R.drawable.ic_files_doc
-  TypeBucket.TEXT_NOTES -> R.drawable.ic_files_doc
+  TypeBucket.TEXT_NOTES -> R.drawable.ic_files_text
 }

@@ -2,6 +2,7 @@ package dev.bongballe.semanticfilemanager.di
 
 import android.app.Application
 import android.content.Context
+import dev.bongballe.features.files.FileThumbnailFetcher
 import dev.bongballe.libs.base.DispatcherType
 import dev.bongballe.libs.base.qualifier.WithDispatcherType
 import dev.bongballe.libs.base.qualifier.WithScope
@@ -28,6 +29,7 @@ interface AppGraph :
   val logcatInitializer: LogcatInitializer
   val bugReportHost: BugReportHost
   val workerFactory: SemanticFileManagerWorkerFactory
+  val fileThumbnailFetcherFactory: FileThumbnailFetcher.Factory
 
   @Provides
   fun provideApplicationContext(application: Application): Context = application

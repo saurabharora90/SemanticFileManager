@@ -1,5 +1,19 @@
 package dev.bongballe.features.files
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -16,13 +30,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -59,11 +76,14 @@ internal fun DossiersLensContent(
   onReviewReclaimable: () -> Unit,
   onDossierClick: (DossierCardUiModel) -> Unit,
   modifier: Modifier = Modifier,
+  listState: LazyListState = rememberLazyListState(),
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
+  val motion = MaterialTheme.motionScheme
 
   LazyColumn(
+    state = listState,
     modifier = modifier.fillMaxSize(),
     contentPadding = PaddingValues(
       start = 16.dp,
@@ -77,7 +97,13 @@ internal fun DossiersLensContent(
       item(key = "reclaimable_banner") {
         Surface(
           onClick = onReviewReclaimable,
-          modifier = Modifier.fillMaxWidth(),
+          modifier = Modifier
+            .fillMaxWidth()
+            .animateItem(
+              fadeInSpec = motion.defaultEffectsSpec(),
+              placementSpec = motion.defaultSpatialSpec(),
+              fadeOutSpec = motion.defaultEffectsSpec(),
+            ),
           shape = MaterialTheme.shapes.extraLarge,
           color = colors.tertiaryContainer,
           contentColor = colors.onTertiaryContainer,
@@ -113,6 +139,11 @@ internal fun DossiersLensContent(
           iconRes = R.drawable.ic_files_dossier,
           title = "No dossiers yet",
           subtitle = "Add files to a dossier from the file menu, or run indexing to cluster automatically.",
+          modifier = Modifier.animateItem(
+            fadeInSpec = motion.defaultEffectsSpec(),
+            placementSpec = motion.defaultSpatialSpec(),
+            fadeOutSpec = motion.defaultEffectsSpec(),
+          ),
         )
       }
     } else {
@@ -121,10 +152,20 @@ internal fun DossiersLensContent(
         FeaturedDossierCard(
           dossier = featured,
           onClick = { onDossierClick(featured) },
+          modifier = Modifier.animateItem(
+            fadeInSpec = motion.defaultEffectsSpec(),
+            placementSpec = motion.defaultSpatialSpec(),
+            fadeOutSpec = motion.defaultEffectsSpec(),
+          ),
         )
       }
       val restRows = dossiers.drop(1).chunked(2)
       items(restRows, key = { pair -> "row:${pair.joinToString { it.id }}" }) { pair ->
+        val itemModifier = Modifier.animateItem(
+          fadeInSpec = motion.defaultEffectsSpec(),
+          placementSpec = motion.defaultSpatialSpec(),
+          fadeOutSpec = motion.defaultEffectsSpec(),
+        )
         if (pair.size == 1) {
           val dossier = pair.single()
           CompactDossierCard(
@@ -132,10 +173,11 @@ internal fun DossiersLensContent(
             containerColor = colors.surfaceContainerLow,
             contentColor = colors.onSurface,
             onClick = { onDossierClick(dossier) },
+            modifier = itemModifier,
           )
         } else {
           Row(
-            modifier = Modifier
+            modifier = itemModifier
               .fillMaxWidth()
               .height(IntrinsicSize.Max),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -167,6 +209,7 @@ internal fun DossiersLensContent(
 private fun FeaturedDossierCard(
   dossier: DossierCardUiModel,
   onClick: () -> Unit,
+  modifier: Modifier = Modifier,
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
@@ -174,7 +217,7 @@ private fun FeaturedDossierCard(
 
   Surface(
     onClick = onClick,
-    modifier = Modifier.fillMaxWidth(),
+    modifier = modifier.fillMaxWidth(),
     shape = MaterialTheme.shapes.extraLarge,
     color = colors.primaryContainer,
     contentColor = colors.onPrimaryContainer,
@@ -339,6 +382,7 @@ internal fun DossierDetailContent(
       filter == DossierFilter.ALL || filterDossierFiles(dossier.files, filter).isNotEmpty()
     }
   }
+  val motion = MaterialTheme.motionScheme
 
   Column(
     modifier = modifier
@@ -346,21 +390,35 @@ internal fun DossierDetailContent(
       .padding(top = contentPadding.calculateTopPadding()),
     verticalArrangement = Arrangement.spacedBy(10.dp),
   ) {
-    if (isSelectionMode) {
-      SelectionTopBar(
-        selectedCount = selectedPaths.size,
-        allVisibleSelected = allVisibleSelected,
-        onClearSelection = onClearSelection,
-        onToggleSelectAll = onToggleSelectAll,
-        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
-      )
-    } else {
-      DossierDetailTopBar(
-        isPinned = dossier.isPinned,
-        onBack = onBack,
-        onTogglePin = onTogglePin,
-        onRenameClick = onRenameClick,
-      )
+    AnimatedContent(
+      targetState = isSelectionMode,
+      transitionSpec = {
+        (
+          fadeIn(motion.fastEffectsSpec()) +
+            slideInVertically(motion.fastSpatialSpec()) { -it / 4 }
+          ) togetherWith (
+          fadeOut(motion.fastEffectsSpec()) +
+            slideOutVertically(motion.fastSpatialSpec()) { -it / 4 }
+          ) using SizeTransform(clip = false)
+      },
+      label = "dossierHeaderSwap",
+    ) { selecting ->
+      if (selecting) {
+        SelectionTopBar(
+          selectedCount = selectedPaths.size,
+          allVisibleSelected = allVisibleSelected,
+          onClearSelection = onClearSelection,
+          onToggleSelectAll = onToggleSelectAll,
+          modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
+        )
+      } else {
+        DossierDetailTopBar(
+          isPinned = dossier.isPinned,
+          onBack = onBack,
+          onTogglePin = onTogglePin,
+          onRenameClick = onRenameClick,
+        )
+      }
     }
 
     LazyColumn(
@@ -376,10 +434,22 @@ internal fun DossierDetailContent(
         DossierHeroCard(
           dossier = dossier,
           onAddToCalendar = onAddToCalendar,
+          modifier = Modifier.animateItem(
+            fadeInSpec = motion.defaultEffectsSpec(),
+            placementSpec = motion.defaultSpatialSpec(),
+            fadeOutSpec = motion.defaultEffectsSpec(),
+          ),
         )
       }
       item(key = "dossier_filters") {
-        SfmChipRow(contentPadding = PaddingValues(0.dp)) {
+        SfmChipRow(
+          contentPadding = PaddingValues(0.dp),
+          modifier = Modifier.animateItem(
+            fadeInSpec = motion.defaultEffectsSpec(),
+            placementSpec = motion.defaultSpatialSpec(),
+            fadeOutSpec = motion.defaultEffectsSpec(),
+          ),
+        ) {
           items(availableFilters, key = { it.name }) { filter ->
             val selected = filter == activeFilter
             val count = if (filter == DossierFilter.ALL) " (${dossier.fileCount})" else ""
@@ -403,11 +473,25 @@ internal fun DossierDetailContent(
           onLongClick = { onFileLongClick(file) },
           onMoreClick = { onMoreClick(file) },
           showParentPill = true,
+          modifier = Modifier.animateItem(
+            fadeInSpec = motion.defaultEffectsSpec(),
+            placementSpec = motion.defaultSpatialSpec(),
+            fadeOutSpec = motion.defaultEffectsSpec(),
+          ),
         )
       }
     }
 
-    if (!isSelectionMode) {
+    AnimatedVisibility(
+      visible = !isSelectionMode,
+      enter = fadeIn(motion.defaultEffectsSpec()) +
+        slideInVertically(motion.defaultSpatialSpec()) { it } +
+        expandVertically(motion.defaultSpatialSpec()),
+      exit = fadeOut(motion.fastEffectsSpec()) +
+        slideOutVertically(motion.fastSpatialSpec()) { it } +
+        shrinkVertically(motion.fastSpatialSpec()),
+      label = "dossierAskBar",
+    ) {
       SfmCommandBar(
         onClick = onAskAboutDossier,
         modifier = Modifier
@@ -429,7 +513,13 @@ private fun DossierDetailTopBar(
   onRenameClick: () -> Unit,
 ) {
   val colors = MaterialTheme.colorScheme
+  val motion = MaterialTheme.motionScheme
   var menuExpanded by remember { mutableStateOf(false) }
+  val pinTint by animateColorAsState(
+    targetValue = if (isPinned) colors.primary else colors.onSurfaceVariant,
+    animationSpec = motion.fastEffectsSpec(),
+    label = "dossierPinTint",
+  )
 
   SfmTopBar(
     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -440,12 +530,26 @@ private fun DossierDetailTopBar(
       )
     },
     actions = {
-      SfmTopBarDefaults.ActionButton(
-        iconRes = if (isPinned) R.drawable.ic_files_pin_filled else R.drawable.ic_files_pin,
-        contentDescription = if (isPinned) "Unpin dossier" else "Pin dossier",
+      IconButton(
         onClick = onTogglePin,
-        iconTint = if (isPinned) colors.primary else colors.onSurfaceVariant,
-      )
+        modifier = Modifier.size(44.dp),
+      ) {
+        AnimatedContent(
+          targetState = isPinned,
+          transitionSpec = {
+            (fadeIn(motion.fastEffectsSpec()) + scaleIn(motion.fastSpatialSpec(), initialScale = 0.7f)) togetherWith
+              (fadeOut(motion.fastEffectsSpec()) + scaleOut(motion.fastSpatialSpec(), targetScale = 0.7f))
+          },
+          label = "dossierPinIcon",
+        ) { pinned ->
+          Icon(
+            painter = painterResource(id = if (pinned) R.drawable.ic_files_pin_filled else R.drawable.ic_files_pin),
+            contentDescription = if (pinned) "Unpin dossier" else "Pin dossier",
+            tint = pinTint,
+            modifier = Modifier.size(22.dp),
+          )
+        }
+      }
       Box {
         SfmTopBarDefaults.ActionButton(
           iconRes = R.drawable.ic_files_more_vert,
@@ -470,20 +574,24 @@ private fun DossierDetailTopBar(
 private fun DossierHeroCard(
   dossier: DossierCardUiModel,
   onAddToCalendar: (DossierDeadlineUi) -> Unit,
+  modifier: Modifier = Modifier,
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
+  val motion = MaterialTheme.motionScheme
   val fileLabel = if (dossier.fileCount == 1) "1 file" else "${dossier.fileCount} files"
   val folderLabel = if (dossier.folderCount == 1) "1 folder" else "${dossier.folderCount} folders"
 
   Surface(
-    modifier = Modifier.fillMaxWidth(),
+    modifier = modifier.fillMaxWidth(),
     shape = MaterialTheme.shapes.extraLarge,
     color = colors.primaryContainer,
     contentColor = colors.onPrimaryContainer,
   ) {
     Column(
-      modifier = Modifier.padding(20.dp),
+      modifier = Modifier
+        .animateContentSize(motion.defaultSpatialSpec())
+        .padding(20.dp),
       verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
       Box(

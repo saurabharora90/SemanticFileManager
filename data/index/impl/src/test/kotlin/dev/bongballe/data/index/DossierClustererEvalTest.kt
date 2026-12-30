@@ -144,10 +144,16 @@ class DossierClustererEvalTest {
 
   @Test
   fun clusteringLatency_staysUnderBudgetFor500DocumentsAt256Dimensions() {
+    val topics = listOf(
+      "taxes", "mortgage", "insurance", "warranty", "passport",
+      "medical", "tuition", "lease", "payroll", "pension",
+      "dental", "boarding", "invoice", "receipt", "utility",
+      "vehicle", "diploma", "contract", "brokerage", "renovation",
+    )
     val docs = (0 until 500).map { idx ->
-      val topic = idx % 20
-      val angle = (idx / 20) * 0.01f
-      indexedDoc("Downloads/doc_${topic}_$idx.pdf", unitBasis(256, topic, angle))
+      val topic = idx % topics.size
+      val angle = (idx / topics.size) * 0.01f
+      indexedDoc("Downloads/${topics[topic]}_$idx.pdf", unitBasis(256, topic, angle))
     }
 
     // Warm up JIT with a full pass before measuring.
@@ -164,6 +170,162 @@ class DossierClustererEvalTest {
     assertThat(bestMs).isLessThan(500L)
   }
 
+  @Test
+  fun casualMediaAndShortOcrImages_doNotFormAutoDossiers() {
+    val sticker = indexedDoc(
+      "WhatsApp/Media/WhatsApp Stickers/STK-20260101-WA0001.webp",
+      unitBasis(256, 3, 0.01f),
+      type = DocumentType.IMAGE,
+    )
+    val snap = indexedDoc(
+      "Snapchat/Snapchat-123456789.jpg",
+      unitBasis(256, 3, 0.02f),
+      type = DocumentType.IMAGE,
+    )
+    val wa1 = indexedDoc(
+      "WhatsApp/Media/WhatsApp Images/IMG-20260102-WA0014.jpg",
+      unitBasis(256, 4, 0.01f),
+      type = DocumentType.IMAGE,
+    )
+    val wa2 = indexedDoc(
+      "WhatsApp/Media/WhatsApp Images/IMG-20260103-WA0015.jpg",
+      unitBasis(256, 4, 0.02f),
+      type = DocumentType.IMAGE,
+    )
+
+    val chunks = mapOf(
+      wa1.metadata.id to listOf("Hi there see you at 5pm"),
+      wa2.metadata.id to listOf("Ok cool sounds great thanks"),
+    )
+    val dossiers = clusterer.buildDossiers(
+      documents = listOf(sticker, snap, wa1, wa2),
+      chunkTextsByDoc = chunks,
+      existingDossiers = emptyList(),
+    )
+    assertThat(dossiers).isEmpty()
+  }
+
+  @Test
+  fun richOcrDocumentImages_formMeaningfulDossier() {
+    val r1 = indexedDoc(
+      "WhatsApp/Media/WhatsApp Images/IMG-20260110-WA0021.jpg",
+      unitBasis(256, 6, 0.02f),
+      type = DocumentType.IMAGE,
+    )
+    val r2 = indexedDoc(
+      "WhatsApp/Media/WhatsApp Images/IMG-20260115-WA0033.jpg",
+      unitBasis(256, 6, -0.02f),
+      type = DocumentType.IMAGE,
+    )
+    val chunks = mapOf(
+      r1.metadata.id to listOf(
+        "Dentist clinic orthodontic invoice statement for braces adjustment appointment. " +
+          "Patient balance paid online with dental insurance reimbursement reference number.",
+      ),
+      r2.metadata.id to listOf(
+        "Dentist clinic orthodontic receipt confirmation for follow-up braces checkup. " +
+          "Dental insurance claim submitted for orthodontic treatment coverage.",
+      ),
+    )
+
+    val dossiers = clusterer.buildDossiers(
+      documents = listOf(r1, r2),
+      chunkTextsByDoc = chunks,
+      existingDossiers = emptyList(),
+    )
+    assertThat(dossiers).hasSize(1)
+    assertThat(dossiers.single().documentIds).containsExactly(r1.metadata.id, r2.metadata.id)
+    assertThat(DossierNamingRules.isGenericDossierLabel(dossiers.single().name)).isFalse()
+  }
+
+  @Test
+  fun looseClustersAndIncoherentOrGenericExistingAutoDossiers_areDroppedAndShed() {
+    // Cosine similarity between vectors rotated by 0.82 rad (~0.68) must not merge at 0.76 threshold.
+    val looseA = indexedDoc("Documents/alpha_report.pdf", unitBasis(256, 0, 0f))
+    val looseB = indexedDoc("Documents/beta_summary.pdf", unitBasis(256, 0, 0.82f))
+    assertThat(
+      clusterer.buildDossiers(
+        documents = listOf(looseA, looseB),
+        chunkTextsByDoc = emptyMap(),
+        existingDossiers = emptyList(),
+      ),
+    ).isEmpty()
+
+    val validA = indexedDoc("Documents/devfest_badge.pdf", unitBasis(256, 2, 0.02f))
+    val validB = indexedDoc("Documents/devfest_schedule.pdf", unitBasis(256, 2, -0.02f))
+    val junkImg = indexedDoc(
+      "WhatsApp/Media/WhatsApp Images/IMG-20260201-WA0009.jpg",
+      unitBasis(256, 2, 0.01f),
+      type = DocumentType.IMAGE,
+    )
+    val existing = listOf(
+      Dossier(
+        id = "old-auto",
+        name = "Photos and Notes",
+        documentIds = listOf(validA.metadata.id, validB.metadata.id, junkImg.metadata.id),
+        isLlmLabeled = true,
+        enrichmentAttempted = true,
+      ),
+    )
+
+    val reconciled = clusterer.buildDossiers(
+      documents = listOf(validA, validB, junkImg),
+      chunkTextsByDoc = mapOf(
+        validA.metadata.id to listOf("DevFest conference speaker badge registration"),
+        validB.metadata.id to listOf("DevFest conference workshop schedule agenda"),
+      ),
+      existingDossiers = existing,
+    )
+    val devfest = reconciled.single()
+    assertThat(devfest.documentIds).containsExactly(validA.metadata.id, validB.metadata.id)
+    assertThat(devfest.isLlmLabeled).isFalse()
+    assertThat(devfest.enrichmentAttempted).isFalse()
+    assertThat(devfest.name).contains("Devfest")
+  }
+
+  @Test
+  fun duplicateAutoNamesAreConsolidatedAndMaxAutoDossiersEnforced() {
+    val cappedClusterer = EmbeddingDossierClusterer(maxAutoDossiers = 2)
+    val d1 = indexedDoc("Docs/devfest_day1.pdf", unitBasis(256, 0, 0.02f))
+    val d2 = indexedDoc("Docs/devfest_day2.pdf", unitBasis(256, 0, -0.02f))
+    val d3 = indexedDoc("Docs/devfest_keynote.pdf", unitBasis(256, 0, 0.55f))
+    val d4 = indexedDoc("Docs/devfest_slides.pdf", unitBasis(256, 0, 0.58f))
+    val t1 = indexedDoc("Docs/mortgage_offer.pdf", unitBasis(256, 1, 0.01f))
+    val t2 = indexedDoc("Docs/mortgage_closing.pdf", unitBasis(256, 1, -0.01f))
+    val v1 = indexedDoc("Docs/visa_form.pdf", unitBasis(256, 2, 0.01f))
+    val v2 = indexedDoc("Docs/visa_receipt.pdf", unitBasis(256, 2, -0.01f))
+    val userDoc = indexedDoc("Docs/passport.pdf", unitBasis(256, 9, 0f))
+
+    val userDossier = Dossier(
+      id = "user-1",
+      name = "Travel IDs",
+      documentIds = listOf(userDoc.metadata.id),
+      isPinned = true,
+      isUserRenamed = true,
+    )
+
+    val result = cappedClusterer.buildDossiers(
+      documents = listOf(d1, d2, d3, d4, t1, t2, v1, v2, userDoc),
+      chunkTextsByDoc = mapOf(
+        d1.metadata.id to listOf("DevFest conference day one"),
+        d2.metadata.id to listOf("DevFest conference day two"),
+        d3.metadata.id to listOf("DevFest keynote notes"),
+        d4.metadata.id to listOf("DevFest slides deck"),
+        t1.metadata.id to listOf("Mortgage lender offer summary"),
+        t2.metadata.id to listOf("Mortgage closing statement"),
+        v1.metadata.id to listOf("Embassy visa appointment form"),
+        v2.metadata.id to listOf("Embassy visa fee receipt"),
+      ),
+      existingDossiers = listOf(userDossier),
+    )
+
+    val auto = result.filter { it.id != "user-1" }
+    assertThat(result.any { it.id == "user-1" }).isTrue()
+    assertThat(auto).hasSize(2)
+    val canonicalNames = auto.map { DossierNamingRules.canonicalDossierLabelKey(it.name) }
+    assertThat(canonicalNames).containsNoDuplicates()
+  }
+
   private fun measureCpuOrWallMillis(block: () -> Unit): Long {
     val threadBean = ManagementFactory.getThreadMXBean()
     return if (threadBean.isCurrentThreadCpuTimeSupported) {
@@ -177,11 +339,15 @@ class DossierClustererEvalTest {
     }
   }
 
-  private fun indexedDoc(path: String, vector: FloatArray?): IndexedDocument {
+  private fun indexedDoc(
+    path: String,
+    vector: FloatArray?,
+    type: DocumentType = DocumentType.PDF,
+  ): IndexedDocument {
     val meta = DocumentMetadata(
       id = DocumentId(path),
       displayName = path.substringAfterLast('/'),
-      type = DocumentType.PDF,
+      type = type,
       sizeBytes = 1024L,
       lastModifiedEpochMillis = 1_700_000_000_000L,
     )

@@ -1,5 +1,6 @@
 package dev.bongballe.libs.design
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
@@ -13,6 +14,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -49,13 +51,25 @@ fun SfmTonalButton(
   content: @Composable RowScope.() -> Unit,
 ) {
   val colors = MaterialTheme.colorScheme
+  val motion = MaterialTheme.motionScheme
+  val resolvedContainerColor by animateColorAsState(
+    targetValue = if (enabled) containerColor else colors.surfaceContainerHigh,
+    animationSpec = motion.fastEffectsSpec(),
+    label = "tonalButtonContainerColor",
+  )
+  val resolvedContentColor by animateColorAsState(
+    targetValue = if (enabled) contentColor else colors.onSurfaceVariant,
+    animationSpec = motion.fastEffectsSpec(),
+    label = "tonalButtonContentColor",
+  )
+
   Surface(
     onClick = onClick,
     modifier = modifier,
     enabled = enabled,
     shape = CircleShape,
-    color = if (enabled) containerColor else colors.surfaceContainerHigh,
-    contentColor = if (enabled) contentColor else colors.onSurfaceVariant,
+    color = resolvedContainerColor,
+    contentColor = resolvedContentColor,
   ) {
     Row(
       modifier = Modifier.padding(contentPadding),

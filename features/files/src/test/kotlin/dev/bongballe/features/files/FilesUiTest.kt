@@ -7,7 +7,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -15,6 +18,7 @@ import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
@@ -132,8 +136,38 @@ class FilesUiTest {
     assertThat(askClicked).isTrue()
   }
 
+  @Test
+  fun filesContent_preservesDossiersScrollPositionAfterOpeningAndClosingDetail() {
+    val manyDossiers = (1..16).map { index ->
+      DossierCardUiModel(
+        id = "dos-$index",
+        name = "Project $index",
+        isPinned = index == 1,
+        fileCount = 3,
+        folderCount = 2,
+        sourceLabels = listOf("Documents", "Download"),
+        deadline = null,
+        files = sampleFiles().take(2),
+      )
+    }
+    val initialState = sampleFilesUiState(activeLens = FilesLens.DOSSIERS).copy(dossiers = manyDossiers)
+
+    composeTestRule.setContentWithTheme {
+      TestFilesHost(initialState = initialState)
+    }
+
+    composeTestRule.onNode(
+      hasScrollAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange),
+    ).performScrollToNode(hasText("Project 15"))
+    composeTestRule.onNodeWithText("Project 15").assertIsDisplayed().performClick()
+    composeTestRule.onNodeWithContentDescription("Back to dossiers").assertIsDisplayed().performClick()
+
+    composeTestRule.onNodeWithText("Project 15").assertIsDisplayed()
+  }
+
   @Composable
   private fun TestFilesHost(
+    initialState: FilesUiState = sampleFilesUiState(),
     onTrash: (FileEntryItem) -> Unit = {},
     onRename: (String) -> Unit = {},
     onEmptyTrash: () -> Unit = {},
@@ -142,7 +176,7 @@ class FilesUiTest {
     onPinToggle: () -> Unit = {},
     onAskDossier: () -> Unit = {},
   ) {
-    var state by remember { mutableStateOf(sampleFilesUiState()) }
+    var state by remember { mutableStateOf(initialState) }
     val snackbarHostState = remember { SnackbarHostState() }
     FilesContent(
       state = state,

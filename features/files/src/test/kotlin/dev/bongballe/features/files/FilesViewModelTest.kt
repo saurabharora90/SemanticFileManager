@@ -513,6 +513,181 @@ class FilesViewModelTest {
     }
   }
 
+  @Test
+  fun trashFile_removesItemImmediatelyAcrossFoldersTypesDossiersAndTrashBeforeWriteFinishes() {
+    val writeStarted = CountDownLatch(1)
+    val allowWriteToFinish = CountDownLatch(1)
+    val writeFinished = CountDownLatch(1)
+    fakeStorage.onBeforeTrash = {
+      writeStarted.countDown()
+      check(allowWriteToFinish.await(5, TimeUnit.SECONDS)) { "Timed out waiting for trash write" }
+    }
+    fakeStorage.onAfterTrash = { writeFinished.countDown() }
+
+    val leaseId = DocumentId("Download/Lease_2027.pdf")
+    fakeDossiers.dossiersFlow.value = listOf(
+      Dossier(id = "dos-lease", name = "Lease", documentIds = listOf(leaseId)),
+    )
+
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    try {
+      val vm = createViewModel(appScope = appScope)
+      vm.navigateToDirectory(File(storageRoot, "Download"))
+      settle()
+      vm.selectType(TypeBucket.PDFS)
+      settle()
+
+      val lease = vm.uiState.value.files.first { it.name == "Lease_2027.pdf" }
+      val initialPdfCount = vm.uiState.value.typeSummaries.first { it.bucket == TypeBucket.PDFS }.fileCount
+      vm.openDossier("dos-lease")
+      vm.trashFile(lease)
+
+      assertThat(writeStarted.await(5, TimeUnit.SECONDS)).isTrue()
+      // Before disk write finishes, item is already gone from Folders, Types, Dossiers, and present in Trash.
+      assertThat(vm.uiState.value.files.map { it.name }).doesNotContain("Lease_2027.pdf")
+      assertThat(vm.uiState.value.typeFiles.map { it.name }).doesNotContain("Lease_2027.pdf")
+      assertThat(vm.uiState.value.typeSummaries.first { it.bucket == TypeBucket.PDFS }.fileCount)
+        .isEqualTo(initialPdfCount - 1)
+      assertThat(vm.uiState.value.dossiers).isEmpty()
+      assertThat(vm.uiState.value.activeDossierId).isNull()
+      assertThat(vm.uiState.value.trashedItems.map { it.document.displayName }).containsExactly("Lease_2027.pdf")
+      assertThat(vm.uiState.value.snackbarEvent).isNull()
+
+      allowWriteToFinish.countDown()
+      assertThat(writeFinished.await(5, TimeUnit.SECONDS)).isTrue()
+      val deadline = System.currentTimeMillis() + 5_000L
+      while (vm.uiState.value.snackbarEvent == null && System.currentTimeMillis() < deadline) {
+        settle()
+        Thread.sleep(10L)
+      }
+      assertThat(vm.uiState.value.snackbarEvent).isInstanceOf(FilesSnackbarEvent.UndoTrash::class.java)
+    } finally {
+      allowWriteToFinish.countDown()
+      appScope.cancel()
+    }
+  }
+
+  @Test
+  fun trashFile_rollsBackWhenStorageWriteThrowsIoException() {
+    fakeStorage.onBeforeTrash = { throw java.io.IOException("disk read-only") }
+    val vm = createViewModel()
+    vm.navigateToDirectory(File(storageRoot, "Download"))
+    settle()
+
+    val lease = vm.uiState.value.files.first { it.name == "Lease_2027.pdf" }
+    vm.trashFile(lease)
+    settle()
+
+    assertThat(vm.uiState.value.files.map { it.name }).contains("Lease_2027.pdf")
+    assertThat(vm.uiState.value.trashedItems).isEmpty()
+    val snackbar = vm.uiState.value.snackbarEvent as FilesSnackbarEvent.Message
+    assertThat(snackbar.text).isEqualTo("Could not move items to Trash")
+  }
+
+  @Test
+  fun restoreTrashedDocument_removesFromTrashImmediatelyAndRestoresToLists() {
+    val vm = createViewModel()
+    vm.navigateToDirectory(File(storageRoot, "Download"))
+    settle()
+    vm.selectType(TypeBucket.PDFS)
+    settle()
+    val leaseId = DocumentId("Download/Lease_2027.pdf")
+    fakeDossiers.dossiersFlow.value = listOf(
+      Dossier(id = "dos-lease", name = "Lease", documentIds = listOf(leaseId)),
+    )
+    settle()
+
+    val lease = vm.uiState.value.files.first { it.name == "Lease_2027.pdf" }
+    vm.trashFile(lease)
+    settle()
+    val trashedEntry = vm.uiState.value.trashedItems.single()
+
+    val restoreStarted = CountDownLatch(1)
+    val allowRestore = CountDownLatch(1)
+    val restoreFinished = CountDownLatch(1)
+    fakeStorage.onBeforeRestore = {
+      restoreStarted.countDown()
+      check(allowRestore.await(5, TimeUnit.SECONDS)) { "Timed out waiting for restore" }
+    }
+    fakeStorage.onAfterRestore = { restoreFinished.countDown() }
+
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    try {
+      val restoreVm = createViewModel(appScope = appScope)
+      restoreVm.selectType(TypeBucket.PDFS)
+      restoreVm.navigateToDirectory(File(storageRoot, "Download"))
+      settle()
+      restoreVm.restoreTrashedDocument(trashedEntry)
+
+      assertThat(restoreStarted.await(5, TimeUnit.SECONDS)).isTrue()
+      assertThat(restoreVm.uiState.value.trashedItems).isEmpty()
+
+      allowRestore.countDown()
+      assertThat(restoreFinished.await(5, TimeUnit.SECONDS)).isTrue()
+      val deadline = System.currentTimeMillis() + 5_000L
+      while (restoreVm.uiState.value.snackbarEvent == null && System.currentTimeMillis() < deadline) {
+        settle()
+        Thread.sleep(10L)
+      }
+      assertThat(restoreVm.uiState.value.files.map { it.name }).contains("Lease_2027.pdf")
+      assertThat(restoreVm.uiState.value.typeFiles.map { it.name }).contains("Lease_2027.pdf")
+      assertThat(restoreVm.uiState.value.dossiers.map { it.name }).contains("Lease")
+    } finally {
+      allowRestore.countDown()
+      appScope.cancel()
+    }
+  }
+
+  @Test
+  fun confirmEmptyTrash_clearsTrashImmediatelyBeforePurgeFinishesAndHidesFromDossiers() {
+    val leaseId = DocumentId("Download/Lease_2027.pdf")
+    fakeDossiers.dossiersFlow.value = listOf(
+      Dossier(id = "dos-lease", name = "Lease", documentIds = listOf(leaseId)),
+    )
+    val vm = createViewModel()
+    vm.navigateToDirectory(File(storageRoot, "Download"))
+    settle()
+
+    val lease = vm.uiState.value.files.first { it.name == "Lease_2027.pdf" }
+    vm.trashFile(lease)
+    settle()
+    assertThat(vm.uiState.value.trashedItems).hasSize(1)
+
+    val purgeStarted = CountDownLatch(1)
+    val allowPurge = CountDownLatch(1)
+    val purgeFinished = CountDownLatch(1)
+    fakeStorage.onBeforePurge = {
+      purgeStarted.countDown()
+      check(allowPurge.await(5, TimeUnit.SECONDS)) { "Timed out waiting for purge" }
+    }
+    fakeStorage.onAfterPurge = { purgeFinished.countDown() }
+
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    try {
+      val purgeVm = createViewModel(appScope = appScope)
+      settle()
+      purgeVm.requestEmptyTrash()
+      purgeVm.confirmEmptyTrash()
+
+      assertThat(purgeStarted.await(5, TimeUnit.SECONDS)).isTrue()
+      assertThat(purgeVm.uiState.value.trashedItems).isEmpty()
+      assertThat(purgeVm.uiState.value.totalTrashBytes).isEqualTo(0L)
+      assertThat(purgeVm.uiState.value.dossiers).isEmpty()
+
+      allowPurge.countDown()
+      assertThat(purgeFinished.await(5, TimeUnit.SECONDS)).isTrue()
+      val deadline = System.currentTimeMillis() + 5_000L
+      while (purgeVm.uiState.value.snackbarEvent == null && System.currentTimeMillis() < deadline) {
+        settle()
+        Thread.sleep(10L)
+      }
+      assertThat(purgeVm.uiState.value.dossiers).isEmpty()
+    } finally {
+      allowPurge.countDown()
+      appScope.cancel()
+    }
+  }
+
   private class FakeInsightRepository : InsightRepository {
     val insightsFlow = MutableStateFlow<List<Insight>>(emptyList())
     override fun observeInsights(includeDismissed: Boolean): Flow<List<Insight>> = insightsFlow
@@ -593,6 +768,10 @@ class FilesViewModelTest {
     private val trashed = LinkedHashMap<DocumentId, Pair<TrashedDocument, File>>()
     var onBeforeTrash: ((DocumentId) -> Unit)? = null
     var onAfterTrash: ((DocumentId) -> Unit)? = null
+    var onBeforeRestore: ((DocumentId) -> Unit)? = null
+    var onAfterRestore: ((DocumentId) -> Unit)? = null
+    var onBeforePurge: (() -> Unit)? = null
+    var onAfterPurge: (() -> Unit)? = null
 
     override suspend fun scanDocuments(excludedRelativeDirs: Set<String>): List<DocumentMetadata> {
       val rootCanon = root.canonicalFile
@@ -648,18 +827,23 @@ class FilesViewModelTest {
     }
 
     override suspend fun restoreDocument(id: DocumentId): Boolean {
+      onBeforeRestore?.invoke(id)
       val entry = trashed.remove(id) ?: return false
       val target = resolveFile(id)
       target.parentFile?.mkdirs()
-      return entry.second.renameTo(target)
+      val restored = entry.second.renameTo(target)
+      onAfterRestore?.invoke(id)
+      return restored
     }
 
     override suspend fun listTrashedDocuments(): List<TrashedDocument> = trashed.values.map { it.first }
 
     override suspend fun purgeExpiredTrash(nowEpochMillis: Long, retentionMillis: Long): Int {
+      onBeforePurge?.invoke()
       val count = trashed.size
       trashed.values.forEach { it.second.delete() }
       trashed.clear()
+      onAfterPurge?.invoke()
       return count
     }
 

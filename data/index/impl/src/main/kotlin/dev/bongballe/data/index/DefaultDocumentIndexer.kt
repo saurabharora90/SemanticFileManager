@@ -252,8 +252,11 @@ internal constructor(
         indexVersion = CURRENT_INDEX_VERSION,
         embedderSignature = descriptor?.modelSignature,
         embeddingDimension = descriptor?.dimension ?: 0,
+        dossierVersion = CURRENT_DOSSIER_VERSION,
       )
       val cleared = existingFingerprint != null && existingFingerprint.requiresReindexComparedTo(targetFingerprint)
+      val needsDossierRefresh =
+        existingFingerprint != null && existingFingerprint.requiresDossierRefreshComparedTo(targetFingerprint)
       if (cleared) {
         logcat(LogPriority.WARN) {
           "Index fingerprint mismatch, clearing index boxes (preserving dossiers/insights): " +
@@ -310,6 +313,7 @@ internal constructor(
       val toProcessIds = toProcess.map { it.id }.toSet()
       val backfilledCount = backfillCollidingSha256(scanned, existingById, sizeCounts, toProcessIds)
       if (!cleared &&
+        !needsDossierRefresh &&
         existingFingerprint != null &&
         toProcess.isEmpty() &&
         removedIds.isEmpty() &&
@@ -331,40 +335,42 @@ internal constructor(
       var ocrUnavailableInPass = false
       val newDeadlinesByDoc = mutableMapOf<DocumentId, List<Insight.Deadline>>()
       val isFullMediaPass = syncMode == IndexSyncMode.FULL
-      emitProgress(
-        IndexProgress.Indexing(
-          processedCount = 0,
-          totalCount = toProcess.size,
-          isFullMediaPass = isFullMediaPass,
-        ),
-        onProgress,
-      )
-
-      for (candidate in toProcess) {
-        coroutineContext.ensureActive()
-        val deadlines = indexSingleDocument(
-          candidate = candidate,
-          nowEpochMillis = nowEpochMillis,
-          syncMode = syncMode,
-          ocrEnabled = ocrEnabled,
-          embedEnabled = embedEnabled,
-          hasSizeCollision = (sizeCounts[candidate.sizeBytes] ?: 0) >= 2,
-          skipImageOcr = ocrUnavailableInPass,
-          onOcrUnavailable = { ocrUnavailableInPass = true },
-        )
-        if (deadlines != null) {
-          newDeadlinesByDoc[candidate.id] = deadlines
-        }
-        processed++
+      if (toProcess.isNotEmpty()) {
         emitProgress(
           IndexProgress.Indexing(
-            processedCount = processed,
+            processedCount = 0,
             totalCount = toProcess.size,
-            currentDocumentName = candidate.displayName,
             isFullMediaPass = isFullMediaPass,
           ),
           onProgress,
         )
+
+        for (candidate in toProcess) {
+          coroutineContext.ensureActive()
+          val deadlines = indexSingleDocument(
+            candidate = candidate,
+            nowEpochMillis = nowEpochMillis,
+            syncMode = syncMode,
+            ocrEnabled = ocrEnabled,
+            embedEnabled = embedEnabled,
+            hasSizeCollision = (sizeCounts[candidate.sizeBytes] ?: 0) >= 2,
+            skipImageOcr = ocrUnavailableInPass,
+            onOcrUnavailable = { ocrUnavailableInPass = true },
+          )
+          if (deadlines != null) {
+            newDeadlinesByDoc[candidate.id] = deadlines
+          }
+          processed++
+          emitProgress(
+            IndexProgress.Indexing(
+              processedCount = processed,
+              totalCount = toProcess.size,
+              currentDocumentName = candidate.displayName,
+              isFullMediaPass = isFullMediaPass,
+            ),
+            onProgress,
+          )
+        }
       }
 
       coroutineContext.ensureActive()
@@ -647,7 +653,7 @@ internal constructor(
               embedder.embed(
                 text = reindexed.text,
                 task = EmbeddingTask.RETRIEVAL_DOCUMENT,
-                title = candidate.displayName,
+                title = DossierNamingRules.meaningfulEmbeddingTitle(candidate.displayName),
               )
             } else {
               null
@@ -846,6 +852,7 @@ internal constructor(
 
   internal companion object {
     const val CURRENT_INDEX_VERSION = 4
+    const val CURRENT_DOSSIER_VERSION = 2
     const val PDF_BATCH_SIZE = 25
     const val MAX_COALESCED_PASSES = 3
     const val MAX_OTHER_HASH_BYTES = 100L * 1024L * 1024L

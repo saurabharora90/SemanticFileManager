@@ -1,6 +1,7 @@
 package dev.bongballe.libs.design
 
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -190,6 +191,7 @@ object SfmTopBarDefaults {
       contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
       Row(
+        modifier = Modifier.animateContentSize(MaterialTheme.motionScheme.fastSpatialSpec()),
         verticalAlignment = Alignment.CenterVertically,
         content = content,
       )
