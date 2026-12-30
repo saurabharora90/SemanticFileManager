@@ -1,5 +1,11 @@
 package dev.bongballe.features.files
 
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.content.Intent
+import android.database.Cursor
+import android.net.Uri
+import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
@@ -9,6 +15,7 @@ import dev.bongballe.data.files.FileStorageRepository
 import dev.bongballe.data.files.ImageFingerprint
 import dev.bongballe.data.files.StorageRootProvider
 import dev.bongballe.data.index.CleanupRepository
+import dev.bongballe.data.index.DocumentIndexer
 import dev.bongballe.data.index.DossierRepository
 import dev.bongballe.data.index.IndexSyncTrigger
 import dev.bongballe.data.index.InsightRepository
@@ -18,10 +25,13 @@ import dev.bongballe.libs.model.DocumentType
 import dev.bongballe.libs.model.Dossier
 import dev.bongballe.libs.model.DuplicateGroup
 import dev.bongballe.libs.model.DuplicateKind
+import dev.bongballe.libs.model.IndexProgress
+import dev.bongballe.libs.model.IndexSyncMode
 import dev.bongballe.libs.model.Insight
 import dev.bongballe.libs.model.InsightId
 import dev.bongballe.libs.model.InsightStatus
 import dev.bongballe.libs.model.TrashedDocument
+import dev.bongballe.libs.model.UserPreferences
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
@@ -32,11 +42,14 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.shadows.ShadowContentResolver
 import org.robolectric.shadows.ShadowLooper
 
 @RunWith(RobolectricTestRunner::class)
@@ -48,6 +61,7 @@ class FilesViewModelTest {
   private lateinit var fakeStorage: TempDirFileStorageRepository
   private lateinit var fakeInsights: FakeInsightRepository
   private lateinit var fakeDossiers: FakeDossierRepository
+  private lateinit var fakeIndexer: FakeDocumentIndexer
   private lateinit var testAppScope: CoroutineScope
   private lateinit var fakeCleanup: FakeCleanupRepository
   private var syncTriggerCount = 0
@@ -71,6 +85,7 @@ class FilesViewModelTest {
     fakeStorage = TempDirFileStorageRepository(storageRoot, trashDir)
     fakeInsights = FakeInsightRepository()
     fakeDossiers = FakeDossierRepository()
+    fakeIndexer = FakeDocumentIndexer()
     testAppScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
     fakeCleanup = FakeCleanupRepository(reclaimable = 340L * 1_024L * 1_024L)
     syncTriggerCount = 0
@@ -85,6 +100,7 @@ class FilesViewModelTest {
   private fun createViewModel(
     fileStorage: FileStorageRepository = fakeStorage,
     appScope: CoroutineScope = testAppScope,
+    documentIndexer: DocumentIndexer = fakeIndexer,
   ): FilesViewModel = FilesViewModel(
     fileStorage = fileStorage,
     storageRootProvider = object : StorageRootProvider {
@@ -103,6 +119,7 @@ class FilesViewModelTest {
         syncTriggerCount++
       }
     },
+    documentIndexer = documentIndexer,
   )
 
   private fun settle() {
@@ -366,8 +383,8 @@ class FilesViewModelTest {
 
     vm.selectLens(FilesLens.TYPES)
     settle()
-    assertThat(vm.uiState.value.typeSummaries.first { it.bucket == TypeBucket.PDFS }.fileCount).isEqualTo(3)
-    vm.selectType(TypeBucket.IMAGES)
+    assertThat(vm.uiState.value.typeSummaries.first { it.bucket == FileTypeCategory.PDFS }.fileCount).isEqualTo(3)
+    vm.selectType(FileTypeCategory.IMAGES)
     settle()
     assertThat(vm.uiState.value.typeFiles.map { it.name }).containsExactly("Ticket.png")
     assertThat(vm.navigateUp()).isTrue()
@@ -534,11 +551,11 @@ class FilesViewModelTest {
       val vm = createViewModel(appScope = appScope)
       vm.navigateToDirectory(File(storageRoot, "Download"))
       settle()
-      vm.selectType(TypeBucket.PDFS)
+      vm.selectType(FileTypeCategory.PDFS)
       settle()
 
       val lease = vm.uiState.value.files.first { it.name == "Lease_2027.pdf" }
-      val initialPdfCount = vm.uiState.value.typeSummaries.first { it.bucket == TypeBucket.PDFS }.fileCount
+      val initialPdfCount = vm.uiState.value.typeSummaries.first { it.bucket == FileTypeCategory.PDFS }.fileCount
       vm.openDossier("dos-lease")
       vm.trashItem(lease)
 
@@ -546,7 +563,7 @@ class FilesViewModelTest {
       // Before disk write finishes, item is already gone from Folders, Types, Dossiers, and present in Trash.
       assertThat(vm.uiState.value.files.map { it.name }).doesNotContain("Lease_2027.pdf")
       assertThat(vm.uiState.value.typeFiles.map { it.name }).doesNotContain("Lease_2027.pdf")
-      assertThat(vm.uiState.value.typeSummaries.first { it.bucket == TypeBucket.PDFS }.fileCount)
+      assertThat(vm.uiState.value.typeSummaries.first { it.bucket == FileTypeCategory.PDFS }.fileCount)
         .isEqualTo(initialPdfCount - 1)
       assertThat(vm.uiState.value.dossiers).isEmpty()
       assertThat(vm.uiState.value.activeDossierId).isNull()
@@ -628,7 +645,7 @@ class FilesViewModelTest {
     val vm = createViewModel()
     vm.navigateToDirectory(File(storageRoot, "Download"))
     settle()
-    vm.selectType(TypeBucket.PDFS)
+    vm.selectType(FileTypeCategory.PDFS)
     settle()
     val leaseId = DocumentId("Download/Lease_2027.pdf")
     fakeDossiers.dossiersFlow.value = listOf(
@@ -653,7 +670,7 @@ class FilesViewModelTest {
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     try {
       val restoreVm = createViewModel(appScope = appScope)
-      restoreVm.selectType(TypeBucket.PDFS)
+      restoreVm.selectType(FileTypeCategory.PDFS)
       restoreVm.navigateToDirectory(File(storageRoot, "Download"))
       settle()
       restoreVm.restoreTrashedDocument(trashedEntry)
@@ -914,6 +931,226 @@ class FilesViewModelTest {
       dev.bongballe.data.index.DossierLabelContext(emptyList(), emptyList())
     override suspend fun applyEnrichedLabel(id: String, suggestedName: String): Boolean = false
     override suspend fun markEnrichmentAttempted(id: String) = Unit
+  }
+
+  @Test
+  fun indexProgress_updatesUiStateAndRefreshesBucketsOnCompletion() {
+    val vm = createViewModel()
+    settle()
+    assertThat(vm.uiState.value.isIndexingActive).isFalse()
+
+    fakeIndexer.emitProgress(IndexProgress.Scanning(discoveredCount = 5))
+    settle()
+    assertThat(vm.uiState.value.indexProgress).isEqualTo(IndexProgress.Scanning(discoveredCount = 5))
+    assertThat(vm.uiState.value.isIndexingActive).isTrue()
+
+    fakeIndexer.emitProgress(IndexProgress.Indexing(processedCount = 3, totalCount = 10))
+    settle()
+    assertThat(vm.uiState.value.isIndexingActive).isTrue()
+
+    File(storageRoot, "Download/NewTrack.mp3").writeText("audio bytes")
+    fakeIndexer.emitProgress(IndexProgress.Completed(indexedCount = 10, skippedCount = 0, removedCount = 0))
+    settle()
+
+    assertThat(vm.uiState.value.isIndexingActive).isFalse()
+    assertThat(vm.uiState.value.typeSummaries.map { it.bucket }).contains(FileTypeCategory.AUDIO)
+  }
+
+  @Test
+  fun typesLens_derivesDynamicNonEmptyCategoriesSortedByCountWithOtherLast() {
+    File(storageRoot, "Music").mkdirs()
+    File(storageRoot, "Music/Song1.mp3").writeText("song1")
+    File(storageRoot, "Movies").mkdirs()
+    File(storageRoot, "Movies/Clip.mp4").writeText("video")
+    File(storageRoot, "Download/Archive.zip").writeText("zip")
+    File(storageRoot, "Download/Budget.xlsx").writeText("xlsx")
+    File(storageRoot, "Download/Unknown.bin").writeText("bin")
+
+    val vm = createViewModel()
+    settle()
+    vm.selectLens(FilesLens.TYPES)
+    settle()
+
+    val summaries = vm.uiState.value.typeSummaries
+    val categories = summaries.map { it.bucket }
+    assertThat(categories).containsAtLeast(
+      FileTypeCategory.PDFS,
+      FileTypeCategory.IMAGES,
+      FileTypeCategory.TEXT_NOTES,
+      FileTypeCategory.AUDIO,
+      FileTypeCategory.VIDEOS,
+      FileTypeCategory.ARCHIVES,
+      FileTypeCategory.SPREADSHEETS,
+      FileTypeCategory.OTHER,
+    )
+    assertThat(categories).doesNotContain(FileTypeCategory.PRESENTATIONS)
+    assertThat(categories).doesNotContain(FileTypeCategory.APPS)
+    assertThat(categories.first()).isEqualTo(FileTypeCategory.PDFS)
+    assertThat(categories.last()).isEqualTo(FileTypeCategory.OTHER)
+    assertThat(summaries.all { it.fileCount > 0 }).isTrue()
+
+    vm.selectType(FileTypeCategory.AUDIO)
+    settle()
+    assertThat(vm.uiState.value.typeFiles.map { it.name }).containsExactly("Song1.mp3")
+  }
+
+  @Test
+  fun fileTypeCategory_fallsBackToMimeResolverForUnlistedExtensions() {
+    val resolver: (String) -> String? = { ext ->
+      when (ext) {
+        "customaud" -> "audio/x-custom"
+        "customvid" -> "video/x-custom"
+        "customsheet" -> "application/vnd.ms-excel"
+        "customdoc" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        else -> null
+      }
+    }
+
+    assertThat(FileTypeCategory.resolve("track.customaud", mimeTypeResolver = resolver))
+      .isEqualTo(FileTypeCategory.AUDIO)
+    assertThat(FileTypeCategory.resolve("clip.customvid", mimeTypeResolver = resolver))
+      .isEqualTo(FileTypeCategory.VIDEOS)
+    assertThat(FileTypeCategory.resolve("sheet.customsheet", mimeTypeResolver = resolver))
+      .isEqualTo(FileTypeCategory.SPREADSHEETS)
+    assertThat(FileTypeCategory.resolve("memo.customdoc", mimeTypeResolver = resolver))
+      .isEqualTo(FileTypeCategory.DOCUMENTS)
+    assertThat(FileTypeCategory.resolve("mystery.zzz", mimeTypeResolver = resolver))
+      .isEqualTo(FileTypeCategory.OTHER)
+  }
+
+  @Test
+  fun dossierParentLabels_mapWhatsAppSentAndPrivateToWhatsApp() {
+    val sentImgPath = "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images/Sent/IMG-001.jpg"
+    val privateDocPath = "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents/Private/DOC-002.pdf"
+    File(storageRoot, sentImgPath).apply {
+      parentFile?.mkdirs()
+      writeText("img")
+    }
+    File(storageRoot, privateDocPath).apply {
+      parentFile?.mkdirs()
+      writeText("pdf")
+    }
+
+    assertThat(resolveDisplayParentLabel(sentImgPath, "WhatsApp")).isEqualTo("WhatsApp")
+    assertThat(resolveDisplayParentLabel(privateDocPath, "WhatsApp")).isEqualTo("WhatsApp")
+    assertThat(resolveDisplayParentLabel("Download/Tax Returns/w2.pdf", "Download")).isEqualTo("Tax Returns")
+
+    fakeDossiers.dossiersFlow.value = listOf(
+      Dossier(
+        id = "dos-wa",
+        name = "Receipts",
+        documentIds = listOf(DocumentId(sentImgPath), DocumentId(privateDocPath)),
+      ),
+    )
+    val vm = createViewModel()
+    settle()
+
+    val dossier = vm.uiState.value.dossiers.single { it.id == "dos-wa" }
+    assertThat(dossier.files.map { it.parentLabel }).containsExactly("WhatsApp", "WhatsApp")
+    assertThat(dossier.sourceLabels).containsExactly("WhatsApp")
+  }
+
+  @Test
+  fun dossierFilters_omitRedundantChipsAndResetStaleFilterOnTrash() {
+    val pdfId = DocumentId("Download/Lease_2027.pdf")
+    val imgId = DocumentId("Pictures/Screenshots/Ticket.png")
+    fakeDossiers.dossiersFlow.value = listOf(
+      Dossier(id = "dos-mix", name = "Trip", documentIds = listOf(pdfId, imgId)),
+    )
+
+    val vm = createViewModel()
+    settle()
+    val dossier = vm.uiState.value.dossiers.single { it.id == "dos-mix" }
+    val filters = availableDossierFilters(dossier.files)
+    assertThat(filters).containsExactly(
+      DossierFilter.All,
+      DossierFilter.ByType(FileTypeCategory.PDFS),
+      DossierFilter.ByType(FileTypeCategory.IMAGES),
+      DossierFilter.BySource("Download"),
+      DossierFilter.BySource("Screenshots"),
+    )
+
+    assertThat(filterDossierFiles(dossier.files, DossierFilter.ByType(FileTypeCategory.IMAGES)).map { it.name })
+      .containsExactly("Ticket.png")
+    assertThat(filterDossierFiles(dossier.files, DossierFilter.BySource("Download")).map { it.name })
+      .containsExactly("Lease_2027.pdf")
+
+    vm.openDossier("dos-mix")
+    vm.selectDossierFilter(DossierFilter.ByType(FileTypeCategory.IMAGES))
+    assertThat(vm.uiState.value.activeDossierFilter).isEqualTo(DossierFilter.ByType(FileTypeCategory.IMAGES))
+
+    val imgEntry = dossier.files.first { it.documentId == imgId }
+    vm.trashItem(imgEntry)
+    settle()
+
+    assertThat(vm.uiState.value.activeDossierFilter).isEqualTo(DossierFilter.All)
+    assertThat(availableDossierFilters(vm.uiState.value.activeDossier!!.files))
+      .containsExactly(DossierFilter.All)
+  }
+
+  @Test
+  fun buildOpenFileIntent_usesDirectActionViewWithoutChooserAndAddsNewTaskOnlyForNonActivity() {
+    val uri = "content://dev.bongballe.semanticfilemanager.provider/files/report.pdf".toUri()
+    val activityIntent = buildOpenFileIntent(uri, "application/pdf", isActivityContext = true)
+    assertThat(activityIntent.action).isEqualTo(Intent.ACTION_VIEW)
+    assertThat(activityIntent.action).isNotEqualTo(Intent.ACTION_CHOOSER)
+    assertThat(activityIntent.data).isEqualTo(uri)
+    assertThat(activityIntent.type).isEqualTo("application/pdf")
+    assertThat(activityIntent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION).isNotEqualTo(0)
+    assertThat(activityIntent.flags and Intent.FLAG_ACTIVITY_NEW_TASK).isEqualTo(0)
+
+    val appIntent = buildOpenFileIntent(uri, "application/pdf", isActivityContext = false)
+    assertThat(appIntent.flags and Intent.FLAG_ACTIVITY_NEW_TASK).isNotEqualTo(0)
+  }
+
+  @Test
+  fun resolveMimeType_fallsBackToMimeTypeMapWhenProviderReturnsOctetStream() {
+    val baseApp = RuntimeEnvironment.getApplication()
+    val octetStreamProvider = object : ContentProvider() {
+      override fun onCreate(): Boolean = true
+      override fun query(
+        uri: Uri,
+        projection: Array<out String>?,
+        selection: String?,
+        selectionArgs: Array<out String>?,
+        sortOrder: String?,
+      ): Cursor? = null
+
+      override fun getType(uri: Uri): String = "application/octet-stream"
+      override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+      override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+      override fun update(
+        uri: Uri,
+        values: ContentValues?,
+        selection: String?,
+        selectionArgs: Array<out String>?,
+      ): Int = 0
+    }
+    ShadowContentResolver.registerProviderInternal("example", octetStreamProvider)
+    val pdfUri = "content://example/report.pdf".toUri()
+    val resolved = resolveMimeType(baseApp, pdfUri, File(storageRoot, "Download/Lease_2027.pdf"))
+    assertThat(resolved).isEqualTo("application/pdf")
+  }
+
+  private class FakeDocumentIndexer : DocumentIndexer {
+    private val _progress = MutableStateFlow<IndexProgress>(IndexProgress.Idle)
+    override val progress: StateFlow<IndexProgress> = _progress
+
+    fun emitProgress(next: IndexProgress) {
+      _progress.value = next
+    }
+
+    override suspend fun sync(
+      excludedRelativeDirs: Set<String>,
+      nowEpochMillis: Long,
+      syncMode: IndexSyncMode,
+      ocrEnabled: Boolean,
+      preferencesProvider: (suspend () -> UserPreferences)?,
+      clockMillis: (() -> Long)?,
+      onProgress: (IndexProgress) -> Unit,
+    ): IndexProgress.Completed = IndexProgress.Completed(indexedCount = 0, skippedCount = 0, removedCount = 0)
+
+    override suspend fun wipeIndex() = Unit
   }
 
   private class TempDirFileStorageRepository(private val root: File, private val trashDir: File) :

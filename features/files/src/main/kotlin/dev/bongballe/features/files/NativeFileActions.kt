@@ -1,7 +1,9 @@
 package dev.bongballe.features.files
 
+import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
 import android.provider.CalendarContract
@@ -17,6 +19,7 @@ import logcat.asLog
 import logcat.logcat
 
 private const val LOG_TAG = "NativeFileActions"
+private const val GENERIC_BINARY_MIME = "application/octet-stream"
 
 fun openFileNatively(context: Context, file: File): Boolean {
   val uri = try {
@@ -26,12 +29,13 @@ fun openFileNatively(context: Context, file: File): Boolean {
     return false
   }
   val mimeType = resolveMimeType(context, uri, file)
-  val intent = Intent(Intent.ACTION_VIEW).apply {
-    setDataAndType(uri, mimeType)
-    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-  }
+  val intent = buildOpenFileIntent(
+    uri = uri,
+    mimeType = mimeType,
+    isActivityContext = context.findActivity() != null,
+  )
   return try {
-    context.startActivity(Intent.createChooser(intent, "Open with"))
+    context.startActivity(intent)
     logcat(LOG_TAG, LogPriority.INFO) { "Opened file natively: name=${file.name}, mimeType=$mimeType" }
     true
   } catch (e: ActivityNotFoundException) {
@@ -124,12 +128,33 @@ fun openAddToCalendar(context: Context, title: String, dueDateIso: String): Bool
   }
 }
 
-private fun resolveMimeType(
+internal fun buildOpenFileIntent(
+  uri: Uri,
+  mimeType: String,
+  isActivityContext: Boolean,
+): Intent = Intent(Intent.ACTION_VIEW).apply {
+  setDataAndType(uri, mimeType)
+  addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+  if (!isActivityContext) {
+    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+  }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+  is Activity -> this
+  is ContextWrapper -> baseContext.findActivity()
+  else -> null
+}
+
+internal fun resolveMimeType(
   context: Context,
   uri: Uri,
   file: File,
 ): String {
-  context.contentResolver.getType(uri)?.let { return it }
+  val providerType = context.contentResolver.getType(uri)?.takeIf { it.isNotBlank() }
+  if (providerType != null && !providerType.equals(GENERIC_BINARY_MIME, ignoreCase = true)) {
+    return providerType
+  }
   val ext = file.extension.lowercase(Locale.US)
-  return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
+  return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: providerType ?: "*/*"
 }

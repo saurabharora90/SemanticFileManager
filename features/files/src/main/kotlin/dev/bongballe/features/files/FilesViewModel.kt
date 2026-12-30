@@ -7,6 +7,7 @@ import dev.bongballe.data.files.DocumentTypeResolver
 import dev.bongballe.data.files.FileStorageRepository
 import dev.bongballe.data.files.StorageRootProvider
 import dev.bongballe.data.index.CleanupRepository
+import dev.bongballe.data.index.DocumentIndexer
 import dev.bongballe.data.index.DossierRepository
 import dev.bongballe.data.index.IndexSyncTrigger
 import dev.bongballe.data.index.InsightRepository
@@ -18,14 +19,18 @@ import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.DocumentType
 import dev.bongballe.libs.model.Dossier
 import dev.bongballe.libs.model.ExtractionStatus
+import dev.bongballe.libs.model.IndexProgress
+import dev.bongballe.libs.model.IndexSyncMode
 import dev.bongballe.libs.model.Insight
 import dev.bongballe.libs.model.TrashedDocument
+import dev.bongballe.libs.model.UserPreferences
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.ContributesIntoMap
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metrox.viewmodel.ViewModelKey
 import java.io.File
 import java.io.IOException
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
@@ -57,6 +62,7 @@ class FilesViewModel internal constructor(
   private val clockMillis: () -> Long,
   private val availableBytesProvider: (File) -> Long,
   private val indexSyncTrigger: IndexSyncTrigger = NoOpIndexSyncTrigger,
+  private val documentIndexer: DocumentIndexer = IdleDocumentIndexer,
 ) : ViewModel() {
 
   @Inject
@@ -67,6 +73,7 @@ class FilesViewModel internal constructor(
     dossierRepository: DossierRepository,
     cleanupRepository: CleanupRepository,
     indexSyncTrigger: IndexSyncTrigger,
+    documentIndexer: DocumentIndexer,
     @WithDispatcherType(DispatcherType.IO) ioDispatcher: CoroutineDispatcher,
     @WithScope(AppScope::class) appScope: CoroutineScope,
   ) : this(
@@ -87,6 +94,7 @@ class FilesViewModel internal constructor(
       }
     },
     indexSyncTrigger = indexSyncTrigger,
+    documentIndexer = documentIndexer,
   )
 
   private val snackbarIds = AtomicLong(1L)
@@ -104,6 +112,7 @@ class FilesViewModel internal constructor(
   private var dossierNamesByDocumentId: Map<DocumentId, String> = emptyMap()
   private var cachedScannedDocs: List<DocumentMetadata> = emptyList()
   private var hasLoadedScannedDocs = false
+  private var lastIndexProgress: IndexProgress = IndexProgress.Idle
   private var currentDirectoryJob: Job? = null
   private var scannedBucketsJob: Job? = null
   private var trashJob: Job? = null
@@ -142,6 +151,17 @@ class FilesViewModel internal constructor(
           dossierNamesByDocumentId = buildDossierNameMap(dossiers)
           reapplyDecorations()
         }
+    }
+    viewModelScope.launch {
+      documentIndexer.progress.collect { progress ->
+        val finishedPass = progress is IndexProgress.Completed && progress != lastIndexProgress
+        lastIndexProgress = progress
+        _uiState.update { it.copy(indexProgress = progress) }
+        if (finishedPass) {
+          loadScannedBuckets()
+          loadReclaimableBytes()
+        }
+      }
     }
   }
 
@@ -182,47 +202,12 @@ class FilesViewModel internal constructor(
   }
 
   fun navigateToDirectory(directory: File) {
-    viewModelScope.launch {
-      val resolved = withContext(ioDispatcher) {
-        val rootCanonical = storageRoot.canonicalFile
-        val targetCanonical = directory.canonicalFile
-        val isAllowed = targetCanonical == rootCanonical ||
-          targetCanonical.path.startsWith(rootCanonical.path + File.separator)
-        if (!isAllowed || !targetCanonical.isDirectory) {
-          logcat(LogPriority.WARN) {
-            "Rejected directory navigation: name=${directory.name}, allowed=$isAllowed, " +
-              "isDir=${targetCanonical.isDirectory}"
-          }
-          null
-        } else {
-          targetCanonical
-        }
-      } ?: return@launch
-      logcat(LogPriority.DEBUG) { "Navigating to directory: ${resolved.name}" }
-      _uiState.update {
-        it.copy(
-          activeLens = FilesLens.FOLDERS,
-          currentDirectory = resolved,
-          activeDossierId = null,
-          selectedPaths = emptySet(),
-        )
-      }
-      loadCurrentDirectory()
-    }
+    loadDirectory(targetDirectory = directory, updateNavigationState = true)
   }
 
   fun navigateToStorageRoot() {
     logcat(LogPriority.DEBUG) { "Navigating to storage root" }
-    _uiState.update {
-      it.copy(
-        activeLens = FilesLens.FOLDERS,
-        currentDirectory = storageRoot,
-        selectedType = null,
-        activeDossierId = null,
-        selectedPaths = emptySet(),
-      )
-    }
-    loadCurrentDirectory()
+    loadDirectory(targetDirectory = storageRoot, updateNavigationState = true, clearSelectedType = true)
   }
 
   fun navigateUp(): Boolean {
@@ -249,12 +234,12 @@ class FilesViewModel internal constructor(
     }
   }
 
-  fun selectType(bucket: TypeBucket?) {
+  fun selectType(bucket: FileTypeCategory?) {
     logcat(LogPriority.DEBUG) { "Selected Files type bucket: $bucket" }
     _uiState.update { it.copy(selectedType = bucket, selectedPaths = emptySet()) }
     if (bucket != null) {
       val now = clockMillis()
-      val filtered = cachedScannedDocs.filter { it.type in bucket.documentTypes }.map { it.toFileEntryItem() }
+      val filtered = filterDocsByCategory(cachedScannedDocs, bucket).map { it.toFileEntryItem() }
       _uiState.update { state ->
         state.copy(typeFiles = sortFiles(filtered, state.sortOrder), nowEpochMillis = now)
       }
@@ -299,7 +284,7 @@ class FilesViewModel internal constructor(
     _uiState.update {
       it.copy(
         activeDossierId = dossierId,
-        activeDossierFilter = DossierFilter.ALL,
+        activeDossierFilter = DossierFilter.All,
         selectedPaths = emptySet(),
       )
     }
@@ -308,7 +293,7 @@ class FilesViewModel internal constructor(
   fun closeDossier() {
     logcat(LogPriority.DEBUG) { "Closed dossier detail" }
     _uiState.update {
-      it.copy(activeDossierId = null, activeDossierFilter = DossierFilter.ALL, selectedPaths = emptySet())
+      it.copy(activeDossierId = null, activeDossierFilter = DossierFilter.All, selectedPaths = emptySet())
     }
   }
 
@@ -655,7 +640,8 @@ class FilesViewModel internal constructor(
     val updatedDossiers = buildDossierModels(now, extraHiddenIds = affectedDocIds)
     _uiState.update { state ->
       val nextTrashed = optimisticTrashed + state.trashedItems.filterNot { it.document.id in targetIds }
-      val nextActiveDossierId = state.activeDossierId?.takeIf { id -> updatedDossiers.any { it.id == id } }
+      val nextActiveDossier = state.activeDossierId?.let { id -> updatedDossiers.firstOrNull { it.id == id } }
+      val nextActiveDossierId = nextActiveDossier?.id
       state.copy(
         folders = state.folders.filterNot { it.relativePath in targetPaths },
         files = state.files.filterNot { it.relativePath in targetPaths },
@@ -666,6 +652,7 @@ class FilesViewModel internal constructor(
         typeSummaries = updatedTypeSummaries,
         dossiers = updatedDossiers,
         activeDossierId = nextActiveDossierId,
+        activeDossierFilter = normalizeDossierFilter(state.activeDossierFilter, nextActiveDossier),
         selectedPaths = state.selectedPaths - targetPaths,
         trashedItems = nextTrashed,
         totalTrashBytes = nextTrashed.sumOf { it.document.sizeBytes },
@@ -752,10 +739,12 @@ class FilesViewModel internal constructor(
         nowEpochMillis = now,
         trashedIds = remainingTrashed.map { it.document.id }.toSet(),
       )
+      val activeDossier = state.activeDossierId?.let { id -> rebuiltDossiers.firstOrNull { it.id == id } }
       state.copy(
         trashedItems = remainingTrashed,
         totalTrashBytes = remainingTrashed.sumOf { it.document.sizeBytes },
         dossiers = rebuiltDossiers,
+        activeDossierFilter = normalizeDossierFilter(state.activeDossierFilter, activeDossier),
         nowEpochMillis = now,
       )
     }
@@ -807,7 +796,7 @@ class FilesViewModel internal constructor(
           _uiState.update { state ->
             val activeTypeFiles = state.selectedType?.let { selected ->
               sortFiles(
-                cachedScannedDocs.filter { it.type in selected.documentTypes }.map { it.toFileEntryItem() },
+                filterDocsByCategory(cachedScannedDocs, selected).map { it.toFileEntryItem() },
                 state.sortOrder,
               )
             }.orEmpty()
@@ -815,10 +804,12 @@ class FilesViewModel internal constructor(
               nowEpochMillis = updatedNow,
               trashedIds = state.trashedItems.map { it.document.id }.toSet(),
             )
+            val activeDossier = state.activeDossierId?.let { id -> updatedDossiers.firstOrNull { it.id == id } }
             state.copy(
               typeSummaries = updatedTypeSummaries,
               typeFiles = activeTypeFiles,
               dossiers = updatedDossiers,
+              activeDossierFilter = normalizeDossierFilter(state.activeDossierFilter, activeDossier),
               nowEpochMillis = updatedNow,
             )
           }
@@ -894,13 +885,35 @@ class FilesViewModel internal constructor(
   }
 
   private fun loadCurrentDirectory() {
+    val currentDir = _uiState.value.currentDirectory ?: storageRoot
+    loadDirectory(targetDirectory = currentDir, updateNavigationState = false)
+  }
+
+  private fun loadDirectory(
+    targetDirectory: File,
+    updateNavigationState: Boolean,
+    clearSelectedType: Boolean = false,
+  ) {
     currentDirectoryJob?.cancel()
     currentDirectoryJob = viewModelScope.launch {
       val startMark = TimeSource.Monotonic.markNow()
-      val currentDir = _uiState.value.currentDirectory ?: storageRoot
       val snapshot = withContext(ioDispatcher) {
         val rootCanonical = storageRoot.canonicalFile
-        val dirCanonical = currentDir.canonicalFile.takeIf { it.isDirectory } ?: rootCanonical
+        val rawTarget = targetDirectory.canonicalFile
+        val isAllowed = rawTarget == rootCanonical ||
+          rawTarget.path.startsWith(rootCanonical.path + File.separator)
+        val dirCanonical = if (updateNavigationState) {
+          if (!isAllowed || !rawTarget.isDirectory) {
+            logcat(LogPriority.WARN) {
+              "Rejected directory navigation: name=${targetDirectory.name}, allowed=$isAllowed, " +
+                "isDir=${rawTarget.isDirectory}"
+            }
+            return@withContext null
+          }
+          rawTarget
+        } else {
+          rawTarget.takeIf { isAllowed && it.isDirectory } ?: rootCanonical
+        }
         val parentLabel = if (dirCanonical == rootCanonical) "Internal storage" else dirCanonical.name
         val rawEntries = fileStorage.listDirectory(dirCanonical).filter { !it.name.startsWith(".") }
         val folders = mutableListOf<FileEntryItem>()
@@ -919,7 +932,7 @@ class FilesViewModel internal constructor(
           files = files,
           now = clockMillis(),
         )
-      }
+      } ?: return@launch
       logcat(LogPriority.DEBUG) {
         "Loaded directory: name=${snapshot.directory.name}, folders=${snapshot.folders.size}, " +
           "files=${snapshot.files.size}, elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
@@ -927,6 +940,11 @@ class FilesViewModel internal constructor(
       val visibleFiles = snapshot.files.filterNot { it.documentId in inFlightTrashIds }
       _uiState.update { state ->
         state.copy(
+          activeLens = if (updateNavigationState) FilesLens.FOLDERS else state.activeLens,
+          activeDossierId = if (updateNavigationState) null else state.activeDossierId,
+          selectedPaths = if (updateNavigationState) emptySet() else state.selectedPaths,
+          selectedType = if (clearSelectedType) null else state.selectedType,
+          typeFiles = if (clearSelectedType) emptyList() else state.typeFiles,
           currentDirectory = snapshot.directory,
           isAtStorageRoot = snapshot.isAtRoot,
           breadcrumbs = snapshot.breadcrumbs,
@@ -974,20 +992,23 @@ class FilesViewModel internal constructor(
       val now = clockMillis()
       val typeSummaries = buildTypeSummaries(docs)
       logcat(LogPriority.DEBUG) {
-        "Loaded type buckets: docs=${docs.size}, elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
+        "Loaded type buckets: docs=${docs.size}, categories=${typeSummaries.size}, " +
+          "elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
       }
       _uiState.update { state ->
         val rebuiltDossiers = buildDossierModels(
           nowEpochMillis = now,
           trashedIds = state.trashedItems.map { it.document.id }.toSet(),
         )
+        val activeDossier = state.activeDossierId?.let { id -> rebuiltDossiers.firstOrNull { it.id == id } }
         val activeTypeFiles = state.selectedType?.let { selected ->
-          sortFiles(docs.filter { it.type in selected.documentTypes }.map { it.toFileEntryItem() }, state.sortOrder)
+          sortFiles(filterDocsByCategory(docs, selected).map { it.toFileEntryItem() }, state.sortOrder)
         }.orEmpty()
         state.copy(
           typeSummaries = typeSummaries,
           typeFiles = activeTypeFiles,
           dossiers = rebuiltDossiers,
+          activeDossierFilter = normalizeDossierFilter(state.activeDossierFilter, activeDossier),
           nowEpochMillis = now,
         )
       }
@@ -1023,10 +1044,12 @@ class FilesViewModel internal constructor(
           nowEpochMillis = now,
           trashedIds = merged.map { it.document.id }.toSet(),
         )
+        val activeDossier = state.activeDossierId?.let { id -> rebuiltDossiers.firstOrNull { it.id == id } }
         state.copy(
           trashedItems = merged,
           totalTrashBytes = totalBytes,
           dossiers = rebuiltDossiers,
+          activeDossierFilter = normalizeDossierFilter(state.activeDossierFilter, activeDossier),
           nowEpochMillis = now,
         )
       }
@@ -1067,11 +1090,37 @@ class FilesViewModel internal constructor(
     _uiState.update { it.copy(folderPicker = state) }
   }
 
-  private fun buildTypeSummaries(docs: List<DocumentMetadata>): List<BucketSummary<TypeBucket>> =
-    TypeBucket.entries.map { bucket ->
-      val matches = docs.filter { it.type in bucket.documentTypes }
-      BucketSummary(bucket = bucket, fileCount = matches.size, totalBytes = matches.sumOf { it.sizeBytes })
-    }
+  private fun filterDocsByCategory(
+    docs: List<DocumentMetadata>,
+    category: FileTypeCategory,
+  ): List<DocumentMetadata> = docs.filter { FileTypeCategory.resolve(it.displayName, it.type) == category }
+
+  private fun buildTypeSummaries(docs: List<DocumentMetadata>): List<BucketSummary<FileTypeCategory>> =
+    docs
+      .groupBy { FileTypeCategory.resolve(it.displayName, it.type) }
+      .entries
+      .map { (category, matches) ->
+        BucketSummary(
+          bucket = category,
+          fileCount = matches.size,
+          totalBytes = matches.sumOf { it.sizeBytes },
+        )
+      }
+      .sortedWith(
+        compareBy<BucketSummary<FileTypeCategory>> { it.bucket == FileTypeCategory.OTHER }
+          .thenByDescending { it.fileCount }
+          .thenByDescending { it.totalBytes }
+          .thenBy { it.bucket.label },
+      )
+
+  private fun normalizeDossierFilter(
+    currentFilter: DossierFilter,
+    activeDossier: DossierCardUiModel?,
+  ): DossierFilter {
+    if (activeDossier == null) return DossierFilter.All
+    if (currentFilter == DossierFilter.All) return currentFilter
+    return if (currentFilter in availableDossierFilters(activeDossier.files)) currentFilter else DossierFilter.All
+  }
 
   private fun hiddenDossierDocumentIds(
     extraHiddenIds: Set<DocumentId> = emptySet(),
@@ -1123,14 +1172,21 @@ class FilesViewModel internal constructor(
   private fun buildFallbackDossierItem(docId: DocumentId): FileEntryItem {
     val resolved = fileStorage.resolveFile(docId)
     val name = docId.relativePath.substringAfterLast('/')
-    val parent = docId.relativePath.substringBeforeLast('/', missingDelimiterValue = "")
-      .substringAfterLast('/')
+    val docType = DocumentTypeResolver.resolve(name)
+    val sourceLabel = DocumentMetadata(
+      id = docId,
+      displayName = name.ifBlank { "file" },
+      type = docType,
+      sizeBytes = 0L,
+      lastModifiedEpochMillis = 0L,
+    ).sourceLabel
+    val parent = resolveDisplayParentLabel(docId.relativePath, sourceLabel)
     return FileEntryItem(
       file = resolved,
       documentId = docId,
       name = name,
       isDirectory = false,
-      documentType = DocumentTypeResolver.resolve(name),
+      documentType = docType,
       sizeBytes = 0L,
       childCount = null,
       lastModifiedEpochMillis = 0L,
@@ -1173,7 +1229,7 @@ class FilesViewModel internal constructor(
 
   private fun DocumentMetadata.toFileEntryItem(): FileEntryItem {
     val resolvedFile = fileStorage.resolveFile(id)
-    val parentLabel = resolvedFile.parentFile?.name ?: sourceLabel
+    val parentLabel = resolveDisplayParentLabel(id.relativePath, sourceLabel)
     return FileEntryItem(
       file = resolvedFile,
       documentId = id,
@@ -1197,10 +1253,12 @@ class FilesViewModel internal constructor(
         nowEpochMillis = now,
         trashedIds = state.trashedItems.map { it.document.id }.toSet(),
       )
+      val activeDossier = state.activeDossierId?.let { id -> rebuiltDossiers.firstOrNull { it.id == id } }
       state.copy(
         files = state.files.map { it.withSemantics() },
         typeFiles = state.typeFiles.map { it.withSemantics() },
         dossiers = rebuiltDossiers,
+        activeDossierFilter = normalizeDossierFilter(state.activeDossierFilter, activeDossier),
         nowEpochMillis = now,
       )
     }
@@ -1280,10 +1338,45 @@ class FilesViewModel internal constructor(
     val now: Long,
   )
 
+  private object IdleDocumentIndexer : DocumentIndexer {
+    override val progress: StateFlow<IndexProgress> = MutableStateFlow(IndexProgress.Idle)
+
+    override suspend fun sync(
+      excludedRelativeDirs: Set<String>,
+      nowEpochMillis: Long,
+      syncMode: IndexSyncMode,
+      ocrEnabled: Boolean,
+      preferencesProvider: (suspend () -> UserPreferences)?,
+      clockMillis: (() -> Long)?,
+      onProgress: (IndexProgress) -> Unit,
+    ): IndexProgress.Completed = IndexProgress.Completed(indexedCount = 0, skippedCount = 0, removedCount = 0)
+
+    override suspend fun wipeIndex() = Unit
+  }
+
   private companion object {
     const val LOG_TAG = "FilesViewModel"
     val NoOpIndexSyncTrigger = object : IndexSyncTrigger {
       override fun requestImmediateSync() = Unit
     }
   }
+}
+
+internal fun resolveDisplayParentLabel(
+  relativePath: String,
+  sourceLabel: String,
+): String {
+  val normalized = relativePath.replace('\\', '/')
+  val lower = normalized.lowercase(Locale.ROOT)
+  if (lower.startsWith("android/media/") || lower.startsWith("whatsapp/") || "/whatsapp" in lower) {
+    return if ("whatsapp" in lower) "WhatsApp" else sourceLabel
+  }
+  val leafParent = normalized.substringBeforeLast('/', missingDelimiterValue = "")
+    .substringAfterLast('/')
+  if (leafParent.isBlank()) return sourceLabel
+  val lowerLeaf = leafParent.lowercase(Locale.ROOT)
+  if (lowerLeaf == "sent" || lowerLeaf == "private") {
+    return sourceLabel.ifBlank { leafParent }
+  }
+  return leafParent
 }
