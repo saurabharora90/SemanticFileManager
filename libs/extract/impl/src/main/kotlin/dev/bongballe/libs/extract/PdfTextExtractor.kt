@@ -24,6 +24,7 @@ internal interface PdfDocumentBackend {
     file: File,
     pageRange: IntRange?,
     ocrRecognizer: OcrRecognizer,
+    ocrEnabled: Boolean = true,
   ): List<DocumentPage>
 
   suspend fun renderAndOcrPage(
@@ -45,18 +46,25 @@ internal object AndroidPdfDocumentBackend : PdfDocumentBackend {
     file: File,
     pageRange: IntRange?,
     ocrRecognizer: OcrRecognizer,
+    ocrEnabled: Boolean,
   ): List<DocumentPage> =
     ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-        logcat(LogPriority.DEBUG) { "PDF extract via PdfRenderer (API 35+): ${file.name}, range=$pageRange" }
-        extractPagesV(fd, pageRange, ocrRecognizer)
+        logcat(LogPriority.DEBUG) {
+          "PDF extract via PdfRenderer (API 35+): ${file.name}, range=$pageRange, ocrEnabled=$ocrEnabled"
+        }
+        extractPagesV(fd, pageRange, ocrRecognizer, ocrEnabled)
       } else if (SdkExtensions.getExtensionVersion(Build.VERSION_CODES.S) >= MIN_S_EXTENSION) {
-        logcat(LogPriority.DEBUG) { "PDF extract via PdfRendererPreV (S-ext >= 13): ${file.name}, range=$pageRange" }
-        extractPagesPreV(fd, pageRange, ocrRecognizer)
+        logcat(LogPriority.DEBUG) {
+          "PDF extract via PdfRendererPreV (S-ext >= 13): ${file.name}, range=$pageRange, ocrEnabled=$ocrEnabled"
+        }
+        extractPagesPreV(fd, pageRange, ocrRecognizer, ocrEnabled)
       } else {
-        logcat(LogPriority.DEBUG) { "PDF extract via Render+OCR fallback: ${file.name}, range=$pageRange" }
+        logcat(LogPriority.DEBUG) {
+          "PDF extract via Render+OCR fallback: ${file.name}, range=$pageRange, ocrEnabled=$ocrEnabled"
+        }
         // On API 31-34 without SDK Extension S >= 13, fall back to rendering + bundled OCR.
-        extractPagesViaRenderOcr(fd, pageRange, ocrRecognizer)
+        extractPagesViaRenderOcr(fd, pageRange, ocrRecognizer, ocrEnabled)
       }
     }
 
@@ -80,13 +88,19 @@ internal object AndroidPdfDocumentBackend : PdfDocumentBackend {
     fd: ParcelFileDescriptor,
     pageRange: IntRange?,
     ocrRecognizer: OcrRecognizer,
+    ocrEnabled: Boolean,
   ): List<DocumentPage> =
     PdfRenderer(fd).use { renderer ->
       val numbers = PdfTextExtractor.clampPageRange(renderer.pageCount, pageRange)
       numbers.map { pageNumber ->
-        renderer.openPage(pageNumber - 1).use { page ->
-          ocrPdfPage(pageNumber, page.width, page.height, ocrRecognizer, allowScriptFallback = false) { bitmap ->
-            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+        if (!ocrEnabled) {
+          logcat(LogPriority.DEBUG) { "Skipping PDF render+OCR on page $pageNumber because ocrEnabled=false" }
+          DocumentPage(pageNumber = pageNumber, text = "")
+        } else {
+          renderer.openPage(pageNumber - 1).use { page ->
+            ocrPdfPage(pageNumber, page.width, page.height, ocrRecognizer, allowScriptFallback = false) { bitmap ->
+              page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+            }
           }
         }
       }
@@ -97,6 +111,7 @@ internal object AndroidPdfDocumentBackend : PdfDocumentBackend {
     fd: ParcelFileDescriptor,
     pageRange: IntRange?,
     ocrRecognizer: OcrRecognizer,
+    ocrEnabled: Boolean,
   ): List<DocumentPage> =
     PdfRenderer(fd).use { renderer ->
       val numbers = PdfTextExtractor.clampPageRange(renderer.pageCount, pageRange)
@@ -105,6 +120,9 @@ internal object AndroidPdfDocumentBackend : PdfDocumentBackend {
           val nativeText = page.textContents.joinToString("\n") { it.text }
           if (nativeText.isNotBlank()) {
             DocumentPage(pageNumber = pageNumber, text = nativeText)
+          } else if (!ocrEnabled) {
+            logcat(LogPriority.DEBUG) { "PDF page $pageNumber has blank native text; OCR disabled" }
+            DocumentPage(pageNumber = pageNumber, text = "")
           } else {
             logcat(LogPriority.DEBUG) { "PDF page $pageNumber has blank native text; falling back to OCR" }
             ocrPdfPage(pageNumber, page.width, page.height, ocrRecognizer, allowScriptFallback = false) { bitmap ->
@@ -120,6 +138,7 @@ internal object AndroidPdfDocumentBackend : PdfDocumentBackend {
     fd: ParcelFileDescriptor,
     pageRange: IntRange?,
     ocrRecognizer: OcrRecognizer,
+    ocrEnabled: Boolean,
   ): List<DocumentPage> =
     PdfRendererPreV(fd).use { renderer ->
       val numbers = PdfTextExtractor.clampPageRange(renderer.pageCount, pageRange)
@@ -128,6 +147,9 @@ internal object AndroidPdfDocumentBackend : PdfDocumentBackend {
           val nativeText = page.textContents.joinToString("\n") { it.text }
           if (nativeText.isNotBlank()) {
             DocumentPage(pageNumber = pageNumber, text = nativeText)
+          } else if (!ocrEnabled) {
+            logcat(LogPriority.DEBUG) { "PDF page $pageNumber has blank native text; OCR disabled" }
+            DocumentPage(pageNumber = pageNumber, text = "")
           } else {
             logcat(LogPriority.DEBUG) { "PDF page $pageNumber has blank native text; falling back to OCR" }
             val params = RenderParams.Builder(RenderParams.RENDER_MODE_FOR_DISPLAY).build()
@@ -180,9 +202,13 @@ internal class PdfTextExtractor(
     return backend.pageCount(file)
   }
 
-  suspend fun extractPages(file: File, pageRange: IntRange? = null): List<DocumentPage> {
+  suspend fun extractPages(
+    file: File,
+    pageRange: IntRange? = null,
+    ocrEnabled: Boolean = true,
+  ): List<DocumentPage> {
     ensureFileExists(file)
-    return backend.extractPages(file, pageRange, ocrRecognizer)
+    return backend.extractPages(file, pageRange, ocrRecognizer, ocrEnabled)
   }
 
   suspend fun extractPageLayoutForRedaction(file: File, pageNumber: Int): DocumentPage? {

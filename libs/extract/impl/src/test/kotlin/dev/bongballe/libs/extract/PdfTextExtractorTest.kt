@@ -27,6 +27,7 @@ class PdfTextExtractorTest {
       file: File,
       pageRange: IntRange?,
       ocrRecognizer: OcrRecognizer,
+      ocrEnabled: Boolean,
     ): List<DocumentPage> {
       val range = PdfTextExtractor.clampPageRange(pages.size, pageRange)
       return range.map { pageNumber ->

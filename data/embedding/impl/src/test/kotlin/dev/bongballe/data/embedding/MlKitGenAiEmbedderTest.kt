@@ -316,6 +316,134 @@ class MlKitGenAiEmbedderTest {
     }
   }
 
+  @Test
+  fun checkStatus_returnsReadyWithoutWarmupOrDownload(): Unit = runBlocking {
+    val model = FakeEmbeddingModel(
+      signature = "embedding_gemma_v2",
+      supportedOutputDimensions = listOf(256, 768),
+      status = FeatureStatus.AVAILABLE,
+    )
+    val embedder = MlKitGenAiEmbedder(
+      targetDimension = 256,
+      modelsProvider = { listOf(model) },
+    )
+
+    assertThat(embedder.checkStatus()).isEqualTo(
+      EmbedderStatus.Ready(EmbedderDescriptor(modelSignature = "embedding_gemma_v2", dimension = 256)),
+    )
+    assertThat(model.warmupCount).isEqualTo(0)
+    assertThat(model.downloadCount).isEqualTo(0)
+    assertThat(model.closed).isTrue()
+  }
+
+  @Test
+  fun checkStatus_returnsUnavailableWhenMetadataDimensionMismatches(): Unit = runBlocking {
+    val wrongDimModel = FakeEmbeddingModel(
+      signature = "embedding_gemma_v2",
+      supportedOutputDimensions = listOf(768),
+      status = FeatureStatus.AVAILABLE,
+    )
+    val embedder = MlKitGenAiEmbedder(
+      targetDimension = 256,
+      modelsProvider = { listOf(wrongDimModel) },
+    )
+
+    assertThat(embedder.checkStatus()).isEqualTo(EmbedderStatus.Unavailable)
+    assertThat(wrongDimModel.warmupCount).isEqualTo(0)
+    assertThat(wrongDimModel.closed).isTrue()
+  }
+
+  @Test
+  fun checkStatus_distinguishesDownloadPendingDownloadingQuotaAndTransientError(): Unit = runBlocking {
+    val downloadable = FakeEmbeddingModel(
+      signature = "embedding_gemma_v2",
+      supportedOutputDimensions = listOf(256),
+      status = FeatureStatus.DOWNLOADABLE,
+    )
+    assertThat(
+      MlKitGenAiEmbedder(targetDimension = 256, modelsProvider = { listOf(downloadable) }).checkStatus(),
+    ).isEqualTo(EmbedderStatus.DownloadPending)
+    assertThat(downloadable.downloadCount).isEqualTo(0)
+    assertThat(downloadable.closed).isTrue()
+
+    val downloading = FakeEmbeddingModel(
+      signature = "embedding_gemma_v2",
+      supportedOutputDimensions = listOf(256),
+      status = FeatureStatus.DOWNLOADING,
+    )
+    assertThat(
+      MlKitGenAiEmbedder(targetDimension = 256, modelsProvider = { listOf(downloading) }).checkStatus(),
+    ).isEqualTo(EmbedderStatus.Downloading)
+    assertThat(downloading.closed).isTrue()
+
+    val unavailable = FakeEmbeddingModel(
+      signature = "embedding_gemma_v2",
+      supportedOutputDimensions = listOf(256),
+      status = FeatureStatus.UNAVAILABLE,
+    )
+    assertThat(
+      MlKitGenAiEmbedder(targetDimension = 256, modelsProvider = { listOf(unavailable) }).checkStatus(),
+    ).isEqualTo(EmbedderStatus.Unavailable)
+    assertThat(unavailable.closed).isTrue()
+
+    val busyEmbedder = MlKitGenAiEmbedder(
+      targetDimension = 256,
+      modelsProvider = {
+        throw GenAiException("Busy", null, GenAiException.ErrorCode.BUSY, Duration.ZERO)
+      },
+    )
+    assertThat(busyEmbedder.checkStatus()).isInstanceOf(EmbedderStatus.TransientError::class.java)
+
+    val quotaEmbedder = MlKitGenAiEmbedder(
+      targetDimension = 256,
+      modelsProvider = {
+        throw GenAiException(
+          "Quota exceeded",
+          null,
+          GenAiException.ErrorCode.PER_APP_BATTERY_USE_QUOTA_EXCEEDED,
+          Duration.ofMinutes(10),
+        )
+      },
+    )
+    assertThat(quotaEmbedder.checkStatus()).isEqualTo(EmbedderStatus.QuotaExceeded)
+
+    val unsupportedEmbedder = MlKitGenAiEmbedder(
+      targetDimension = 256,
+      modelsProvider = {
+        throw GenAiException("Unsupported", null, GenAiException.ErrorCode.NOT_SUPPORTED, Duration.ZERO)
+      },
+    )
+    assertThat(unsupportedEmbedder.checkStatus()).isEqualTo(EmbedderStatus.Unavailable)
+
+    val downloadStarted = CompletableDeferred<Unit>()
+    val downloadGate = CompletableDeferred<Unit>()
+    val activeDownloadModel = FakeEmbeddingModel(
+      signature = "embedding_gemma_v2",
+      supportedOutputDimensions = listOf(256),
+      status = FeatureStatus.DOWNLOADABLE,
+      downloadFlow = flow {
+        downloadStarted.complete(Unit)
+        downloadGate.await()
+      },
+    )
+    val activeEmbedder = MlKitGenAiEmbedder(
+      targetDimension = 256,
+      modelsProvider = { listOf(activeDownloadModel) },
+    )
+    try {
+      withTimeout(5_000L) {
+        val downloadJob = async { activeEmbedder.resolveDescriptor(allowDownload = true) }
+        downloadStarted.await()
+
+        assertThat(activeEmbedder.checkStatus()).isEqualTo(EmbedderStatus.Downloading)
+        downloadGate.complete(Unit)
+        downloadJob.await()
+      }
+    } finally {
+      activeEmbedder.close()
+    }
+  }
+
   private class FakeEmbeddingModel(
     private val signature: String,
     private val supportedOutputDimensions: List<Int>,

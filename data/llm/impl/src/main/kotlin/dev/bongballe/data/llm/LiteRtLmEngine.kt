@@ -6,6 +6,8 @@ import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.SamplerConfig
+import dev.bongballe.libs.base.DispatcherType
+import dev.bongballe.libs.base.qualifier.WithDispatcherType
 import dev.bongballe.libs.model.LlmAvailability
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.ContributesBinding
@@ -16,8 +18,10 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.CoroutineContext
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -40,14 +44,19 @@ internal constructor(
   private val modelFileProvider: () -> File,
   private val cacheDirProvider: () -> File,
   private val capabilityChecker: DeviceCapabilityChecker,
+  private val ioContext: CoroutineContext = Dispatchers.IO,
   private val sleep: suspend (Long) -> Unit = { delay(it) },
 ) : LlmEngine {
 
   @Inject
-  constructor(context: Context) : this(
+  constructor(
+    context: Context,
+    @WithDispatcherType(DispatcherType.IO) ioContext: CoroutineContext,
+  ) : this(
     modelFileProvider = { File(File(context.filesDir, MODELS_DIR_NAME), DEFAULT_MODEL_FILENAME) },
     cacheDirProvider = { File(context.cacheDir, CACHE_DIR_NAME).apply { mkdirs() } },
     capabilityChecker = DeviceCapabilityChecker(context),
+    ioContext = ioContext,
   )
 
   private val engineExecutorLazy: Lazy<ExecutorService> = lazy {
@@ -62,22 +71,22 @@ internal constructor(
 
   @Volatile private var activeBackendName: String? = null
 
-  override suspend fun checkAvailability(): LlmAvailability {
+  override suspend fun checkAvailability(): LlmAvailability = withContext(ioContext) {
     if (!capabilityChecker.isTier2Supported()) {
       val ramGb = capabilityChecker.totalRamBytes() / 1_000_000_000.0
       logcat(LogPriority.DEBUG) { "LLM unsupported: RAM ${"%.1f".format(ramGb)} GB < 5.4 GB" }
-      return LlmAvailability.DeviceUnsupported(
+      return@withContext LlmAvailability.DeviceUnsupported(
         reason = "Device RAM (${"%.1f".format(ramGb)} GB) is below the 5.4 GB minimum for Gemma 4 E2B.",
       )
     }
     val modelFile = modelFileProvider()
     if (!modelFile.exists() || modelFile.length() <= 0L) {
       logcat(LogPriority.DEBUG) { "LLM model missing at ${modelFile.absolutePath}" }
-      return LlmAvailability.ModelNotInstalled(expectedPath = modelFile.absolutePath)
+      return@withContext LlmAvailability.ModelNotInstalled(expectedPath = modelFile.absolutePath)
     }
     val backendLabel = activeBackendName ?: "GPU/CPU"
     logcat(LogPriority.DEBUG) { "LLM ready: backend=$backendLabel" }
-    return LlmAvailability.Ready(
+    LlmAvailability.Ready(
       modelName = DEFAULT_MODEL_DISPLAY_NAME,
       backend = backendLabel,
     )

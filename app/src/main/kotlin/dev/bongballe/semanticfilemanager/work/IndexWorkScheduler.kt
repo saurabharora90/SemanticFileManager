@@ -41,16 +41,18 @@ class IndexWorkScheduler(private val context: Context, private val documentIndex
     enqueueImmediateSync(policy = ExistingWorkPolicy.KEEP)
   }
 
-  fun enqueueImmediateSync(
-    excludedRelativeDirs: Set<String> = emptySet(),
-    policy: ExistingWorkPolicy = ExistingWorkPolicy.KEEP,
-  ) {
+  override fun requestFullSync() {
+    documentIndexer.markPendingResync(IndexSyncMode.FULL)
+    enqueueFullSync()
+  }
+
+  fun enqueueImmediateSync(policy: ExistingWorkPolicy = ExistingWorkPolicy.KEEP) {
     val input =
       Data.Builder()
         .putBoolean(IndexWorker.INPUT_RESCHEDULE_OBSERVER, false)
         .putBoolean(IndexWorker.INPUT_ENSURE_OBSERVER, false)
+        .putBoolean(IndexWorker.INPUT_RUN_ENRICHMENT, false)
         .putString(IndexWorker.INPUT_SYNC_MODE, IndexSyncMode.IMMEDIATE.name)
-        .putStringArray(IndexWorker.INPUT_EXCLUDED_DIRS, excludedRelativeDirs.toTypedArray())
         .build()
 
     val request =
@@ -59,18 +61,18 @@ class IndexWorkScheduler(private val context: Context, private val documentIndex
         .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, BACKOFF_DELAY_MINUTES, TimeUnit.MINUTES)
         .build()
 
-    logcat(LogPriority.DEBUG) { "Enqueuing immediate sync (excludedDirs=${excludedRelativeDirs.size})" }
+    logcat(LogPriority.DEBUG) { "Enqueuing immediate sync" }
     WorkManager.getInstance(context)
       .enqueueUniqueWork(UNIQUE_IMMEDIATE_SYNC, policy, request)
   }
 
-  fun enqueueFullSync(excludedRelativeDirs: Set<String> = emptySet()) {
+  fun enqueueFullSync() {
     val input =
       Data.Builder()
         .putBoolean(IndexWorker.INPUT_RESCHEDULE_OBSERVER, false)
         .putBoolean(IndexWorker.INPUT_ENSURE_OBSERVER, false)
+        .putBoolean(IndexWorker.INPUT_RUN_ENRICHMENT, false)
         .putString(IndexWorker.INPUT_SYNC_MODE, IndexSyncMode.FULL.name)
-        .putStringArray(IndexWorker.INPUT_EXCLUDED_DIRS, excludedRelativeDirs.toTypedArray())
         .build()
 
     val request =
@@ -79,7 +81,7 @@ class IndexWorkScheduler(private val context: Context, private val documentIndex
         .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, BACKOFF_DELAY_MINUTES, TimeUnit.MINUTES)
         .build()
 
-    logcat(LogPriority.DEBUG) { "Enqueuing manual full media sync (excludedDirs=${excludedRelativeDirs.size})" }
+    logcat(LogPriority.DEBUG) { "Enqueuing manual full media sync" }
     WorkManager.getInstance(context)
       .enqueueUniqueWork(UNIQUE_MANUAL_FULL_SYNC, ExistingWorkPolicy.KEEP, request)
   }
@@ -96,6 +98,7 @@ class IndexWorkScheduler(private val context: Context, private val documentIndex
       Data.Builder()
         .putBoolean(IndexWorker.INPUT_RESCHEDULE_OBSERVER, false)
         .putBoolean(IndexWorker.INPUT_ENSURE_OBSERVER, true)
+        .putBoolean(IndexWorker.INPUT_RUN_ENRICHMENT, true)
         .putString(IndexWorker.INPUT_SYNC_MODE, IndexSyncMode.FULL.name)
         .build()
 

@@ -52,6 +52,8 @@ data class Dossier(
   val documentIds: List<DocumentId>,
   val isPinned: Boolean = false,
   val isUserRenamed: Boolean = false,
+  val isLlmLabeled: Boolean = false,
+  val enrichmentAttempted: Boolean = false,
 ) {
   init {
     require(id.isNotBlank()) { "Dossier id must not be blank." }

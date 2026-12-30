@@ -17,6 +17,7 @@ import dev.bongballe.libs.model.TrashedDocument
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
@@ -209,6 +210,31 @@ class DocumentAskRepositoryTest {
   }
 
   @Test
+  fun liteRtLmEngine_checkAvailabilityRunsOnInjectedIoContext(): Unit = runBlocking {
+    val callerThread = Thread.currentThread().name
+    var checkThread: String? = null
+    val ioExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+      Thread(runnable, "test-llm-io-thread")
+    }
+    try {
+      val engine = LiteRtLmEngine(
+        modelFileProvider = {
+          checkThread = Thread.currentThread().name
+          File("/nonexistent/gemma-4-e2b.litertlm")
+        },
+        cacheDirProvider = { File("/tmp") },
+        capabilityChecker = DeviceCapabilityChecker { 6_000_000_000L },
+        ioContext = ioExecutor.asCoroutineDispatcher(),
+      )
+      assertThat(engine.checkAvailability()).isInstanceOf(LlmAvailability.ModelNotInstalled::class.java)
+      assertThat(checkThread).startsWith("test-llm-io-thread")
+      assertThat(checkThread).isNotEqualTo(callerThread)
+    } finally {
+      ioExecutor.shutdownNow()
+    }
+  }
+
+  @Test
   fun ask_marksUngroundedWhenNoValidCitationsMatch(): Unit = runBlocking {
     val doc = metadata("Downloads/lease_2025.pdf", "lease_2025.pdf")
     val hits = listOf(SearchHit(doc.id, doc.displayName, pageNumber = 1, snippet = "Monthly rent $2,400", score = 0.9f))
@@ -258,6 +284,14 @@ class DocumentAskRepositoryTest {
     override suspend fun createDossier(name: String, documentIds: List<DocumentId>): Dossier = error("Unused")
     override suspend fun addDocumentToDossier(dossierId: String, documentId: DocumentId) = Unit
     override suspend fun removeDocumentFromDossier(dossierId: String, documentId: DocumentId) = Unit
+    override suspend fun getLabelContext(
+      documentIds: List<DocumentId>,
+      maxDocs: Int,
+      maxCharsPerDoc: Int,
+    ): dev.bongballe.data.index.DossierLabelContext =
+      dev.bongballe.data.index.DossierLabelContext(emptyList(), emptyList())
+    override suspend fun applyEnrichedLabel(id: String, suggestedName: String): Boolean = false
+    override suspend fun markEnrichmentAttempted(id: String) = Unit
   }
 
   private class FakeFileStorageRepository : FileStorageRepository {
@@ -278,8 +312,12 @@ class DocumentAskRepositoryTest {
   private class FakeDocumentExtractor(private val pagesByPath: Map<String, List<DocumentPage>> = emptyMap()) :
     DocumentExtractor {
     override suspend fun pageCount(file: File, type: DocumentType): Int = pagesByPath[file.name]?.size ?: 0
-    override suspend fun extractPages(file: File, type: DocumentType, pageRange: IntRange?): List<DocumentPage> =
-      pagesByPath[file.name].orEmpty()
+    override suspend fun extractPages(
+      file: File,
+      type: DocumentType,
+      pageRange: IntRange?,
+      ocrEnabled: Boolean,
+    ): List<DocumentPage> = pagesByPath[file.name].orEmpty()
     override suspend fun extractPageLayoutForRedaction(
       file: File,
       type: DocumentType,

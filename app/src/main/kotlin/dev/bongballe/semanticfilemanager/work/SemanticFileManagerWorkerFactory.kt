@@ -6,6 +6,7 @@ import androidx.work.WorkerFactory
 import androidx.work.WorkerParameters
 import dev.bongballe.data.files.FileStorageRepository
 import dev.bongballe.data.index.DocumentIndexer
+import dev.bongballe.data.preferences.UserPreferencesRepository
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
@@ -17,6 +18,8 @@ import logcat.logcat
 class SemanticFileManagerWorkerFactory(
   private val documentIndexer: DocumentIndexer,
   private val fileStorage: FileStorageRepository,
+  private val userPreferences: UserPreferencesRepository,
+  private val overnightEnricher: OvernightDossierEnricher,
   private val workScheduler: IndexWorkScheduler,
 ) : WorkerFactory() {
 
@@ -33,6 +36,8 @@ class SemanticFileManagerWorkerFactory(
           workerParams = workerParameters,
           documentIndexer = documentIndexer,
           fileStorage = fileStorage,
+          userPreferences = userPreferences,
+          overnightEnricher = overnightEnricher,
           onRescheduleObserver = { workScheduler.rescheduleMediaStoreObserver() },
           onEnsureObserver = { workScheduler.ensureMediaStoreObserverScheduled() },
         )

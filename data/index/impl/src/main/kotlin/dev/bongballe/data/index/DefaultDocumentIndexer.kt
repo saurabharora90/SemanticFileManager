@@ -17,10 +17,12 @@ import dev.bongballe.libs.model.DocumentType
 import dev.bongballe.libs.model.ExtractionStatus
 import dev.bongballe.libs.model.IndexFingerprint
 import dev.bongballe.libs.model.IndexProgress
+import dev.bongballe.libs.model.IndexStats
 import dev.bongballe.libs.model.IndexSyncMode
 import dev.bongballe.libs.model.Insight
 import dev.bongballe.libs.model.InsightId
 import dev.bongballe.libs.model.InsightStatus
+import dev.bongballe.libs.model.UserPreferences
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.ContributesBinding
 import dev.zacsweers.metro.Inject
@@ -28,16 +30,21 @@ import dev.zacsweers.metro.SingleIn
 import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.coroutineContext
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import logcat.LogPriority
 import logcat.asLog
@@ -78,44 +85,153 @@ internal constructor(
     ioContext = ioContext,
   )
 
-  private val syncMutex = Mutex()
-  private val pendingResync = AtomicBoolean(false)
+  private sealed interface ActiveOperation {
+    val done: CompletableDeferred<Unit>
+
+    class Sync(
+      val job: Job,
+      override val done: CompletableDeferred<Unit> = CompletableDeferred(),
+      val cancelledByWipe: AtomicBoolean = AtomicBoolean(false),
+    ) : ActiveOperation
+
+    class Wipe(override val done: CompletableDeferred<Unit> = CompletableDeferred()) : ActiveOperation
+  }
+
+  private val activeOperation = AtomicReference<ActiveOperation?>(null)
+  private val pendingResyncMode = AtomicReference<IndexSyncMode?>(null)
   private val _progress = MutableStateFlow<IndexProgress>(IndexProgress.Idle)
   override val progress: StateFlow<IndexProgress> = _progress.asStateFlow()
 
-  override fun markPendingResync() {
-    pendingResync.set(true)
+  override fun markPendingResync(mode: IndexSyncMode) {
+    pendingResyncMode.updateAndGet { current ->
+      when {
+        current == IndexSyncMode.FULL || mode == IndexSyncMode.FULL -> IndexSyncMode.FULL
+        else -> IndexSyncMode.IMMEDIATE
+      }
+    }
   }
 
   override suspend fun sync(
     excludedRelativeDirs: Set<String>,
     nowEpochMillis: Long,
     syncMode: IndexSyncMode,
+    ocrEnabled: Boolean,
+    preferencesProvider: (suspend () -> UserPreferences)?,
+    clockMillis: (() -> Long)?,
     onProgress: (IndexProgress) -> Unit,
-  ): IndexProgress.Completed =
-    syncMutex.withLock {
-      withContext(ioContext) {
-        var passes = 0
-        var lastResult: IndexProgress.Completed
-        do {
-          pendingResync.set(false)
-          passes++
-          lastResult = runSingleSync(excludedRelativeDirs, nowEpochMillis, syncMode, onProgress)
-        } while (pendingResync.getAndSet(false) && passes < MAX_COALESCED_PASSES)
-        lastResult
+  ): IndexProgress.Completed = withContext(ioContext) {
+    while (true) {
+      coroutineContext.ensureActive()
+      when (val current = activeOperation.get()) {
+        null -> {
+          val result = tryRunSync(
+            excludedRelativeDirs = excludedRelativeDirs,
+            nowEpochMillis = nowEpochMillis,
+            syncMode = syncMode,
+            ocrEnabled = ocrEnabled,
+            preferencesProvider = preferencesProvider,
+            clockMillis = clockMillis,
+            onProgress = onProgress,
+          )
+          if (result != null) {
+            return@withContext result
+          }
+        }
+        is ActiveOperation.Sync -> {
+          current.done.await()
+          if (current.cancelledByWipe.get()) {
+            throw CancellationException("Index sync cancelled for wipe")
+          }
+        }
+        is ActiveOperation.Wipe -> {
+          current.done.await()
+        }
       }
     }
+    @Suppress("UNREACHABLE_CODE")
+    error("Unreachable")
+  }
+
+  private suspend fun tryRunSync(
+    excludedRelativeDirs: Set<String>,
+    nowEpochMillis: Long,
+    syncMode: IndexSyncMode,
+    ocrEnabled: Boolean,
+    preferencesProvider: (suspend () -> UserPreferences)?,
+    clockMillis: (() -> Long)?,
+    onProgress: (IndexProgress) -> Unit,
+  ): IndexProgress.Completed? = coroutineScope {
+    val done = CompletableDeferred<Unit>()
+    val syncJob = async(start = CoroutineStart.LAZY) {
+      runCoalescedSync(
+        excludedRelativeDirs = excludedRelativeDirs,
+        nowEpochMillis = nowEpochMillis,
+        syncMode = syncMode,
+        ocrEnabled = ocrEnabled,
+        preferencesProvider = preferencesProvider,
+        clockMillis = clockMillis,
+        onProgress = onProgress,
+      )
+    }
+    val op = ActiveOperation.Sync(job = syncJob, done = done)
+    syncJob.invokeOnCompletion {
+      activeOperation.compareAndSet(op, null)
+      done.complete(Unit)
+    }
+    if (activeOperation.compareAndSet(null, op)) {
+      syncJob.start()
+      syncJob.await()
+    } else {
+      syncJob.cancel()
+      null
+    }
+  }
+
+  private suspend fun runCoalescedSync(
+    excludedRelativeDirs: Set<String>,
+    nowEpochMillis: Long,
+    syncMode: IndexSyncMode,
+    ocrEnabled: Boolean,
+    preferencesProvider: (suspend () -> UserPreferences)?,
+    clockMillis: (() -> Long)?,
+    onProgress: (IndexProgress) -> Unit,
+  ): IndexProgress.Completed {
+    var passes = 0
+    var passSyncMode = syncMode
+    var lastResult: IndexProgress.Completed
+    while (true) {
+      coroutineContext.ensureActive()
+      pendingResyncMode.set(null)
+      passes++
+      val livePrefs = preferencesProvider?.invoke()
+      val passExcludedDirs = livePrefs?.excludedRelativeDirs ?: excludedRelativeDirs
+      val passOcrEnabled = livePrefs?.ocrEnabled ?: ocrEnabled
+      val passNow = clockMillis?.invoke() ?: nowEpochMillis
+      lastResult = runSingleSync(
+        excludedRelativeDirs = passExcludedDirs,
+        nowEpochMillis = passNow,
+        syncMode = passSyncMode,
+        ocrEnabled = passOcrEnabled,
+        onProgress = onProgress,
+      )
+      val queuedMode = pendingResyncMode.getAndSet(null)
+      if (queuedMode == null || passes >= MAX_COALESCED_PASSES) break
+      passSyncMode = if (queuedMode == IndexSyncMode.FULL) IndexSyncMode.FULL else syncMode
+    }
+    return lastResult
+  }
 
   @Suppress("TooGenericExceptionCaught")
   private suspend fun runSingleSync(
     excludedRelativeDirs: Set<String>,
     nowEpochMillis: Long,
     syncMode: IndexSyncMode,
+    ocrEnabled: Boolean,
     onProgress: (IndexProgress) -> Unit,
   ): IndexProgress.Completed {
     val startMark = TimeSource.Monotonic.markNow()
     logcat(LogPriority.INFO) {
-      "Index sync started: mode=$syncMode, excludedDirs=${excludedRelativeDirs.size}"
+      "Index sync started: mode=$syncMode, ocrEnabled=$ocrEnabled, excludedDirs=${excludedRelativeDirs.size}"
     }
     try {
       emitProgress(IndexProgress.Scanning(discoveredCount = 0), onProgress)
@@ -157,7 +273,10 @@ internal constructor(
 
       val existingDocs = store.getAllDocuments()
       val removedIds = existingDocs.map { it.metadata.id }.filter { it !in scannedById }
-      removedIds.forEach { store.removeDocument(it) }
+      removedIds.forEach {
+        coroutineContext.ensureActive()
+        store.removeDocument(it)
+      }
 
       val existingById = existingDocs.associateBy { it.metadata.id }
       val toProcess = scanned
@@ -169,6 +288,17 @@ internal constructor(
             (
               current.metadata.extractionStatus == ExtractionStatus.PENDING &&
                 (syncMode == IndexSyncMode.FULL || !isDeferredCameraImage(candidate))
+              ) ||
+            (
+              ocrEnabled &&
+                current.metadata.extractionStatus == ExtractionStatus.METADATA_ONLY &&
+                (candidate.type == DocumentType.IMAGE || candidate.type == DocumentType.PDF) &&
+                (syncMode == IndexSyncMode.FULL || !isDeferredCameraImage(candidate))
+              ) ||
+            (
+              ocrEnabled &&
+                current.metadata.hasUnocredPages &&
+                candidate.type == DocumentType.PDF
               )
         }
         .sortedBy { if (isDeferredCameraImage(it)) 1 else 0 }
@@ -216,6 +346,7 @@ internal constructor(
           candidate = candidate,
           nowEpochMillis = nowEpochMillis,
           syncMode = syncMode,
+          ocrEnabled = ocrEnabled,
           embedEnabled = embedEnabled,
           hasSizeCollision = (sizeCounts[candidate.sizeBytes] ?: 0) >= 2,
           skipImageOcr = ocrUnavailableInPass,
@@ -236,12 +367,14 @@ internal constructor(
         )
       }
 
+      coroutineContext.ensureActive()
       refreshInsightsAndDossiers(
         nowEpochMillis = nowEpochMillis,
         removedIds = removedIds.toSet(),
         reindexedDeadlines = newDeadlinesByDoc,
       )
 
+      coroutineContext.ensureActive()
       store.writeFingerprint(targetFingerprint)
       val counts = countDeferredDocuments(store.getAllDocuments())
       val completed = IndexProgress.Completed(
@@ -274,13 +407,51 @@ internal constructor(
     onProgress(progress)
   }
 
-  override suspend fun wipeIndex() {
-    syncMutex.withLock {
-      withContext(ioContext) {
-        logcat(LogPriority.INFO) { "Wiping local semantic index" }
-        store.clearAll()
-        _progress.value = IndexProgress.Idle
+  override suspend fun getStats(): IndexStats = withContext(ioContext) {
+    store.getIndexStats()
+  }
+
+  override suspend fun wipeIndex() = withContext(ioContext) {
+    val wipeOp = ActiveOperation.Wipe()
+    var cancelledSync: ActiveOperation.Sync? = null
+    var acquired = false
+    while (!acquired) {
+      coroutineContext.ensureActive()
+      when (val current = activeOperation.get()) {
+        null -> acquired = activeOperation.compareAndSet(null, wipeOp)
+        is ActiveOperation.Sync -> if (activeOperation.compareAndSet(current, wipeOp)) {
+          cancelledSync = current
+          acquired = true
+        }
+        is ActiveOperation.Wipe -> {
+          current.done.await()
+          return@withContext
+        }
       }
+    }
+
+    var syncUnwound = cancelledSync == null
+    try {
+      pendingResyncMode.set(null)
+      if (cancelledSync != null) {
+        logcat(LogPriority.INFO) { "Cancelling in-flight index sync before wipe" }
+        cancelledSync.cancelledByWipe.set(true)
+        cancelledSync.job.cancel(CancellationException("Index sync cancelled for wipe"))
+        cancelledSync.done.await()
+        syncUnwound = true
+      }
+      pendingResyncMode.set(null)
+      logcat(LogPriority.INFO) { "Wiping local semantic index" }
+      store.clearAll()
+      _progress.value = IndexProgress.Idle
+    } finally {
+      if (!syncUnwound && cancelledSync != null) {
+        withContext(NonCancellable) {
+          cancelledSync.done.await()
+        }
+      }
+      activeOperation.compareAndSet(wipeOp, null)
+      wipeOp.done.complete(Unit)
     }
   }
 
@@ -317,6 +488,7 @@ internal constructor(
   ): Int {
     var updated = 0
     for (candidate in scanned) {
+      coroutineContext.ensureActive()
       val existing = existingById[candidate.id]
       if (candidate.id !in toProcessIds &&
         existing != null &&
@@ -337,13 +509,14 @@ internal constructor(
     candidate: DocumentMetadata,
     nowEpochMillis: Long,
     syncMode: IndexSyncMode,
+    ocrEnabled: Boolean,
     embedEnabled: Boolean,
     hasSizeCollision: Boolean,
     skipImageOcr: Boolean,
     onOcrUnavailable: () -> Unit,
   ): List<Insight.Deadline>? {
     if ((syncMode == IndexSyncMode.IMMEDIATE && isDeferredCameraImage(candidate)) ||
-      (skipImageOcr && candidate.type == DocumentType.IMAGE)
+      (ocrEnabled && skipImageOcr && candidate.type == DocumentType.IMAGE)
     ) {
       store.upsertDocument(
         document = IndexedDocument(
@@ -374,6 +547,11 @@ internal constructor(
       null
     }
 
+    if (!ocrEnabled && candidate.type == DocumentType.IMAGE) {
+      persistMetadataOnly(candidate, sha256, ExtractionStatus.METADATA_ONLY, imageFingerprint)
+      return emptyList()
+    }
+
     val pageCount = try {
       extractor.pageCount(file, candidate.type)
     } catch (e: CancellationException) {
@@ -402,14 +580,21 @@ internal constructor(
     val extractedNumbers = LinkedHashSet<String>()
     val deadlines = mutableListOf<Insight.Deadline>()
     var chunkOffset = 0
+    var extractedPageCount = 0
 
     // Process PDF pages in bounded 25-page batches so large PDFs never accumulate all pages in RAM.
     if (pageCount > 0) {
       var batchStart = 1
       while (batchStart <= pageCount) {
+        coroutineContext.ensureActive()
         val batchEnd = minOf(batchStart + PDF_BATCH_SIZE - 1, pageCount)
         val batchPages = try {
-          extractor.extractPages(file, candidate.type, pageRange = batchStart..batchEnd)
+          extractor.extractPages(
+            file = file,
+            type = candidate.type,
+            pageRange = batchStart..batchEnd,
+            ocrEnabled = ocrEnabled,
+          )
         } catch (e: CancellationException) {
           throw e
         } catch (e: OcrUnavailableException) {
@@ -442,6 +627,7 @@ internal constructor(
         }
 
         if (batchPages.isNotEmpty()) {
+          extractedPageCount += batchPages.count { it.text.isNotBlank() }
           deadlines.addAll(
             deadlineExtractor.extract(
               documentId = candidate.id,
@@ -455,6 +641,7 @@ internal constructor(
           }
           val batchChunks = chunker.chunk(candidate.id, batchPages)
           for (chunk in batchChunks) {
+            coroutineContext.ensureActive()
             val reindexed = chunk.copy(chunkIndex = chunkOffset++)
             val vec = if (embedEnabled) {
               embedder.embed(
@@ -472,6 +659,12 @@ internal constructor(
       }
     }
 
+    val hasUnocredPages = !ocrEnabled && candidate.type == DocumentType.PDF && extractedPageCount < pageCount
+    val status = if (!ocrEnabled && candidate.type == DocumentType.PDF && indexedChunks.isEmpty()) {
+      ExtractionStatus.METADATA_ONLY
+    } else {
+      ExtractionStatus.INDEXED
+    }
     val nonNullVectors = indexedChunks.mapNotNull { it.vector }
     val docVector = if (nonNullVectors.isNotEmpty()) {
       VectorMath.meanNormalized(nonNullVectors)
@@ -480,11 +673,12 @@ internal constructor(
     }
     val enrichedMetadata = candidate.copy(
       sha256 = sha256,
-      extractionStatus = ExtractionStatus.INDEXED,
+      extractionStatus = status,
       dHash = imageFingerprint?.dHash,
       imageWidthPx = imageFingerprint?.widthPx,
       imageHeightPx = imageFingerprint?.heightPx,
       pageCount = pageCount,
+      hasUnocredPages = hasUnocredPages,
     )
     store.upsertDocument(
       document = IndexedDocument(

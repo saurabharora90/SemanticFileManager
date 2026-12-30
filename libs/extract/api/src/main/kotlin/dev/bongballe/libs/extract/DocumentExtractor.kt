@@ -9,12 +9,15 @@ interface DocumentExtractor {
 
   /**
    * Extracts 1-based [DocumentPage]s from [file]. When [pageRange] is provided, only pages
-   * intersecting that 1-based inclusive range are opened and returned.
+   * intersecting that 1-based inclusive range are opened and returned. Set [ocrEnabled] to `false`
+   * to skip on-device OCR for images and scanned PDF pages while still extracting native text from
+   * digital documents.
    */
   suspend fun extractPages(
     file: File,
     type: DocumentType,
     pageRange: IntRange? = null,
+    ocrEnabled: Boolean = true,
   ): List<DocumentPage>
 
   /**

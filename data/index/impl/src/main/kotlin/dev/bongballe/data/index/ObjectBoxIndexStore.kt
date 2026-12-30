@@ -7,7 +7,9 @@ import dev.bongballe.libs.model.DocumentChunk
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.Dossier
+import dev.bongballe.libs.model.ExtractionStatus
 import dev.bongballe.libs.model.IndexFingerprint
+import dev.bongballe.libs.model.IndexStats
 import dev.bongballe.libs.model.Insight
 import dev.bongballe.libs.model.InsightId
 import dev.bongballe.libs.model.InsightStatus
@@ -407,6 +409,52 @@ internal class ObjectBoxIndexStore private constructor(
       }
       next
     }
+
+  override fun getIndexStats(): IndexStats = boxStore.callInReadTx {
+    val metadataJsons = documentBox.query().build().use { query ->
+      query.property(DocumentEntity_.metadataJson).findStrings()
+    }
+    var indexed = 0
+    var metadataOnly = 0
+    var pendingCamera = 0
+    var pendingOcr = 0
+    var failed = 0
+    for (raw in metadataJsons) {
+      val metadata = json.decodeFromString<DocumentMetadata>(raw)
+      when (metadata.extractionStatus) {
+        ExtractionStatus.INDEXED -> indexed++
+        ExtractionStatus.METADATA_ONLY -> metadataOnly++
+        ExtractionStatus.PENDING -> {
+          if (DefaultDocumentIndexer.isDeferredCameraImage(metadata)) {
+            pendingCamera++
+          } else {
+            pendingOcr++
+          }
+        }
+        ExtractionStatus.FAILED -> failed++
+      }
+    }
+    val insightJsons = insightBox.query().build().use { query ->
+      query.property(InsightEntity_.json).findStrings()
+    }
+    val activeInsights = insightJsons.count { raw ->
+      val insight = json.decodeFromString(Insight.serializer(), raw)
+      insight.status != InsightStatus.DISMISSED && insight.status != InsightStatus.DONE
+    }
+    IndexStats(
+      totalDocumentCount = metadataJsons.size,
+      indexedDocumentCount = indexed,
+      metadataOnlyCount = metadataOnly,
+      pendingCameraCount = pendingCamera,
+      pendingOcrModelCount = pendingOcr,
+      failedDocumentCount = failed,
+      totalChunkCount = chunkBox.count(),
+      dossierCount = dossierBox.count().toInt(),
+      activeInsightCount = activeInsights,
+      indexSizeBytes = boxStore.dbSizeOnDisk.coerceAtLeast(0L),
+      embedderSignature = readFingerprint()?.embedderSignature,
+    )
+  }
 
   override fun clearIndexForReindex() {
     boxStore.runInTx {

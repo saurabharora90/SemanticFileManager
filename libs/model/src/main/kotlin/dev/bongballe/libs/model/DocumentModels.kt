@@ -50,6 +50,7 @@ data class DocumentMetadata(
   val imageHeightPx: Int? = null,
   val pageCount: Int = 0,
   val trashedAtEpochMillis: Long? = null,
+  val hasUnocredPages: Boolean = false,
 ) {
   init {
     require(displayName.isNotBlank()) { "displayName must not be blank." }
