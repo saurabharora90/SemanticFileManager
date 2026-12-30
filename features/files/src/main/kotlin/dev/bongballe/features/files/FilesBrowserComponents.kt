@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -167,10 +168,12 @@ internal fun FoldersLensList(
   onMoreClick: (FileEntryItem) -> Unit,
   onSortSelect: (FilesSortOrder) -> Unit,
   modifier: Modifier = Modifier,
+  listState: LazyListState = rememberLazyListState(),
 ) {
   val motion = MaterialTheme.motionScheme
 
   LazyColumn(
+    state = listState,
     modifier = modifier.fillMaxSize(),
     contentPadding = PaddingValues(
       start = 16.dp,
@@ -191,21 +194,54 @@ internal fun FoldersLensList(
           ),
         )
       }
-      items(folders, key = { "dir:${it.relativePath}" }) { folder ->
-        FolderListRow(
-          item = folder,
-          nowEpochMillis = nowEpochMillis,
-          isSelectionMode = isSelectionMode,
-          isSelected = folder.relativePath in selectedPaths,
-          onClick = { onFolderClick(folder) },
-          onLongClick = { onItemLongClick(folder) },
-          onMoreClick = { onMoreClick(folder) },
-          modifier = Modifier.animateItem(
-            fadeInSpec = motion.defaultEffectsSpec(),
-            placementSpec = motion.defaultSpatialSpec(),
-            fadeOutSpec = motion.defaultEffectsSpec(),
-          ),
-        )
+      if (viewMode == FilesViewMode.LIST) {
+        items(folders, key = { "dir:${it.relativePath}" }) { folder ->
+          FolderListRow(
+            item = folder,
+            nowEpochMillis = nowEpochMillis,
+            isSelectionMode = isSelectionMode,
+            isSelected = folder.relativePath in selectedPaths,
+            onClick = { onFolderClick(folder) },
+            onLongClick = { onItemLongClick(folder) },
+            onMoreClick = { onMoreClick(folder) },
+            modifier = Modifier.animateItem(
+              fadeInSpec = motion.defaultEffectsSpec(),
+              placementSpec = motion.defaultSpatialSpec(),
+              fadeOutSpec = motion.defaultEffectsSpec(),
+            ),
+          )
+        }
+      } else {
+        val folderRows = folders.chunked(2)
+        items(folderRows, key = { pair -> "dir-grid:${pair.joinToString { it.relativePath }}" }) { pair ->
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(IntrinsicSize.Max)
+              .animateItem(
+                fadeInSpec = motion.defaultEffectsSpec(),
+                placementSpec = motion.defaultSpatialSpec(),
+                fadeOutSpec = motion.defaultEffectsSpec(),
+              ),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            pair.forEach { folder ->
+              FolderGridCard(
+                item = folder,
+                nowEpochMillis = nowEpochMillis,
+                isSelectionMode = isSelectionMode,
+                isSelected = folder.relativePath in selectedPaths,
+                onClick = { onFolderClick(folder) },
+                onLongClick = { onItemLongClick(folder) },
+                onMoreClick = { onMoreClick(folder) },
+                modifier = Modifier
+                  .weight(1f)
+                  .fillMaxHeight(),
+              )
+            }
+            if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
+          }
+        }
       }
     }
     if (files.isNotEmpty()) {
@@ -474,12 +510,14 @@ internal fun FolderListRow(
     contentColor = contentColor,
   ) {
     Row(
-      modifier = Modifier.padding(
-        start = 12.dp,
-        end = endPadding,
-        top = 12.dp,
-        bottom = 12.dp,
-      ),
+      modifier = Modifier
+        .padding(
+          start = 12.dp,
+          end = endPadding,
+          top = 12.dp,
+          bottom = 12.dp,
+        )
+        .defaultMinSize(minHeight = 48.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
       AnimatedVisibility(
@@ -543,6 +581,123 @@ internal fun FolderListRow(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
+internal fun FolderGridCard(
+  item: FileEntryItem,
+  nowEpochMillis: Long,
+  onClick: () -> Unit,
+  onMoreClick: () -> Unit,
+  modifier: Modifier = Modifier,
+  isSelectionMode: Boolean = false,
+  isSelected: Boolean = false,
+  onLongClick: () -> Unit = {},
+) {
+  val colors = MaterialTheme.colorScheme
+  val typography = MaterialTheme.typography
+  val motion = MaterialTheme.motionScheme
+  val countLabel = item.childCount?.let { count -> if (count == 1) "1 item" else "$count items" }
+  val dateLabel = formatRelativeDate(item.lastModifiedEpochMillis, nowEpochMillis)
+  val subtitle = listOfNotNull(countLabel, dateLabel).joinToString(" · ")
+  val containerColor by animateColorAsState(
+    targetValue = if (isSelected) colors.primaryContainer else colors.surfaceContainerLow,
+    animationSpec = motion.fastEffectsSpec(),
+    label = "folderGridContainerColor",
+  )
+  val contentColor by animateColorAsState(
+    targetValue = if (isSelected) colors.onPrimaryContainer else colors.onSurface,
+    animationSpec = motion.fastEffectsSpec(),
+    label = "folderGridContentColor",
+  )
+  val subtitleColor by animateColorAsState(
+    targetValue = if (isSelected) colors.onPrimaryContainer.copy(alpha = 0.8f) else colors.onSurfaceVariant,
+    animationSpec = motion.fastEffectsSpec(),
+    label = "folderGridSubtitleColor",
+  )
+  val iconContainerColor by animateColorAsState(
+    targetValue = if (isSelected) colors.primary.copy(alpha = 0.16f) else colors.tertiaryContainer,
+    animationSpec = motion.fastEffectsSpec(),
+    label = "folderGridIconContainerColor",
+  )
+  val iconTint by animateColorAsState(
+    targetValue = if (isSelected) colors.onPrimaryContainer else colors.onTertiaryContainer,
+    animationSpec = motion.fastEffectsSpec(),
+    label = "folderGridIconTint",
+  )
+
+  Surface(
+    modifier = modifier
+      .fillMaxWidth()
+      .clip(MaterialTheme.shapes.largeIncreased)
+      .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+    shape = MaterialTheme.shapes.largeIncreased,
+    color = containerColor,
+    contentColor = contentColor,
+  ) {
+    Column(
+      modifier = Modifier.padding(12.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Box(
+          modifier = Modifier
+            .size(48.dp)
+            .clip(MaterialTheme.shapes.medium)
+            .background(iconContainerColor),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            painter = painterResource(id = R.drawable.ic_files_folder),
+            contentDescription = null,
+            tint = iconTint,
+            modifier = Modifier.size(26.dp),
+          )
+        }
+        AnimatedContent(
+          targetState = isSelectionMode,
+          transitionSpec = {
+            (fadeIn(motion.fastEffectsSpec()) + scaleIn(motion.fastSpatialSpec(), initialScale = 0.6f)) togetherWith
+              (fadeOut(motion.fastEffectsSpec()) + scaleOut(motion.fastSpatialSpec(), targetScale = 0.6f))
+          },
+          label = "folderGridSelectionSlot",
+        ) { selecting ->
+          if (selecting) {
+            Box(modifier = Modifier.size(32.dp), contentAlignment = Alignment.Center) {
+              SelectionCheckIndicator(isSelected = isSelected)
+            }
+          } else {
+            IconButton(onClick = onMoreClick, modifier = Modifier.size(32.dp)) {
+              Icon(
+                painter = painterResource(id = R.drawable.ic_files_more_vert),
+                contentDescription = "More actions for ${item.name}",
+                tint = colors.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
+              )
+            }
+          }
+        }
+      }
+      Text(
+        text = item.name,
+        style = typography.titleSmallEmphasized,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+      )
+      Text(
+        text = subtitle,
+        style = typography.bodySmall,
+        color = subtitleColor,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
+  }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
 internal fun FileListRow(
   item: FileEntryItem,
   nowEpochMillis: Long,
@@ -590,12 +745,14 @@ internal fun FileListRow(
     contentColor = contentColor,
   ) {
     Row(
-      modifier = Modifier.padding(
-        start = 12.dp,
-        end = endPadding,
-        top = 12.dp,
-        bottom = 12.dp,
-      ),
+      modifier = Modifier
+        .padding(
+          start = 12.dp,
+          end = endPadding,
+          top = 12.dp,
+          bottom = 12.dp,
+        )
+        .defaultMinSize(minHeight = 48.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
       AnimatedVisibility(
@@ -732,7 +889,9 @@ internal fun FileGridCard(
           label = "gridSelectionSlot",
         ) { selecting ->
           if (selecting) {
-            SelectionCheckIndicator(isSelected = isSelected)
+            Box(modifier = Modifier.size(32.dp), contentAlignment = Alignment.Center) {
+              SelectionCheckIndicator(isSelected = isSelected)
+            }
           } else {
             IconButton(onClick = onMoreClick, modifier = Modifier.size(32.dp)) {
               Icon(
@@ -934,54 +1093,69 @@ internal fun <T> BucketSummaryList(
         ),
       )
     }
-    items(items, key = { labelOf(it.bucket) }) { summary ->
-      val label = labelOf(summary.bucket)
-      val countText = if (summary.fileCount == 1) "1 file" else "${summary.fileCount} files"
-      Surface(
-        onClick = { onSelect(summary.bucket) },
-        modifier = Modifier
-          .fillMaxWidth()
-          .animateItem(
+    if (items.isEmpty()) {
+      item(key = "empty_buckets") {
+        EmptyStateCard(
+          iconRes = R.drawable.ic_files_folder_outlined,
+          title = "No files found",
+          subtitle = "Files on your device will be grouped by type automatically.",
+          modifier = Modifier.animateItem(
             fadeInSpec = motion.defaultEffectsSpec(),
             placementSpec = motion.defaultSpatialSpec(),
             fadeOutSpec = motion.defaultEffectsSpec(),
           ),
-        shape = MaterialTheme.shapes.largeIncreased,
-        color = colors.surfaceContainerLow,
-        contentColor = colors.onSurface,
-      ) {
-        Row(
-          modifier = Modifier.padding(16.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(14.dp),
+        )
+      }
+    } else {
+      items(items, key = { labelOf(it.bucket) }) { summary ->
+        val label = labelOf(summary.bucket)
+        val countText = if (summary.fileCount == 1) "1 file" else "${summary.fileCount} files"
+        Surface(
+          onClick = { onSelect(summary.bucket) },
+          modifier = Modifier
+            .fillMaxWidth()
+            .animateItem(
+              fadeInSpec = motion.defaultEffectsSpec(),
+              placementSpec = motion.defaultSpatialSpec(),
+              fadeOutSpec = motion.defaultEffectsSpec(),
+            ),
+          shape = MaterialTheme.shapes.largeIncreased,
+          color = colors.surfaceContainerLow,
+          contentColor = colors.onSurface,
         ) {
-          Box(
-            modifier = Modifier
-              .size(44.dp)
-              .clip(MaterialTheme.shapes.medium)
-              .background(colors.secondaryContainer),
-            contentAlignment = Alignment.Center,
+          Row(
+            modifier = Modifier.padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
           ) {
+            Box(
+              modifier = Modifier
+                .size(44.dp)
+                .clip(MaterialTheme.shapes.medium)
+                .background(colors.secondaryContainer),
+              contentAlignment = Alignment.Center,
+            ) {
+              Icon(
+                painter = painterResource(id = iconOf(summary.bucket)),
+                contentDescription = null,
+                tint = colors.onSecondaryContainer,
+                modifier = Modifier.size(22.dp),
+              )
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+              Text(text = label, style = typography.titleMediumEmphasized)
+              Text(
+                text = "$countText · ${formatByteSize(summary.totalBytes)}",
+                style = typography.bodySmall,
+                color = colors.onSurfaceVariant,
+              )
+            }
             Icon(
-              painter = painterResource(id = iconOf(summary.bucket)),
+              painter = painterResource(id = R.drawable.ic_files_chevron_right),
               contentDescription = null,
-              tint = colors.onSecondaryContainer,
-              modifier = Modifier.size(22.dp),
+              tint = colors.onSurfaceVariant,
             )
           }
-          Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(text = label, style = typography.titleMediumEmphasized)
-            Text(
-              text = "$countText · ${formatByteSize(summary.totalBytes)}",
-              style = typography.bodySmall,
-              color = colors.onSurfaceVariant,
-            )
-          }
-          Icon(
-            painter = painterResource(id = R.drawable.ic_files_chevron_right),
-            contentDescription = null,
-            tint = colors.onSurfaceVariant,
-          )
         }
       }
     }
@@ -1228,9 +1402,4 @@ internal fun EmptyStateCard(
   )
 }
 
-internal fun typeBucketIcon(bucket: TypeBucket): Int = when (bucket) {
-  TypeBucket.PDFS -> R.drawable.ic_files_pdf
-  TypeBucket.IMAGES -> R.drawable.ic_files_image
-  TypeBucket.WORD_DOCS -> R.drawable.ic_files_doc
-  TypeBucket.TEXT_NOTES -> R.drawable.ic_files_text
-}
+internal fun typeBucketIcon(bucket: FileTypeCategory): Int = bucket.iconRes

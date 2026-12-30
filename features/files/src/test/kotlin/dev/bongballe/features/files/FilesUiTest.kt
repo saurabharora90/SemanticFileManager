@@ -12,6 +12,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -25,8 +26,10 @@ import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
+import dev.bongballe.libs.model.IndexProgress
 import dev.bongballe.libs.screenshot.setContentWithTheme
 import org.junit.Rule
 import org.junit.Test
@@ -81,6 +84,7 @@ class FilesUiTest {
 
     composeTestRule.onNodeWithContentDescription("More actions for PayStub_Dec2026.pdf").performClick()
     composeTestRule.onNodeWithText("Move to Trash").performClick()
+    composeTestRule.waitForIdle()
     assertThat(trashedItem?.name).isEqualTo("PayStub_Dec2026.pdf")
 
     composeTestRule.onNodeWithText("Trash").performClick()
@@ -111,6 +115,7 @@ class FilesUiTest {
     composeTestRule.onNodeWithText("Copy to...").assertIsDisplayed()
     composeTestRule.onNodeWithText("Folder details").assertIsDisplayed()
     composeTestRule.onNodeWithText("Move to Trash").performClick()
+    composeTestRule.waitForIdle()
 
     assertThat(trashedItem?.name).isEqualTo("Tax Returns")
     assertThat(trashedItem?.isDirectory).isTrue()
@@ -160,6 +165,83 @@ class FilesUiTest {
   }
 
   @Test
+  fun filesContent_longPressPreservesRowHeightsForFoldersAndFiles() {
+    composeTestRule.setContentWithTheme {
+      TestFilesHost()
+    }
+
+    val folderHeightBefore = composeTestRule.onNodeWithText("Tax Returns").getBoundsInRoot().height
+    val fileHeightBefore = composeTestRule.onNodeWithText("Lease_2027_Final.pdf").getBoundsInRoot().height
+
+    composeTestRule.onNodeWithText("Lease_2027_Final.pdf").performTouchInput { longClick() }
+    composeTestRule.waitForIdle()
+
+    val folderHeightAfter = composeTestRule.onNodeWithText("Tax Returns").getBoundsInRoot().height
+    val fileHeightAfter = composeTestRule.onNodeWithText("Lease_2027_Final.pdf").getBoundsInRoot().height
+
+    assertThat(folderHeightAfter).isEqualTo(folderHeightBefore)
+    assertThat(fileHeightAfter).isEqualTo(fileHeightBefore)
+  }
+
+  @Test
+  fun filesContent_foldersGridModeSupportsMoreActionsAndSelection() {
+    composeTestRule.setContentWithTheme {
+      TestFilesHost(
+        initialState = sampleFilesUiState(
+          activeLens = FilesLens.FOLDERS,
+          viewMode = FilesViewMode.GRID,
+        ),
+      )
+    }
+
+    val taxBounds = composeTestRule.onNodeWithText("Tax Returns").getBoundsInRoot()
+    val receiptsBounds = composeTestRule.onNodeWithText("Receipts").getBoundsInRoot()
+    assertThat(taxBounds.top).isEqualTo(receiptsBounds.top)
+    assertThat(receiptsBounds.left.value).isGreaterThan(taxBounds.left.value)
+
+    composeTestRule.onNodeWithContentDescription("More actions for Tax Returns").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Tax Returns").performTouchInput { longClick() }
+    composeTestRule.onNodeWithText("1 selected").assertIsDisplayed()
+  }
+
+  @Test
+  fun filesContent_emptyDossiersWhileIndexingShowsProgressInsteadOfAddPrompt() {
+    val state = sampleFilesUiState(activeLens = FilesLens.DOSSIERS).copy(
+      dossiers = emptyList(),
+      reclaimableBytes = 0L,
+      indexProgress = IndexProgress.Indexing(processedCount = 12, totalCount = 40),
+    )
+
+    composeTestRule.setContentWithTheme {
+      TestFilesHost(initialState = state)
+    }
+
+    composeTestRule.onNodeWithText("Building your dossiers").assertIsDisplayed()
+    composeTestRule.onNodeWithText(
+      "Please wait for indexing to complete while dossiers are populated. " +
+        "You can also check live progress on the Now tab.",
+    ).assertIsDisplayed()
+    composeTestRule.onNodeWithText("Indexing 12 of 40").assertIsDisplayed()
+    composeTestRule.onNodeWithText("No dossiers yet").assertDoesNotExist()
+  }
+
+  @Test
+  fun filesContent_emptyDossiersWhenIdleShowsEmptyState() {
+    val state = sampleFilesUiState(activeLens = FilesLens.DOSSIERS).copy(
+      dossiers = emptyList(),
+      reclaimableBytes = 0L,
+      indexProgress = IndexProgress.Idle,
+    )
+
+    composeTestRule.setContentWithTheme {
+      TestFilesHost(initialState = state)
+    }
+
+    composeTestRule.onNodeWithText("No dossiers yet").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Building your dossiers").assertDoesNotExist()
+  }
+
+  @Test
   fun filesContent_opensDossiersBentoAndDetailWithFilterAndPin() {
     var pinToggled = false
     var askClicked = false
@@ -179,11 +261,45 @@ class FilesUiTest {
     composeTestRule.onNodeWithText("Apartment").performClick()
     composeTestRule.onNodeWithText("4 files across 3 folders · Zero files moved").assertIsDisplayed()
     composeTestRule.onNodeWithText("Add to calendar").assertIsDisplayed()
+    val inChipRow = androidx.compose.ui.test.hasAnyAncestor(
+      SemanticsMatcher.keyIsDefined(SemanticsProperties.HorizontalScrollAxisRange),
+    )
+    composeTestRule.onNode(hasText("All (4)") and inChipRow).assertIsDisplayed()
+    composeTestRule.onNode(hasText("PDFs") and inChipRow).assertIsDisplayed()
+    composeTestRule.onNode(hasText("Images") and inChipRow).assertIsDisplayed()
+    composeTestRule.onNode(hasText("Download") and inChipRow).assertDoesNotExist()
+    composeTestRule.onNode(hasText("WhatsApp") and inChipRow).assertDoesNotExist()
     composeTestRule.onNodeWithContentDescription("Unpin dossier").performClick()
     assertThat(pinToggled).isTrue()
 
     composeTestRule.onNodeWithText("Ask about Apartment...").performClick()
     assertThat(askClicked).isTrue()
+  }
+
+  @Test
+  fun filesContent_dossierDetailHidesFilterRowWhenOnlyOneTypeAndOneSource() {
+    val singleTypeFiles = sampleFiles().filter { it.name.endsWith(".pdf") }
+    val singleDossier = DossierCardUiModel(
+      id = "dos-single",
+      name = "Leases",
+      isPinned = false,
+      fileCount = singleTypeFiles.size,
+      folderCount = 1,
+      sourceLabels = listOf("Download"),
+      deadline = null,
+      files = singleTypeFiles,
+    )
+    val state = sampleFilesUiState(
+      activeLens = FilesLens.DOSSIERS,
+      activeDossierId = "dos-single",
+    ).copy(dossiers = listOf(singleDossier))
+
+    composeTestRule.setContentWithTheme {
+      TestFilesHost(initialState = state)
+    }
+
+    composeTestRule.onNodeWithText("All (${singleTypeFiles.size})").assertDoesNotExist()
+    composeTestRule.onNodeWithText("PDFs").assertDoesNotExist()
   }
 
   @Test

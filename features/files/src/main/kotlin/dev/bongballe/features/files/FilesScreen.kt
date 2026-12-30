@@ -3,6 +3,9 @@ package dev.bongballe.features.files
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.expandHorizontally
@@ -35,6 +38,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SheetState
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -44,7 +48,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -60,9 +66,11 @@ import dev.bongballe.libs.design.SfmFilterChipDefaults
 import dev.bongballe.libs.design.SfmModalBottomSheet
 import dev.bongballe.libs.design.SfmTopBar
 import dev.bongballe.libs.design.SfmTopBarDefaults
+import dev.bongballe.libs.design.rememberSfmBottomSheetState
 import dev.bongballe.libs.model.DocumentId
 import dev.zacsweers.metrox.viewmodel.metroViewModel
 import java.io.File
+import kotlinx.coroutines.launch
 
 @Composable
 fun FilesScreen(
@@ -232,7 +240,7 @@ internal fun FilesContent(
   onBatchMove: () -> Unit,
   onBatchCopy: () -> Unit,
   onBatchTrash: () -> Unit,
-  onTypeSelect: (TypeBucket?) -> Unit,
+  onTypeSelect: (FileTypeCategory?) -> Unit,
   onReviewReclaimable: () -> Unit,
   onDossierClick: (DossierCardUiModel) -> Unit,
   onDossierBack: () -> Unit,
@@ -276,123 +284,111 @@ internal fun FilesContent(
   val dossiersListState = rememberLazyListState()
   val typesSummaryListState = rememberLazyListState()
   val trashListState = rememberLazyListState()
+  val folderListStates = remember { mutableMapOf<String, LazyListState>() }
 
-  Box(modifier = modifier.fillMaxSize()) {
-    AnimatedContent(
-      targetState = activeDossier,
-      contentKey = { it?.id },
-      transitionSpec = {
-        val enteringDetail = targetState != null && initialState == null
-        val exitingDetail = targetState == null && initialState != null
-        when {
-          enteringDetail -> (
-            fadeIn(motion.defaultEffectsSpec()) +
-              slideInHorizontally(motion.defaultSpatialSpec()) { it / 5 } +
-              scaleIn(motion.defaultSpatialSpec(), initialScale = 0.96f)
-            ) togetherWith (
-            fadeOut(motion.fastEffectsSpec()) +
-              slideOutHorizontally(motion.defaultSpatialSpec()) { -it / 10 }
-            )
-          exitingDetail -> (
-            fadeIn(motion.defaultEffectsSpec()) +
-              slideInHorizontally(motion.defaultSpatialSpec()) { -it / 10 }
-            ) togetherWith (
-            fadeOut(motion.fastEffectsSpec()) +
-              slideOutHorizontally(motion.defaultSpatialSpec()) { it / 5 } +
-              scaleOut(motion.defaultSpatialSpec(), targetScale = 0.96f)
-            )
-          else -> fadeIn(motion.defaultEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec())
+  SharedTransitionLayout(modifier = modifier.fillMaxSize()) {
+    Box(modifier = Modifier.fillMaxSize()) {
+      AnimatedContent(
+        targetState = activeDossier,
+        contentKey = { it?.id },
+        transitionSpec = {
+          fadeIn(motion.defaultEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec())
+        },
+        label = "dossierDetailTransition",
+      ) { targetDossier ->
+        if (targetDossier != null) {
+          DossierDetailContent(
+            dossier = targetDossier,
+            activeFilter = state.activeDossierFilter,
+            selectedPaths = state.selectedPaths,
+            isSelectionMode = state.isSelectionMode,
+            allVisibleSelected = allVisibleSelected,
+            nowEpochMillis = state.nowEpochMillis,
+            contentPadding = contentPadding,
+            onBack = onDossierBack,
+            onTogglePin = onDossierTogglePin,
+            onRenameClick = onDossierRenameClick,
+            onFilterSelect = onDossierFilterSelect,
+            onAddToCalendar = onDossierAddToCalendar,
+            onFileClick = onFileClick,
+            onFileLongClick = onItemLongClick,
+            onMoreClick = onMoreClick,
+            onClearSelection = onClearSelection,
+            onToggleSelectAll = onToggleSelectAll,
+            onAskAboutDossier = onAskAboutDossier,
+            sharedTransitionScope = this@SharedTransitionLayout,
+            animatedVisibilityScope = this@AnimatedContent,
+          )
+        } else {
+          FilesMainColumn(
+            state = state,
+            allVisibleSelected = allVisibleSelected,
+            contentPadding = contentPadding,
+            dossiersListState = dossiersListState,
+            typesSummaryListState = typesSummaryListState,
+            trashListState = trashListState,
+            folderListStateFor = { path -> folderListStates.getOrPut(path) { LazyListState() } },
+            onOpenSettings = onOpenSettings,
+            onLensSelect = onLensSelect,
+            onToggleViewMode = onToggleViewMode,
+            onSortSelect = onSortSelect,
+            onBreadcrumbClick = onBreadcrumbClick,
+            onFolderClick = onFolderClick,
+            onFileClick = onFileClick,
+            onItemLongClick = onItemLongClick,
+            onMoreClick = onMoreClick,
+            onClearSelection = onClearSelection,
+            onToggleSelectAll = onToggleSelectAll,
+            onTypeSelect = onTypeSelect,
+            onReviewReclaimable = onReviewReclaimable,
+            onDossierClick = onDossierClick,
+            onEmptyTrashRequest = onEmptyTrashRequest,
+            onRestoreTrash = onRestoreTrash,
+            sharedTransitionScope = this@SharedTransitionLayout,
+            animatedVisibilityScope = this@AnimatedContent,
+          )
         }
-      },
-      label = "dossierDetailTransition",
-    ) { targetDossier ->
-      if (targetDossier != null) {
-        DossierDetailContent(
-          dossier = targetDossier,
-          activeFilter = state.activeDossierFilter,
-          selectedPaths = state.selectedPaths,
-          isSelectionMode = state.isSelectionMode,
-          allVisibleSelected = allVisibleSelected,
-          nowEpochMillis = state.nowEpochMillis,
-          contentPadding = contentPadding,
-          onBack = onDossierBack,
-          onTogglePin = onDossierTogglePin,
-          onRenameClick = onDossierRenameClick,
-          onFilterSelect = onDossierFilterSelect,
-          onAddToCalendar = onDossierAddToCalendar,
-          onFileClick = onFileClick,
-          onFileLongClick = onItemLongClick,
-          onMoreClick = onMoreClick,
-          onClearSelection = onClearSelection,
-          onToggleSelectAll = onToggleSelectAll,
-          onAskAboutDossier = onAskAboutDossier,
-        )
-      } else {
-        FilesMainColumn(
-          state = state,
-          allVisibleSelected = allVisibleSelected,
-          contentPadding = contentPadding,
-          dossiersListState = dossiersListState,
-          typesSummaryListState = typesSummaryListState,
-          trashListState = trashListState,
-          onOpenSettings = onOpenSettings,
-          onLensSelect = onLensSelect,
-          onToggleViewMode = onToggleViewMode,
-          onSortSelect = onSortSelect,
-          onBreadcrumbClick = onBreadcrumbClick,
-          onFolderClick = onFolderClick,
-          onFileClick = onFileClick,
-          onItemLongClick = onItemLongClick,
-          onMoreClick = onMoreClick,
-          onClearSelection = onClearSelection,
-          onToggleSelectAll = onToggleSelectAll,
-          onTypeSelect = onTypeSelect,
-          onReviewReclaimable = onReviewReclaimable,
-          onDossierClick = onDossierClick,
-          onEmptyTrashRequest = onEmptyTrashRequest,
-          onRestoreTrash = onRestoreTrash,
+      }
+
+      AnimatedVisibility(
+        visible = state.isSelectionMode,
+        enter = fadeIn(motion.fastEffectsSpec()) +
+          slideInVertically(motion.defaultSpatialSpec()) { it } +
+          scaleIn(motion.defaultSpatialSpec(), initialScale = 0.92f),
+        exit = fadeOut(motion.fastEffectsSpec()) +
+          slideOutVertically(motion.fastSpatialSpec()) { it } +
+          scaleOut(motion.fastSpatialSpec(), targetScale = 0.92f),
+        modifier = Modifier
+          .align(Alignment.BottomCenter)
+          .padding(bottom = contentPadding.calculateBottomPadding() + 14.dp),
+        label = "multiSelectToolbar",
+      ) {
+        MultiSelectFloatingToolbar(
+          hasSelectedFiles = state.hasSelectedFiles,
+          canTrashSelected = state.hasTrashableSelection,
+          onShareClick = onBatchShare,
+          onMoveClick = onBatchMove,
+          onCopyClick = onBatchCopy,
+          onTrashClick = onBatchTrash,
         )
       }
-    }
 
-    AnimatedVisibility(
-      visible = state.isSelectionMode,
-      enter = fadeIn(motion.fastEffectsSpec()) +
-        slideInVertically(motion.defaultSpatialSpec()) { it } +
-        scaleIn(motion.defaultSpatialSpec(), initialScale = 0.92f),
-      exit = fadeOut(motion.fastEffectsSpec()) +
-        slideOutVertically(motion.fastSpatialSpec()) { it } +
-        scaleOut(motion.fastSpatialSpec(), targetScale = 0.92f),
-      modifier = Modifier
-        .align(Alignment.BottomCenter)
-        .padding(bottom = contentPadding.calculateBottomPadding() + 14.dp),
-      label = "multiSelectToolbar",
-    ) {
-      MultiSelectFloatingToolbar(
-        hasSelectedFiles = state.hasSelectedFiles,
-        canTrashSelected = state.hasTrashableSelection,
-        onShareClick = onBatchShare,
-        onMoveClick = onBatchMove,
-        onCopyClick = onBatchCopy,
-        onTrashClick = onBatchTrash,
+      val snackbarBottomPadding by animateDpAsState(
+        targetValue = if (state.isSelectionMode) {
+          contentPadding.calculateBottomPadding() + 88.dp
+        } else {
+          contentPadding.calculateBottomPadding() + 8.dp
+        },
+        animationSpec = motion.defaultSpatialSpec(),
+        label = "snackbarBottomPadding",
+      )
+      SnackbarHost(
+        hostState = snackbarHostState,
+        modifier = Modifier
+          .align(Alignment.BottomCenter)
+          .padding(bottom = snackbarBottomPadding, start = 16.dp, end = 16.dp),
       )
     }
-
-    val snackbarBottomPadding by animateDpAsState(
-      targetValue = if (state.isSelectionMode) {
-        contentPadding.calculateBottomPadding() + 88.dp
-      } else {
-        contentPadding.calculateBottomPadding() + 8.dp
-      },
-      animationSpec = motion.defaultSpatialSpec(),
-      label = "snackbarBottomPadding",
-    )
-    SnackbarHost(
-      hostState = snackbarHostState,
-      modifier = Modifier
-        .align(Alignment.BottomCenter)
-        .padding(bottom = snackbarBottomPadding, start = 16.dp, end = 16.dp),
-    )
   }
 
   FilesModalHosts(
@@ -424,6 +420,13 @@ internal fun FilesContent(
   )
 }
 
+private data class FolderPageSnapshot(
+  val path: String,
+  val depth: Int,
+  val folders: List<FileEntryItem>,
+  val files: List<FileEntryItem>,
+)
+
 @Composable
 private fun FilesMainColumn(
   state: FilesUiState,
@@ -432,6 +435,7 @@ private fun FilesMainColumn(
   dossiersListState: LazyListState,
   typesSummaryListState: LazyListState,
   trashListState: LazyListState,
+  folderListStateFor: (String) -> LazyListState,
   onOpenSettings: () -> Unit,
   onLensSelect: (FilesLens) -> Unit,
   onToggleViewMode: () -> Unit,
@@ -443,11 +447,13 @@ private fun FilesMainColumn(
   onMoreClick: (FileEntryItem) -> Unit,
   onClearSelection: () -> Unit,
   onToggleSelectAll: () -> Unit,
-  onTypeSelect: (TypeBucket?) -> Unit,
+  onTypeSelect: (FileTypeCategory?) -> Unit,
   onReviewReclaimable: () -> Unit,
   onDossierClick: (DossierCardUiModel) -> Unit,
   onEmptyTrashRequest: () -> Unit,
   onRestoreTrash: (TrashedEntryItem) -> Unit,
+  sharedTransitionScope: SharedTransitionScope? = null,
+  animatedVisibilityScope: AnimatedVisibilityScope? = null,
 ) {
   val motion = MaterialTheme.motionScheme
   val listBottomPadding = if (state.isSelectionMode) {
@@ -524,6 +530,12 @@ private fun FilesMainColumn(
     ) { lens ->
       when (lens) {
         FilesLens.FOLDERS -> {
+          val folderPage = FolderPageSnapshot(
+            path = state.currentDirectory?.path.orEmpty(),
+            depth = state.breadcrumbs.size,
+            folders = state.folders,
+            files = state.files,
+          )
           Column(
             modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -533,22 +545,52 @@ private fun FilesMainColumn(
               freeSpaceLabel = state.freeSpaceLabel,
               onBreadcrumbClick = onBreadcrumbClick,
             )
-            FoldersLensList(
-              folders = state.folders,
-              files = state.files,
-              viewMode = state.viewMode,
-              sortOrder = state.sortOrder,
-              selectedPaths = state.selectedPaths,
-              isSelectionMode = state.isSelectionMode,
-              nowEpochMillis = state.nowEpochMillis,
-              bottomContentPadding = listBottomPadding,
-              onFolderClick = onFolderClick,
-              onFileClick = onFileClick,
-              onItemLongClick = onItemLongClick,
-              onMoreClick = onMoreClick,
-              onSortSelect = onSortSelect,
+            AnimatedContent(
+              targetState = folderPage,
+              contentKey = { it.path },
+              transitionSpec = {
+                val drillingIn = targetState.depth > initialState.depth
+                val goingBack = targetState.depth < initialState.depth
+                when {
+                  drillingIn -> (
+                    fadeIn(motion.defaultEffectsSpec()) +
+                      slideInHorizontally(motion.defaultSpatialSpec()) { it / 5 }
+                    ) togetherWith (
+                    fadeOut(motion.fastEffectsSpec()) +
+                      slideOutHorizontally(motion.defaultSpatialSpec()) { -it / 5 }
+                    )
+                  goingBack -> (
+                    fadeIn(motion.defaultEffectsSpec()) +
+                      slideInHorizontally(motion.defaultSpatialSpec()) { -it / 5 }
+                    ) togetherWith (
+                    fadeOut(motion.fastEffectsSpec()) +
+                      slideOutHorizontally(motion.defaultSpatialSpec()) { it / 5 }
+                    )
+                  else -> fadeIn(motion.defaultEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec())
+                }
+              },
               modifier = Modifier.weight(1f),
-            )
+              label = "foldersDrilldown",
+            ) { page ->
+              val listState = remember(page.path) { folderListStateFor(page.path) }
+              FoldersLensList(
+                folders = page.folders,
+                files = page.files,
+                viewMode = state.viewMode,
+                sortOrder = state.sortOrder,
+                selectedPaths = state.selectedPaths,
+                isSelectionMode = state.isSelectionMode,
+                nowEpochMillis = state.nowEpochMillis,
+                bottomContentPadding = listBottomPadding,
+                onFolderClick = onFolderClick,
+                onFileClick = onFileClick,
+                onItemLongClick = onItemLongClick,
+                onMoreClick = onMoreClick,
+                onSortSelect = onSortSelect,
+                listState = listState,
+                modifier = Modifier.fillMaxSize(),
+              )
+            }
           }
         }
         FilesLens.DOSSIERS -> {
@@ -559,6 +601,9 @@ private fun FilesMainColumn(
             onReviewReclaimable = onReviewReclaimable,
             onDossierClick = onDossierClick,
             listState = dossiersListState,
+            indexProgress = state.indexProgress,
+            sharedTransitionScope = sharedTransitionScope,
+            animatedVisibilityScope = animatedVisibilityScope,
             modifier = Modifier.fillMaxSize(),
           )
         }
@@ -585,6 +630,27 @@ private fun FilesMainColumn(
             listState = trashListState,
             modifier = Modifier.fillMaxSize(),
           )
+        }
+      }
+    }
+  }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun rememberSheetDismissRunner(
+  key: Any?,
+  sheetState: SheetState,
+): (() -> Unit) -> Unit {
+  val scope = rememberCoroutineScope()
+  var isDismissing by remember(key) { mutableStateOf(false) }
+  return remember(key, sheetState, scope) {
+    { afterHide ->
+      if (!isDismissing) {
+        isDismissing = true
+        scope.launch {
+          sheetState.hide()
+          afterHide()
         }
       }
     }
@@ -621,20 +687,22 @@ private fun FilesModalHosts(
   onEmptyTrashDismiss: () -> Unit,
 ) {
   state.actionSheetItem?.let { item ->
-    SfmModalBottomSheet(onDismissRequest = onDismissActionSheet) {
+    val sheetState = rememberSfmBottomSheetState()
+    val dismissThen = rememberSheetDismissRunner(item.relativePath, sheetState)
+    SfmModalBottomSheet(onDismissRequest = onDismissActionSheet, sheetState = sheetState) {
       FileActionSheetContent(
         item = item,
         nowEpochMillis = state.nowEpochMillis,
-        onShareCleanClick = { onSheetShareClean(item) },
-        onShareClick = { onSheetShare(item) },
-        onRenameClick = { onSheetRename(item) },
-        onMoveClick = { onSheetMove(item) },
-        onCopyClick = { onSheetCopy(item) },
-        onAddToDossierClick = { onSheetAddToDossier(item) },
-        onDetailsClick = { onSheetDetails(item) },
-        onTrashClick = { onSheetTrash(item) },
+        onShareCleanClick = { dismissThen { onSheetShareClean(item) } },
+        onShareClick = { dismissThen { onSheetShare(item) } },
+        onRenameClick = { dismissThen { onSheetRename(item) } },
+        onMoveClick = { dismissThen { onSheetMove(item) } },
+        onCopyClick = { dismissThen { onSheetCopy(item) } },
+        onAddToDossierClick = { dismissThen { onSheetAddToDossier(item) } },
+        onDetailsClick = { dismissThen { onSheetDetails(item) } },
+        onTrashClick = { dismissThen { onSheetTrash(item) } },
         onRemoveFromDossierClick = if (state.activeDossier != null) {
-          { onSheetRemoveFromDossier(item) }
+          { dismissThen { onSheetRemoveFromDossier(item) } }
         } else {
           null
         },
@@ -643,25 +711,32 @@ private fun FilesModalHosts(
   }
 
   state.folderPicker?.let { picker ->
-    SfmModalBottomSheet(onDismissRequest = onPickerDismiss) {
+    val sheetState = rememberSfmBottomSheetState()
+    val dismissThen = rememberSheetDismissRunner(
+      picker.mode to picker.sources.map { it.relativePath },
+      sheetState,
+    )
+    SfmModalBottomSheet(onDismissRequest = onPickerDismiss, sheetState = sheetState) {
       FolderPickerSheetContent(
         picker = picker,
         onNavigateUp = onPickerNavigateUp,
         onOpenFolder = onPickerOpenFolder,
-        onConfirm = onPickerConfirm,
-        onDismiss = onPickerDismiss,
+        onConfirm = { dismissThen(onPickerConfirm) },
+        onDismiss = { dismissThen(onPickerDismiss) },
       )
     }
   }
 
   state.addToDossierTarget?.let { target ->
-    SfmModalBottomSheet(onDismissRequest = onAddToDossierDismiss) {
+    val sheetState = rememberSfmBottomSheetState()
+    val dismissThen = rememberSheetDismissRunner(target.relativePath, sheetState)
+    SfmModalBottomSheet(onDismissRequest = onAddToDossierDismiss, sheetState = sheetState) {
       AddToDossierSheetContent(
         item = target,
         dossiers = state.dossiers,
-        onAddToExisting = { dossierId -> onAddToExistingDossier(dossierId, target) },
-        onCreateNew = { name -> onCreateDossierWithItem(name, target) },
-        onDismiss = onAddToDossierDismiss,
+        onAddToExisting = { dossierId -> dismissThen { onAddToExistingDossier(dossierId, target) } },
+        onCreateNew = { name -> dismissThen { onCreateDossierWithItem(name, target) } },
+        onDismiss = { dismissThen(onAddToDossierDismiss) },
       )
     }
   }
@@ -775,7 +850,7 @@ private fun LensChipRow(
 private fun TypesLensSection(
   state: FilesUiState,
   contentPadding: PaddingValues,
-  onTypeSelect: (TypeBucket?) -> Unit,
+  onTypeSelect: (FileTypeCategory?) -> Unit,
   onFileClick: (FileEntryItem) -> Unit,
   onItemLongClick: (FileEntryItem) -> Unit,
   onMoreClick: (FileEntryItem) -> Unit,

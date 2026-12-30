@@ -2,6 +2,7 @@ package dev.bongballe.features.files
 
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentType
+import dev.bongballe.libs.model.IndexProgress
 import dev.bongballe.libs.model.TrashedDocument
 import java.io.File
 
@@ -23,21 +24,24 @@ enum class FilesSortOrder(val label: String) {
   LARGEST("Largest"),
 }
 
-enum class TypeBucket(val label: String, val documentTypes: Set<DocumentType>) {
-  PDFS("PDFs", setOf(DocumentType.PDF)),
-  IMAGES("Images", setOf(DocumentType.IMAGE)),
-  WORD_DOCS("Word Docs", setOf(DocumentType.DOCX)),
-  TEXT_NOTES("Text & Notes", setOf(DocumentType.TEXT, DocumentType.MARKDOWN)),
-}
+sealed interface DossierFilter {
+  val id: String
+  val label: String
 
-enum class DossierFilter(val label: String) {
-  ALL("All"),
-  PDFS("PDFs"),
-  IMAGES("Images"),
-  DOWNLOADS("Downloads"),
-  DOCUMENTS("Documents"),
-  WHATSAPP("WhatsApp"),
-  SCREENSHOTS("Screenshots"),
+  data object All : DossierFilter {
+    override val id: String = "all"
+    override val label: String = "All"
+  }
+
+  data class ByType(val category: FileTypeCategory) : DossierFilter {
+    override val id: String = "type:${category.name}"
+    override val label: String = category.label
+  }
+
+  data class BySource(val sourceLabel: String) : DossierFilter {
+    override val id: String = "source:$sourceLabel"
+    override val label: String = sourceLabel
+  }
 }
 
 data class BreadcrumbSegment(val label: String, val directory: File)
@@ -113,17 +117,18 @@ data class FilesUiState(
   val freeSpaceLabel: String = "",
   val folders: List<FileEntryItem> = emptyList(),
   val files: List<FileEntryItem> = emptyList(),
-  val typeSummaries: List<BucketSummary<TypeBucket>> = emptyList(),
-  val selectedType: TypeBucket? = null,
+  val typeSummaries: List<BucketSummary<FileTypeCategory>> = emptyList(),
+  val selectedType: FileTypeCategory? = null,
   val typeFiles: List<FileEntryItem> = emptyList(),
   val trashedItems: List<TrashedEntryItem> = emptyList(),
   val totalTrashBytes: Long = 0L,
   val dossiers: List<DossierCardUiModel> = emptyList(),
   val reclaimableBytes: Long = 0L,
   val activeDossierId: String? = null,
-  val activeDossierFilter: DossierFilter = DossierFilter.ALL,
+  val activeDossierFilter: DossierFilter = DossierFilter.All,
   val selectedPaths: Set<String> = emptySet(),
   val isLoading: Boolean = true,
+  val indexProgress: IndexProgress = IndexProgress.Idle,
   val actionSheetItem: FileEntryItem? = null,
   val renameTarget: FileEntryItem? = null,
   val detailsTarget: FileEntryItem? = null,
@@ -137,6 +142,9 @@ data class FilesUiState(
   val isSelectionMode: Boolean
     get() = selectedPaths.isNotEmpty()
 
+  val isIndexingActive: Boolean
+    get() = indexProgress is IndexProgress.Scanning || indexProgress is IndexProgress.Indexing
+
   val activeDossier: DossierCardUiModel?
     get() = activeDossierId?.let { id -> dossiers.firstOrNull { it.id == id } }
 
@@ -145,7 +153,12 @@ data class FilesUiState(
 
   val visibleSelectableItems: List<FileEntryItem>
     get() = when {
-      activeDossier != null -> filterDossierFiles(activeDossier!!.files, activeDossierFilter)
+      activeDossier != null -> {
+        val dossier = activeDossier!!
+        val available = availableDossierFilters(dossier.files)
+        val effectiveFilter = if (activeDossierFilter in available) activeDossierFilter else DossierFilter.All
+        filterDossierFiles(dossier.files, effectiveFilter)
+      }
       activeLens == FilesLens.FOLDERS -> folders + files
       activeLens == FilesLens.TYPES && selectedType != null -> typeFiles
       else -> emptyList()
@@ -182,15 +195,35 @@ data class FilesUiState(
     }
 }
 
+internal fun availableDossierFilters(files: List<FileEntryItem>): List<DossierFilter> {
+  val filters = mutableListOf<DossierFilter>(DossierFilter.All)
+  val typeCounts = files.groupingBy { FileTypeCategory.resolve(it.name, it.documentType) }.eachCount()
+  if (typeCounts.size > 1) {
+    typeCounts.entries
+      .sortedWith(compareByDescending<Map.Entry<FileTypeCategory, Int>> { it.value }.thenBy { it.key.label })
+      .forEach { (category, _) -> filters.add(DossierFilter.ByType(category)) }
+  }
+  val sourceCounts = files
+    .map { it.parentLabel.trim() }
+    .filter { it.isNotEmpty() }
+    .groupingBy { it }
+    .eachCount()
+  if (sourceCounts.size > 1) {
+    sourceCounts.entries
+      .sortedWith(
+        compareByDescending<Map.Entry<String, Int>> { it.value }
+          .thenBy(String.CASE_INSENSITIVE_ORDER) { it.key },
+      )
+      .forEach { (source, _) -> filters.add(DossierFilter.BySource(source)) }
+  }
+  return filters
+}
+
 internal fun filterDossierFiles(
   files: List<FileEntryItem>,
   filter: DossierFilter,
 ): List<FileEntryItem> = when (filter) {
-  DossierFilter.ALL -> files
-  DossierFilter.PDFS -> files.filter { it.documentType == DocumentType.PDF }
-  DossierFilter.IMAGES -> files.filter { it.documentType == DocumentType.IMAGE }
-  DossierFilter.DOWNLOADS -> files.filter { it.relativePath.startsWith("Download/", ignoreCase = true) }
-  DossierFilter.DOCUMENTS -> files.filter { it.relativePath.startsWith("Documents/", ignoreCase = true) }
-  DossierFilter.WHATSAPP -> files.filter { it.relativePath.contains("whatsapp", ignoreCase = true) }
-  DossierFilter.SCREENSHOTS -> files.filter { it.relativePath.contains("Screenshots/", ignoreCase = true) }
+  DossierFilter.All -> files
+  is DossierFilter.ByType -> files.filter { FileTypeCategory.resolve(it.name, it.documentType) == filter.category }
+  is DossierFilter.BySource -> files.filter { it.parentLabel.trim().equals(filter.sourceLabel, ignoreCase = true) }
 }

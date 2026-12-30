@@ -10,19 +10,21 @@ import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.unit.dp
 
 @OptIn(ExperimentalMaterial3Api::class)
 private val DefaultEnabledSheetValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
 
 /**
- * Remembers a [SheetState] configured to open directly at [SheetValue.Expanded] by default so
- * primary actions stay immediately visible without requiring a second drag gesture.
+ * Remembers a [SheetState] that starts [SheetValue.Hidden] at runtime so Material 3 animates it
+ * straight to [SheetValue.Expanded] (skipping the partially expanded state), while starting
+ * [SheetValue.Expanded] in inspection/preview mode.
  */
 @ExperimentalMaterial3Api
 @Composable
 fun rememberSfmBottomSheetState(
-  initialValue: SheetValue = SheetValue.Expanded,
+  initialValue: SheetValue = if (LocalInspectionMode.current) SheetValue.Expanded else SheetValue.Hidden,
   enabledValues: Set<SheetValue> = DefaultEnabledSheetValues,
   confirmValueChange: (SheetValue) -> Boolean = { true },
 ): SheetState = rememberBottomSheetState(
@@ -32,8 +34,9 @@ fun rememberSfmBottomSheetState(
 )
 
 /**
- * Shared modal bottom sheet that opens directly at [SheetValue.Expanded] by default so primary
- * actions stay immediately visible without requiring a second drag gesture.
+ * Shared modal bottom sheet that animates directly from [SheetValue.Hidden] to
+ * [SheetValue.Expanded] at runtime so primary actions stay immediately visible without requiring a
+ * second drag gesture, while starting [SheetValue.Expanded] in inspection/preview mode.
  */
 @ExperimentalMaterial3Api
 @Composable
