@@ -1,5 +1,6 @@
 package dev.bongballe.data.embedding
 
+import android.os.RemoteException
 import com.google.mlkit.genai.common.FeatureStatus
 import com.google.mlkit.genai.common.GenAiException
 import com.google.mlkit.genai.embedding.Content
@@ -98,6 +99,64 @@ class MlKitGenAiEmbedder internal constructor(
     } catch (t: Throwable) {
       logcat(LogPriority.WARN) { "ML Kit GenAI embedding availability check failed: ${t.asLog()}" }
       false
+    }
+  }
+
+  override suspend fun checkStatus(): EmbedderStatus = withContext(ioContext) {
+    val current: ModelState = state.get()
+    when (current) {
+      is ModelState.Ready -> {
+        if (!isModelDeprecated(current.loaded.model)) {
+          return@withContext EmbedderStatus.Ready(current.loaded.descriptor)
+        }
+      }
+      is ModelState.Acquiring -> {
+        if (current.allowDownload) {
+          return@withContext EmbedderStatus.Downloading
+        }
+      }
+      ModelState.Empty -> Unit
+    }
+
+    var models: List<EmbeddingModel> = emptyList()
+    try {
+      models = modelsProvider()
+      val selected = selectPreferredModel(models) ?: return@withContext EmbedderStatus.Unavailable
+      when (val status = selected.checkStatus()) {
+        FeatureStatus.AVAILABLE -> {
+          val supportedDimensions = selected.getMetadata()?.supportedOutputDimensions.orEmpty()
+          if (supportedDimensions.isNotEmpty() && targetDimension !in supportedDimensions) {
+            EmbedderStatus.Unavailable
+          } else {
+            EmbedderStatus.Ready(
+              EmbedderDescriptor(
+                modelSignature = selected.getModelSignature(),
+                dimension = targetDimension,
+              ),
+            )
+          }
+        }
+        FeatureStatus.DOWNLOADABLE -> EmbedderStatus.DownloadPending
+        FeatureStatus.DOWNLOADING -> EmbedderStatus.Downloading
+        FeatureStatus.UNAVAILABLE -> EmbedderStatus.Unavailable
+        else -> EmbedderStatus.TransientError()
+      }
+    } catch (ce: CancellationException) {
+      throw ce
+    } catch (_: EmbeddingQuotaExceededException) {
+      EmbedderStatus.QuotaExceeded
+    } catch (e: GenAiException) {
+      val translated = translateGenAiException(e)
+      when {
+        translated is EmbeddingQuotaExceededException -> EmbedderStatus.QuotaExceeded
+        isPermanentErrorCode(e.errorCode) -> EmbedderStatus.Unavailable
+        else -> EmbedderStatus.TransientError(translated)
+      }
+    } catch (e: RemoteException) {
+      logcat(LogPriority.WARN) { "ML Kit GenAI embedding status probe failed: ${e.asLog()}" }
+      EmbedderStatus.TransientError(e)
+    } finally {
+      models.forEach { it.closeQuietly() }
     }
   }
 

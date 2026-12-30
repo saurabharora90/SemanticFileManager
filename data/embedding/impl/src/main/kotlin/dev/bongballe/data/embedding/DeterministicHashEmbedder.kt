@@ -24,6 +24,8 @@ class DeterministicHashEmbedder(val dimension: Int = DEFAULT_DIMENSION) : TextEm
   override suspend fun resolveDescriptor(allowDownload: Boolean): EmbedderResolution =
     EmbedderResolution.Ready(descriptor)
 
+  override suspend fun checkStatus(): EmbedderStatus = EmbedderStatus.Ready(descriptor)
+
   override suspend fun isAvailable(): Boolean = true
 
   override suspend fun embed(text: String, task: EmbeddingTask, title: String?): FloatArray {

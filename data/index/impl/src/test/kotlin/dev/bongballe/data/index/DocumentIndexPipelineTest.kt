@@ -12,13 +12,17 @@ import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.Dossier
 import dev.bongballe.libs.model.Insight
 import java.io.File
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -867,7 +871,10 @@ class DocumentIndexPipelineTest {
           dev.bongballe.libs.model.DocumentPage(2, "Scanned page two"),
         )
       } else {
-        listOf(dev.bongballe.libs.model.DocumentPage(1, "Digital page one"))
+        listOf(
+          dev.bongballe.libs.model.DocumentPage(1, "Digital page one"),
+          dev.bongballe.libs.model.DocumentPage(2, ""),
+        )
       }
     }
     val mixedIndexer = DefaultDocumentIndexer(
@@ -961,5 +968,150 @@ class DocumentIndexPipelineTest {
     assertThat(stats.metadataOnlyCount).isEqualTo(1)
     assertThat(stats.activeInsightCount).isEqualTo(1)
     assertThat(stats.totalChunkCount).isAtLeast(1L)
+  }
+
+  @Test
+  fun wipeIndex_cancelsInFlightSyncAndLeavesIndexEmpty(): Unit = runBlocking {
+    val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
+    File(docsDir, "first.txt").writeText("First document contents.")
+    File(docsDir, "second.txt").writeText("Second document contents.")
+
+    val secondStarted = CompletableDeferred<Unit>()
+    val neverCompletingGate = CompletableDeferred<Unit>()
+    var blockSecond = true
+    var firstPersistedName: String? = null
+    val blockingExtractor = object : dev.bongballe.libs.extract.DocumentExtractor {
+      override suspend fun pageCount(file: File, type: dev.bongballe.libs.model.DocumentType): Int = 1
+
+      override suspend fun extractPages(
+        file: File,
+        type: dev.bongballe.libs.model.DocumentType,
+        pageRange: IntRange?,
+        ocrEnabled: Boolean,
+      ): List<dev.bongballe.libs.model.DocumentPage> {
+        if (blockSecond && firstPersistedName != null && file.name != firstPersistedName) {
+          secondStarted.complete(Unit)
+          neverCompletingGate.await()
+        }
+        if (firstPersistedName == null) {
+          firstPersistedName = file.name
+        }
+        return listOf(dev.bongballe.libs.model.DocumentPage(1, file.readText()))
+      }
+    }
+    val customIndexer = DefaultDocumentIndexer(
+      fileStorage = fileStorage,
+      extractor = blockingExtractor,
+      chunker = TextChunker(),
+      embedder = DeterministicHashEmbedder(),
+      store = store,
+      deadlineExtractor = DeadlineExtractor(),
+      duplicateDetector = DuplicateDetector(),
+      dossierClusterer = EmbeddingDossierClusterer(),
+      ioContext = Dispatchers.Default,
+    )
+
+    withTimeout(5_000L) {
+      supervisorScope {
+        val syncJob = async { customIndexer.sync(nowEpochMillis = 1_000L) }
+        secondStarted.await()
+        val persisted = checkNotNull(firstPersistedName)
+        assertThat(store.getDocument(DocumentId("Documents/$persisted"))).isNotNull()
+
+        customIndexer.markPendingResync(dev.bongballe.libs.model.IndexSyncMode.FULL)
+        customIndexer.wipeIndex()
+
+        val thrown = try {
+          syncJob.await()
+          null
+        } catch (ce: CancellationException) {
+          ce
+        }
+        assertThat(thrown).isInstanceOf(CancellationException::class.java)
+        assertThat(store.getAllDocuments()).isEmpty()
+        assertThat(store.readFingerprint()).isNull()
+        assertThat(store.getAllInsights()).isEmpty()
+        assertThat(store.getAllDossiers()).isEmpty()
+        assertThat(customIndexer.progress.value).isEqualTo(dev.bongballe.libs.model.IndexProgress.Idle)
+
+        // Confirm syncing works cleanly after a wipe cancelled the previous run.
+        blockSecond = false
+        customIndexer.sync(nowEpochMillis = 2_000L)
+        assertThat(store.getAllDocuments()).hasSize(2)
+      }
+    }
+  }
+
+  @Test
+  fun concurrentSync_serializesWithoutHoldingMutexAndRespectsCancellation(): Unit = runBlocking {
+    val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
+    File(docsDir, "single.txt").writeText("Single document contents.")
+
+    val sync1Started = CompletableDeferred<Unit>()
+    val sync1Gate = CompletableDeferred<Unit>()
+    val activeCalls = java.util.concurrent.atomic.AtomicInteger(0)
+    val maxConcurrent = java.util.concurrent.atomic.AtomicInteger(0)
+    var extractCalls = 0
+    val gatedExtractor = object : dev.bongballe.libs.extract.DocumentExtractor {
+      override suspend fun pageCount(file: File, type: dev.bongballe.libs.model.DocumentType): Int = 1
+
+      override suspend fun extractPages(
+        file: File,
+        type: dev.bongballe.libs.model.DocumentType,
+        pageRange: IntRange?,
+        ocrEnabled: Boolean,
+      ): List<dev.bongballe.libs.model.DocumentPage> {
+        val current = activeCalls.incrementAndGet()
+        maxConcurrent.updateAndGet { maxOf(it, current) }
+        try {
+          extractCalls++
+          if (extractCalls == 1) {
+            sync1Started.complete(Unit)
+            sync1Gate.await()
+          }
+          return listOf(dev.bongballe.libs.model.DocumentPage(1, file.readText()))
+        } finally {
+          activeCalls.decrementAndGet()
+        }
+      }
+    }
+    val customIndexer = DefaultDocumentIndexer(
+      fileStorage = fileStorage,
+      extractor = gatedExtractor,
+      chunker = TextChunker(),
+      embedder = DeterministicHashEmbedder(),
+      store = store,
+      deadlineExtractor = DeadlineExtractor(),
+      duplicateDetector = DuplicateDetector(),
+      dossierClusterer = EmbeddingDossierClusterer(),
+      ioContext = Dispatchers.Default,
+    )
+
+    withTimeout(5_000L) {
+      supervisorScope {
+        val sync1 = async { customIndexer.sync(nowEpochMillis = 1_000L) }
+        sync1Started.await()
+
+        val sync2 = async { customIndexer.sync(nowEpochMillis = 2_000L) }
+        kotlinx.coroutines.yield()
+        assertThat(extractCalls).isEqualTo(1)
+        assertThat(sync2.isActive).isTrue()
+
+        sync2.cancel()
+        val sync2Cancelled = try {
+          sync2.await()
+          null
+        } catch (ce: CancellationException) {
+          ce
+        }
+        assertThat(sync2Cancelled).isInstanceOf(CancellationException::class.java)
+        assertThat(sync1.isActive).isTrue()
+
+        sync1Gate.complete(Unit)
+        sync1.await()
+        assertThat(maxConcurrent.get()).isEqualTo(1)
+        assertThat(store.getDocument(DocumentId("Documents/single.txt"))).isNotNull()
+      }
+    }
   }
 }

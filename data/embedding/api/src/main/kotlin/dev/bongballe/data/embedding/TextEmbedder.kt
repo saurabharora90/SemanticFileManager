@@ -43,6 +43,20 @@ class EmbedderTransientException(message: String, cause: Throwable? = null) : Ru
 class EmbeddingQuotaExceededException(message: String, val retryDelayMillis: Long, cause: Throwable? = null) :
   RuntimeException(message, cause)
 
+/**
+ * Read-only availability snapshot of the on-device embedding backend for UI inspection. Unlike
+ * [TextEmbedder.resolveDescriptor], probing status never triggers model downloads, `warmup()`,
+ * or inference.
+ */
+sealed interface EmbedderStatus {
+  data class Ready(val descriptor: EmbedderDescriptor) : EmbedderStatus
+  data object DownloadPending : EmbedderStatus
+  data object Downloading : EmbedderStatus
+  data object Unavailable : EmbedderStatus
+  data object QuotaExceeded : EmbedderStatus
+  data class TransientError(val cause: Throwable? = null) : EmbedderStatus
+}
+
 interface TextEmbedder {
   /**
    * Resolves the active embedding backend. Callers that persist vectors must pass
@@ -51,6 +65,20 @@ interface TextEmbedder {
    * block on model downloads.
    */
   suspend fun resolveDescriptor(allowDownload: Boolean = true): EmbedderResolution
+
+  /**
+   * Lightweight read-only status probe that inspects backend availability and metadata without
+   * triggering model downloads, `warmup()`, or inference.
+   */
+  suspend fun checkStatus(): EmbedderStatus = try {
+    when (val resolution = resolveDescriptor(allowDownload = false)) {
+      is EmbedderResolution.Ready -> EmbedderStatus.Ready(resolution.descriptor)
+      EmbedderResolution.Unavailable -> EmbedderStatus.Unavailable
+      is EmbedderResolution.TransientError -> EmbedderStatus.TransientError(resolution.cause)
+    }
+  } catch (_: EmbeddingQuotaExceededException) {
+    EmbedderStatus.QuotaExceeded
+  }
 
   /** Lightweight availability check without triggering blocking model downloads. */
   suspend fun isAvailable(): Boolean
