@@ -13,6 +13,9 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import dev.bongballe.data.index.DocumentIndexer
 import dev.bongballe.data.index.IndexSyncTrigger
+import dev.bongballe.libs.base.DispatcherType
+import dev.bongballe.libs.base.qualifier.WithDispatcherType
+import dev.bongballe.libs.base.qualifier.WithScope
 import dev.bongballe.libs.model.IndexSyncMode
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.BindingContainer
@@ -21,6 +24,10 @@ import dev.zacsweers.metro.ContributesTo
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import logcat.LogPriority
 import logcat.logcat
 
@@ -33,8 +40,12 @@ interface IndexWorkBindings {
 
 @SingleIn(AppScope::class)
 @Inject
-class IndexWorkScheduler(private val context: Context, private val documentIndexer: DocumentIndexer) :
-  IndexSyncTrigger {
+class IndexWorkScheduler(
+  private val context: Context,
+  private val documentIndexer: DocumentIndexer,
+  @WithScope(AppScope::class) private val appScope: CoroutineScope,
+  @WithDispatcherType(DispatcherType.IO) private val ioContext: CoroutineContext,
+) : IndexSyncTrigger {
 
   override fun requestImmediateSync() {
     documentIndexer.markPendingResync()
@@ -60,9 +71,11 @@ class IndexWorkScheduler(private val context: Context, private val documentIndex
         .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, BACKOFF_DELAY_MINUTES, TimeUnit.MINUTES)
         .build()
 
-    logcat(LogPriority.DEBUG) { "Enqueuing immediate sync" }
-    WorkManager.getInstance(context)
-      .enqueueUniqueWork(UNIQUE_IMMEDIATE_SYNC, policy, request)
+    appScope.launch(ioContext) {
+      logcat(LogPriority.DEBUG) { "Enqueuing immediate sync" }
+      WorkManager.getInstance(context)
+        .enqueueUniqueWork(UNIQUE_IMMEDIATE_SYNC, policy, request)
+    }
   }
 
   fun enqueueFullSync() {
@@ -79,9 +92,11 @@ class IndexWorkScheduler(private val context: Context, private val documentIndex
         .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, BACKOFF_DELAY_MINUTES, TimeUnit.MINUTES)
         .build()
 
-    logcat(LogPriority.DEBUG) { "Enqueuing manual full media sync" }
-    WorkManager.getInstance(context)
-      .enqueueUniqueWork(UNIQUE_MANUAL_FULL_SYNC, ExistingWorkPolicy.KEEP, request)
+    appScope.launch(ioContext) {
+      logcat(LogPriority.DEBUG) { "Enqueuing manual full media sync" }
+      WorkManager.getInstance(context)
+        .enqueueUniqueWork(UNIQUE_MANUAL_FULL_SYNC, ExistingWorkPolicy.KEEP, request)
+    }
   }
 
   @android.annotation.SuppressLint("IdleBatteryChargingConstraints")
@@ -105,9 +120,13 @@ class IndexWorkScheduler(private val context: Context, private val documentIndex
         .setInputData(input)
         .build()
 
-    logcat(LogPriority.DEBUG) { "Scheduling periodic sync (every ${PERIODIC_INTERVAL_HOURS}h, charging+idle, UPDATE)" }
-    WorkManager.getInstance(context)
-      .enqueueUniquePeriodicWork(UNIQUE_PERIODIC_SYNC, ExistingPeriodicWorkPolicy.UPDATE, request)
+    appScope.launch(ioContext) {
+      logcat(LogPriority.DEBUG) {
+        "Scheduling periodic sync (every ${PERIODIC_INTERVAL_HOURS}h, charging+idle, UPDATE)"
+      }
+      WorkManager.getInstance(context)
+        .enqueueUniquePeriodicWork(UNIQUE_PERIODIC_SYNC, ExistingPeriodicWorkPolicy.UPDATE, request)
+    }
   }
 
   /**
@@ -115,9 +134,13 @@ class IndexWorkScheduler(private val context: Context, private val documentIndex
    * Safe to call repeatedly from `MainActivity` resume and periodic self-heal runs.
    */
   fun ensureMediaStoreObserverScheduled() {
-    logcat(LogPriority.DEBUG) { "Ensuring MediaStore observer sync (KEEP)" }
-    WorkManager.getInstance(context)
-      .enqueueUniqueWork(UNIQUE_MEDIA_OBSERVER, ExistingWorkPolicy.KEEP, buildMediaStoreObserverRequest())
+    appScope.launch(ioContext) {
+      enqueueEnsureMediaStoreObserver()
+    }
+  }
+
+  internal suspend fun ensureMediaStoreObserverScheduledNow() = withContext(ioContext) {
+    enqueueEnsureMediaStoreObserver()
   }
 
   /**
@@ -125,6 +148,22 @@ class IndexWorkScheduler(private val context: Context, private val documentIndex
    * Call only from inside [IndexWorker] to avoid chaining duplicate observers.
    */
   fun rescheduleMediaStoreObserver() {
+    appScope.launch(ioContext) {
+      enqueueRescheduleMediaStoreObserver()
+    }
+  }
+
+  internal suspend fun rescheduleMediaStoreObserverNow() = withContext(ioContext) {
+    enqueueRescheduleMediaStoreObserver()
+  }
+
+  private fun enqueueEnsureMediaStoreObserver() {
+    logcat(LogPriority.DEBUG) { "Ensuring MediaStore observer sync (KEEP)" }
+    WorkManager.getInstance(context)
+      .enqueueUniqueWork(UNIQUE_MEDIA_OBSERVER, ExistingWorkPolicy.KEEP, buildMediaStoreObserverRequest())
+  }
+
+  private fun enqueueRescheduleMediaStoreObserver() {
     logcat(LogPriority.DEBUG) { "Rescheduling MediaStore observer sync (APPEND_OR_REPLACE)" }
     WorkManager.getInstance(context)
       .enqueueUniqueWork(

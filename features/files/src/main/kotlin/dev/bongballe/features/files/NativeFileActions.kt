@@ -14,6 +14,8 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeParseException
 import java.util.Locale
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.withContext
 import logcat.LogPriority
 import logcat.asLog
 import logcat.logcat
@@ -21,14 +23,21 @@ import logcat.logcat
 private const val LOG_TAG = "NativeFileActions"
 private const val GENERIC_BINARY_MIME = "application/octet-stream"
 
-fun openFileNatively(context: Context, file: File): Boolean {
-  val uri = try {
-    FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
-  } catch (e: IllegalArgumentException) {
-    logcat(LOG_TAG, LogPriority.WARN) { "Failed to resolve FileProvider URI for open (${file.name}): ${e.asLog()}" }
-    return false
-  }
-  val mimeType = resolveMimeType(context, uri, file)
+suspend fun openFileNatively(
+  context: Context,
+  file: File,
+  ioContext: CoroutineContext,
+): Boolean {
+  val prepared = withContext(ioContext) {
+    val uri = try {
+      FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
+    } catch (e: IllegalArgumentException) {
+      logcat(LOG_TAG, LogPriority.WARN) { "Failed to resolve FileProvider URI for open (${file.name}): ${e.asLog()}" }
+      return@withContext null
+    }
+    uri to resolveMimeType(context, uri, file)
+  } ?: return false
+  val (uri, mimeType) = prepared
   val intent = buildOpenFileIntent(
     uri = uri,
     mimeType = mimeType,
@@ -44,14 +53,21 @@ fun openFileNatively(context: Context, file: File): Boolean {
   }
 }
 
-fun shareFileNatively(context: Context, file: File): Boolean {
-  val uri = try {
-    FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
-  } catch (e: IllegalArgumentException) {
-    logcat(LOG_TAG, LogPriority.WARN) { "Failed to resolve FileProvider URI for share (${file.name}): ${e.asLog()}" }
-    return false
-  }
-  val mimeType = resolveMimeType(context, uri, file)
+suspend fun shareFileNatively(
+  context: Context,
+  file: File,
+  ioContext: CoroutineContext,
+): Boolean {
+  val prepared = withContext(ioContext) {
+    val uri = try {
+      FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
+    } catch (e: IllegalArgumentException) {
+      logcat(LOG_TAG, LogPriority.WARN) { "Failed to resolve FileProvider URI for share (${file.name}): ${e.asLog()}" }
+      return@withContext null
+    }
+    uri to resolveMimeType(context, uri, file)
+  } ?: return false
+  val (uri, mimeType) = prepared
   val intent = Intent(Intent.ACTION_SEND).apply {
     type = mimeType
     putExtra(Intent.EXTRA_STREAM, uri)
@@ -67,24 +83,31 @@ fun shareFileNatively(context: Context, file: File): Boolean {
   }
 }
 
-fun shareFilesNatively(context: Context, files: List<File>): Boolean {
+suspend fun shareFilesNatively(
+  context: Context,
+  files: List<File>,
+  ioContext: CoroutineContext,
+): Boolean {
   if (files.isEmpty()) return false
-  if (files.size == 1) return shareFileNatively(context, files.first())
-  val uris = ArrayList<Uri>(files.size)
-  val mimeTypes = HashSet<String>()
-  for (file in files) {
-    val uri = try {
-      FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
-    } catch (e: IllegalArgumentException) {
-      logcat(LOG_TAG, LogPriority.WARN) {
-        "Failed to resolve FileProvider URI for multi-share (${file.name}): ${e.asLog()}"
+  if (files.size == 1) return shareFileNatively(context, files.first(), ioContext)
+  val prepared = withContext(ioContext) {
+    val uris = ArrayList<Uri>(files.size)
+    val mimeTypes = HashSet<String>()
+    for (file in files) {
+      val uri = try {
+        FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
+      } catch (e: IllegalArgumentException) {
+        logcat(LOG_TAG, LogPriority.WARN) {
+          "Failed to resolve FileProvider URI for multi-share (${file.name}): ${e.asLog()}"
+        }
+        return@withContext null
       }
-      return false
+      uris.add(uri)
+      mimeTypes.add(resolveMimeType(context, uri, file))
     }
-    uris.add(uri)
-    mimeTypes.add(resolveMimeType(context, uri, file))
-  }
-  val commonMime = mimeTypes.singleOrNull() ?: "*/*"
+    uris to (mimeTypes.singleOrNull() ?: "*/*")
+  } ?: return false
+  val (uris, commonMime) = prepared
   val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
     type = commonMime
     putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)

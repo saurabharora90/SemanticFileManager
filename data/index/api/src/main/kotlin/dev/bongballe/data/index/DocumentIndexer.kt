@@ -1,5 +1,6 @@
 package dev.bongballe.data.index
 
+import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.IndexProgress
 import dev.bongballe.libs.model.IndexStats
 import dev.bongballe.libs.model.IndexSyncMode
@@ -26,6 +27,9 @@ interface DocumentIndexer {
 
   /** Signals an in-flight sync to run one coalesced follow-up pass after finishing. */
   fun markPendingResync(mode: IndexSyncMode = IndexSyncMode.IMMEDIATE) = Unit
+
+  /** Returns persisted document metadata without loading document vectors. */
+  suspend fun getIndexedMetadata(): List<DocumentMetadata> = emptyList()
 
   suspend fun getStats(): IndexStats = IndexStats()
 

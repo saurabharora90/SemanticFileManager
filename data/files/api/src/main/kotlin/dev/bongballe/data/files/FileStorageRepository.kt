@@ -14,6 +14,17 @@ interface FileStorageRepository {
     excludedRelativeDirs: Set<String> = DEFAULT_EXCLUDED_RELATIVE_DIRS,
   ): List<DocumentMetadata>
 
+  /** Returns the shared in-memory storage snapshot, scanning only when empty, invalidated, or forced. */
+  suspend fun getScannedDocuments(forceRefresh: Boolean = false): List<DocumentMetadata> = scanDocuments()
+
+  /** Monotonically increasing version of the latest completed default-exclusion snapshot scan. */
+  val scannedDocumentsVersion: Long
+    get() = 0L
+
+  /** True when the shared default-exclusion snapshot is populated and has not been invalidated. */
+  val hasFreshScanSnapshot: Boolean
+    get() = false
+
   /** Resolves a [DocumentId] to its [File] on disk, rejecting path traversal attempts. */
   fun resolveFile(id: DocumentId): File
 

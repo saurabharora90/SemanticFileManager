@@ -413,6 +413,10 @@ internal constructor(
     onProgress(progress)
   }
 
+  override suspend fun getIndexedMetadata(): List<DocumentMetadata> = withContext(ioContext) {
+    store.getAllDocumentMetadata()
+  }
+
   override suspend fun getStats(): IndexStats = withContext(ioContext) {
     store.getIndexStats()
   }

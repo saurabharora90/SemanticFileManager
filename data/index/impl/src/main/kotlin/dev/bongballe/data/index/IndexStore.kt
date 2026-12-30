@@ -53,6 +53,7 @@ internal interface IndexStore {
   fun writeFingerprint(fingerprint: IndexFingerprint)
 
   fun getAllDocuments(): List<IndexedDocument>
+  fun getAllDocumentMetadata(): List<DocumentMetadata>
   fun getDocument(id: DocumentId): IndexedDocument?
   fun upsertDocument(document: IndexedDocument, chunks: List<IndexedChunk>)
   fun updateDocumentSha256(id: DocumentId, sha256: String)

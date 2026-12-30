@@ -99,6 +99,7 @@ fun FilesScreen(
   viewModel: FilesViewModel = metroViewModel(),
 ) {
   val context = LocalContext.current
+  val actionScope = rememberCoroutineScope()
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val snackbarHostState = remember { SnackbarHostState() }
   val latestOnSuppressBottomChromeChange by rememberUpdatedState(onSuppressBottomChromeChange)
@@ -162,8 +163,12 @@ fun FilesScreen(
     onFileClick = { file ->
       if (uiState.isSelectionMode) {
         viewModel.toggleSelection(file)
-      } else if (!openFileNatively(context, file.file)) {
-        viewModel.showMessage("No app installed to open ${file.name}")
+      } else {
+        actionScope.launch {
+          if (!openFileNatively(context, file.file, viewModel.ioContext)) {
+            viewModel.showMessage("No app installed to open ${file.name}")
+          }
+        }
       }
     },
     onItemLongClick = { item ->
@@ -174,10 +179,12 @@ fun FilesScreen(
     onToggleSelectAll = viewModel::selectAllVisible,
     onBatchShare = {
       val files = uiState.selectedItems.filter { !it.isDirectory }.map { it.file }
-      if (!shareFilesNatively(context, files)) {
-        viewModel.showMessage("Could not share selected files")
-      } else {
-        viewModel.clearSelection()
+      actionScope.launch {
+        if (!shareFilesNatively(context, files, viewModel.ioContext)) {
+          viewModel.showMessage("Could not share selected files")
+        } else {
+          viewModel.clearSelection()
+        }
       }
     },
     onBatchMove = { viewModel.openBatchFolderPicker(FolderPickerMode.MOVE) },
@@ -206,8 +213,10 @@ fun FilesScreen(
     },
     onSheetShare = { item ->
       viewModel.dismissActionSheet()
-      if (!shareFileNatively(context, item.file)) {
-        viewModel.showMessage("Could not share ${item.name}")
+      actionScope.launch {
+        if (!shareFileNatively(context, item.file, viewModel.ioContext)) {
+          viewModel.showMessage("Could not share ${item.name}")
+        }
       }
     },
     onSheetRename = viewModel::openRenameDialog,
@@ -293,8 +302,24 @@ internal fun FilesContent(
   onEmptyTrashDismiss: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  val visible = state.visibleSelectableItems
-  val allVisibleSelected = visible.isNotEmpty() && visible.all { it.relativePath in state.selectedPaths }
+  val allVisibleSelected = remember(
+    state.isSelectionMode,
+    state.activeLens,
+    state.folders,
+    state.files,
+    state.selectedType,
+    state.typeFiles,
+    state.activeDossier,
+    state.activeDossierFilter,
+    state.selectedPaths,
+  ) {
+    if (!state.isSelectionMode) {
+      false
+    } else {
+      val visible = state.visibleSelectableItems
+      visible.isNotEmpty() && visible.all { it.relativePath in state.selectedPaths }
+    }
+  }
   val activeDossier = state.activeDossier
   val motion = MaterialTheme.motionScheme
   val dossiersListState = rememberLazyListState()
@@ -1130,6 +1155,7 @@ private fun TypesLensSection(
           onMoreClick = onMoreClick,
           onSortSelect = onSortSelect,
           listState = filesListState,
+          isLoading = state.isLoadingTypeFiles,
           modifier = Modifier.weight(1f),
         )
       }

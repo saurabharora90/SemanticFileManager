@@ -1,11 +1,13 @@
 package dev.bongballe.features.files
 
+import coil3.disk.directory
 import com.google.common.truth.Truth.assertThat
 import dev.bongballe.libs.model.DocumentType
 import java.io.File
 import java.nio.file.Files
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -168,4 +170,133 @@ class FileThumbnailAndVisualKindTest {
     assertThat(zeroOrNegative.width).isEqualTo(256)
     assertThat(zeroOrNegative.height).isEqualTo(256)
   }
+
+  @Test
+  fun renderImageThumbnail_downsamplesLargeImagesWithoutUpscalingSmallImages() {
+    val largeFile = File(tempDir, "large.png")
+    val largeBitmap = androidx.core.graphics.createBitmap(640, 320, android.graphics.Bitmap.Config.ARGB_8888)
+    largeBitmap.eraseColor(android.graphics.Color.BLUE)
+    largeFile.outputStream().use { out ->
+      largeBitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+    }
+    largeBitmap.recycle()
+
+    val downsampled = FilePreviewRenderer.renderImageThumbnail(largeFile, 192)
+    assertThat(downsampled).isNotNull()
+    assertThat(downsampled!!.width).isEqualTo(192)
+    assertThat(downsampled.height).isEqualTo(96)
+    downsampled.recycle()
+
+    val smallFile = File(tempDir, "small.png")
+    val smallBitmap = androidx.core.graphics.createBitmap(64, 48, android.graphics.Bitmap.Config.ARGB_8888)
+    smallBitmap.eraseColor(android.graphics.Color.GREEN)
+    smallFile.outputStream().use { out ->
+      smallBitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+    }
+    smallBitmap.recycle()
+
+    val kept = FilePreviewRenderer.renderImageThumbnail(smallFile, 192)
+    assertThat(kept).isNotNull()
+    assertThat(kept!!.width).isEqualTo(64)
+    assertThat(kept.height).isEqualTo(48)
+    kept.recycle()
+
+    assertThat(FilePreviewRenderer.renderImageThumbnail(File(tempDir, "missing.png"), 192)).isNull()
+    val corruptFile = File(tempDir, "corrupt.png").apply { writeText("not an image") }
+    assertThat(FilePreviewRenderer.renderImageThumbnail(corruptFile, 192)).isNull()
+  }
+
+  @Test
+  fun fileThumbnailFetcher_writesDiskCacheServesAfterSourceDeleteAndRespectsKeyChanges(): Unit =
+    kotlinx.coroutines.runBlocking {
+      val context = org.robolectric.RuntimeEnvironment.getApplication()
+      val cacheDir = File(tempDir, "disk_cache")
+      val diskCache = coil3.disk.DiskCache.Builder()
+        .directory(cacheDir)
+        .maxSizeBytes(10L * 1024L * 1024L)
+        .cleanupCoroutineContext(kotlinx.coroutines.Dispatchers.IO)
+        .build()
+      try {
+        val textFile = File(tempDir, "note.txt").apply {
+          writeText("Invoice Summary\nAmount due today: 120.00")
+        }
+        val request = FilePreviewRequest(
+          file = textFile,
+          kind = FileVisualKind.TEXT,
+          lastModifiedEpochMillis = 1_000L,
+          sizeBytes = textFile.length(),
+        )
+        val options = coil3.request.Options(
+          context = context,
+          size = coil3.size.Size(coil3.size.Dimension(120), coil3.size.Dimension(120)),
+        )
+        val fetcher = FileThumbnailFetcher(
+          request = request,
+          options = options,
+          renderContext = kotlinx.coroutines.Dispatchers.Unconfined,
+          diskIoContext = kotlinx.coroutines.Dispatchers.Unconfined,
+          diskCache = diskCache,
+        )
+
+        val firstResult = fetcher.fetch()
+        assertThat(firstResult).isInstanceOf(coil3.fetch.ImageFetchResult::class.java)
+
+        // Delete the source file; a subsequent fetch must hit the persisted DiskCache entry.
+        assertThat(textFile.delete()).isTrue()
+        val cachedResult = fetcher.fetch()
+        assertThat(cachedResult).isInstanceOf(coil3.fetch.SourceFetchResult::class.java)
+        (cachedResult as coil3.fetch.SourceFetchResult).source.close()
+
+        // Changing modified time or size misses the old disk cache entry.
+        val modifiedFetcher = FileThumbnailFetcher(
+          request = request.copy(lastModifiedEpochMillis = 2_000L),
+          options = options,
+          renderContext = kotlinx.coroutines.Dispatchers.Unconfined,
+          diskIoContext = kotlinx.coroutines.Dispatchers.Unconfined,
+          diskCache = diskCache,
+        )
+        assertThat(modifiedFetcher.fetch()).isNull()
+      } finally {
+        diskCache.shutdown()
+      }
+    }
+
+  @Test
+  fun factory_usesBoundedVideoDispatcherLimitedToTwoConcurrentRenders(): Unit =
+    kotlinx.coroutines.runBlocking {
+      val context = org.robolectric.RuntimeEnvironment.getApplication()
+      val imageLoader = coil3.ImageLoader.Builder(context).build()
+      try {
+        val factory = FileThumbnailFetcher.Factory(kotlinx.coroutines.Dispatchers.IO)
+        val active = java.util.concurrent.atomic.AtomicInteger(0)
+        val peak = java.util.concurrent.atomic.AtomicInteger(0)
+        val request = FilePreviewRequest(
+          file = File(tempDir, "video.mp4"),
+          kind = FileVisualKind.VIDEO,
+          lastModifiedEpochMillis = 1_000L,
+          sizeBytes = 100L,
+        )
+        val options = coil3.request.Options(context = context)
+        val created = factory.create(request, options, imageLoader)
+        assertThat(created).isInstanceOf(FileThumbnailFetcher::class.java)
+        val videoContextField = FileThumbnailFetcher::class.java.getDeclaredField("renderContext").apply {
+          isAccessible = true
+        }
+        val videoContext = videoContextField.get(created) as kotlin.coroutines.CoroutineContext
+
+        kotlinx.coroutines.coroutineScope {
+          (1..6).map {
+            launch(videoContext) {
+              val current = active.incrementAndGet()
+              peak.accumulateAndGet(current, ::maxOf)
+              Thread.sleep(25L)
+              active.decrementAndGet()
+            }
+          }.forEach { it.join() }
+        }
+        assertThat(peak.get()).isAtMost(2)
+      } finally {
+        imageLoader.shutdown()
+      }
+    }
 }

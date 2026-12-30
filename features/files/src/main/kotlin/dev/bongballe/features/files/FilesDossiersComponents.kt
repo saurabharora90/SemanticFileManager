@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
@@ -91,6 +92,7 @@ internal fun DossiersLensContent(
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
   val motion = MaterialTheme.motionScheme
+  val restRows = remember(dossiers) { dossiers.drop(1).chunked(2) }
 
   LazyColumn(
     state = listState,
@@ -182,8 +184,7 @@ internal fun DossiersLensContent(
           animatedVisibilityScope = animatedVisibilityScope,
         )
       }
-      val restRows = dossiers.drop(1).chunked(2)
-      items(restRows, key = { pair -> "row:${pair.joinToString { it.id }}" }) { pair ->
+      itemsIndexed(restRows, key = { _, pair -> "row:${pair.joinToString { it.id }}" }) { rowIndex, pair ->
         val itemModifier = Modifier.animateItem(
           fadeInSpec = motion.defaultEffectsSpec(),
           placementSpec = motion.defaultSpatialSpec(),
@@ -208,7 +209,8 @@ internal fun DossiersLensContent(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
           ) {
             pair.forEachIndexed { index, dossier ->
-              val container = when ((index + dossiers.indexOf(dossier)) % 3) {
+              val dossierIndex = 1 + rowIndex * 2 + index
+              val container = when ((index + dossierIndex) % 3) {
                 0 -> colors.secondaryContainer to colors.onSecondaryContainer
                 1 -> colors.tertiaryContainer to colors.onTertiaryContainer
                 else -> colors.primaryContainer to colors.onPrimaryContainer
