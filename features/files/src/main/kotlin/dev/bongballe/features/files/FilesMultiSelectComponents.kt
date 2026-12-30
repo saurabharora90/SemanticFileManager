@@ -65,6 +65,7 @@ internal fun SelectionTopBar(
 @Composable
 internal fun MultiSelectFloatingToolbar(
   hasSelectedFiles: Boolean,
+  canTrashSelected: Boolean,
   onShareClick: () -> Unit,
   onMoveClick: () -> Unit,
   onCopyClick: () -> Unit,
@@ -133,11 +134,11 @@ internal fun MultiSelectFloatingToolbar(
 
     Surface(
       onClick = onTrashClick,
-      enabled = hasSelectedFiles,
+      enabled = canTrashSelected,
       modifier = Modifier.size(60.dp),
       shape = MaterialTheme.shapes.largeIncreased,
-      color = if (hasSelectedFiles) colors.errorContainer else colors.surfaceContainerHigh,
-      contentColor = if (hasSelectedFiles) colors.onErrorContainer else colors.onSurfaceVariant,
+      color = if (canTrashSelected) colors.errorContainer else colors.surfaceContainerHigh,
+      contentColor = if (canTrashSelected) colors.onErrorContainer else colors.onSurfaceVariant,
       shadowElevation = 2.dp,
     ) {
       Box(contentAlignment = Alignment.Center) {

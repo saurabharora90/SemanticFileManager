@@ -164,7 +164,7 @@ internal constructor(
           "Cannot move directory '${file.name}' into itself or its subdirectory."
         }
       }
-      val target = uniqueDestination(canonicalDestDir, file.name)
+      val target = uniqueDestination(canonicalDestDir, file.name, isDirectory = canonicalSource.isDirectory)
       if (moveOrCopyAndDelete(canonicalSource, target)) {
         logcat(LogPriority.INFO) { "Moved file: ${file.name} -> ${target.name}" }
         target
@@ -190,7 +190,7 @@ internal constructor(
           "Cannot copy directory '${file.name}' into itself or its subdirectory."
         }
       }
-      val target = uniqueDestination(canonicalDestDir, file.name)
+      val target = uniqueDestination(canonicalDestDir, file.name, isDirectory = canonicalSource.isDirectory)
       try {
         if (canonicalSource.isDirectory) {
           canonicalSource.copyRecursively(target, overwrite = false)
@@ -211,7 +211,12 @@ internal constructor(
       val source = resolveFile(id)
       val trashCanonical = rootProvider.trashDirectory.canonicalFile
       val trashPrefix = trashCanonical.path + File.separator
-      require(source != trashCanonical && !source.path.startsWith(trashPrefix)) {
+      val sourcePrefix = source.path + File.separator
+      require(
+        source != trashCanonical &&
+          !source.path.startsWith(trashPrefix) &&
+          !trashCanonical.path.startsWith(sourcePrefix),
+      ) {
         "Cannot trash the trash directory or its contents: ${id.relativePath}"
       }
       if (!source.exists()) {
@@ -272,7 +277,11 @@ internal constructor(
       val target = resolveFile(id)
       target.parentFile?.mkdirs()
       val destination = if (target.exists()) {
-        uniqueDestination(requireNotNull(target.parentFile), target.name)
+        uniqueDestination(
+          requireNotNull(target.parentFile),
+          target.name,
+          isDirectory = entry.document.isDirectory,
+        )
       } else {
         target
       }
@@ -363,10 +372,10 @@ internal constructor(
     }
   }
 
-  private fun uniqueDestination(directory: File, desiredName: String): File {
+  private fun uniqueDestination(directory: File, desiredName: String, isDirectory: Boolean = false): File {
     val initial = File(directory, desiredName)
     if (!initial.exists()) return initial
-    val dotIndex = desiredName.lastIndexOf('.')
+    val dotIndex = if (isDirectory) -1 else desiredName.lastIndexOf('.')
     val base = if (dotIndex > 0) desiredName.substring(0, dotIndex) else desiredName
     val ext = if (dotIndex > 0) desiredName.substring(dotIndex) else ""
     var counter = 1

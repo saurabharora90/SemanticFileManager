@@ -191,4 +191,39 @@ class FileStorageRepositoryTest {
     assertThat(repoWithFailingDelete.restoreDocument(DocumentId("Archive/Photos"))).isTrue()
     assertThat(File(destParent, "Photos (1)/kept.txt").readText()).isEqualTo("precious data")
   }
+
+  @Test
+  fun restoreDocument_collidingFolderWithDot_appendsSuffixAfterFullName(): Unit = runBlocking {
+    val original = File(storageRoot, "Release.v1").apply { mkdirs() }
+    File(original, "notes.txt").writeText("trashed copy")
+    repository.trashDocument(DocumentId("Release.v1"), nowEpochMillis = 1_000L)
+
+    val replacement = File(storageRoot, "Release.v1").apply { mkdirs() }
+    File(replacement, "notes.txt").writeText("new copy")
+
+    assertThat(repository.restoreDocument(DocumentId("Release.v1"))).isTrue()
+    assertThat(File(replacement, "notes.txt").readText()).isEqualTo("new copy")
+    assertThat(File(storageRoot, "Release.v1 (1)/notes.txt").readText()).isEqualTo("trashed copy")
+  }
+
+  @Test
+  fun trashDocument_rejectsAncestorDirectoryContainingTrashDirectory() {
+    val parentOfTrash = File(storageRoot, "AppFolder").apply { mkdirs() }
+    val nestedTrashDir = File(parentOfTrash, ".trash").apply { mkdirs() }
+    val repoWithNestedTrash = DefaultFileStorageRepository(
+      rootProvider = object : StorageRootProvider {
+        override val externalStorageRoot: File = storageRoot
+        override val trashDirectory: File = nestedTrashDir
+      },
+      fileHasher = FileHasher(),
+      imageFingerprinter = object : ImageFingerprinter {
+        override fun fingerprint(file: File): ImageFingerprint? = null
+      },
+      ioContext = Dispatchers.Unconfined,
+    )
+
+    assertThrows(IllegalArgumentException::class.java) {
+      runBlocking { repoWithNestedTrash.trashDocument(DocumentId("AppFolder")) }
+    }
+  }
 }
