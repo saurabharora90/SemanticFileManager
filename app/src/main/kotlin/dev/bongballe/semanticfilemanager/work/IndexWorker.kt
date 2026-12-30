@@ -30,9 +30,8 @@ import logcat.logcat
 
 /**
  * Background indexing worker that reads live user preferences, syncs primary external storage into
- * ObjectBox, purges expired trash, optionally runs overnight Tier-2 LLM dossier enrichment,
- * promotes itself lazily to a `dataSync` foreground service only when there is work to index, and
- * re-arms or ensures the MediaStore content observer on completion.
+ * ObjectBox, purges expired trash, promotes itself lazily to a `dataSync` foreground service only
+ * when there is work to index, and re-arms or ensures the MediaStore content observer on completion.
  */
 class IndexWorker(
   appContext: Context,
@@ -40,7 +39,6 @@ class IndexWorker(
   private val documentIndexer: DocumentIndexer,
   private val fileStorage: FileStorageRepository,
   private val userPreferences: UserPreferencesRepository,
-  private val overnightEnricher: OvernightDossierEnricher? = null,
   private val onRescheduleObserver: () -> Unit,
   private val onEnsureObserver: () -> Unit = {},
   private val permissionChecker: () -> Boolean = { Environment.isExternalStorageManager() },
@@ -58,7 +56,6 @@ class IndexWorker(
     val startMark = TimeSource.Monotonic.markNow()
     val shouldRescheduleObserver = inputData.getBoolean(INPUT_RESCHEDULE_OBSERVER, false)
     val shouldEnsureObserver = inputData.getBoolean(INPUT_ENSURE_OBSERVER, false)
-    val shouldRunEnrichment = inputData.getBoolean(INPUT_RUN_ENRICHMENT, false)
     val syncMode = inputData.getString(INPUT_SYNC_MODE)
       ?.let { raw -> IndexSyncMode.entries.firstOrNull { it.name == raw } }
       ?: IndexSyncMode.IMMEDIATE
@@ -66,7 +63,6 @@ class IndexWorker(
     logcat(LogPriority.INFO) {
       "IndexWorker started: id=$id, attempt=$runAttemptCount, mode=$syncMode, " +
         "ocrEnabled=${prefs.ocrEnabled}, excludedDirs=${prefs.excludedRelativeDirs.size}, " +
-        "runEnrichment=$shouldRunEnrichment, overnightEnabled=${prefs.overnightEnrichmentEnabled}, " +
         "rescheduleObserver=$shouldRescheduleObserver"
     }
 
@@ -94,11 +90,6 @@ class IndexWorker(
       }
 
       val purged = fileStorage.purgeExpiredTrash(nowEpochMillis = clockMillis())
-      val latestPrefs = userPreferences.getPreferences()
-      var enrichedCount = 0
-      if (shouldRunEnrichment && latestPrefs.overnightEnrichmentEnabled && !isStopped && overnightEnricher != null) {
-        enrichedCount = overnightEnricher.enrichAutoDossiers()
-      }
       if (!isStopped) {
         when {
           shouldRescheduleObserver -> onRescheduleObserver()
@@ -106,7 +97,7 @@ class IndexWorker(
         }
       }
       logcat(LogPriority.INFO) {
-        "IndexWorker completed: mode=$syncMode, purged=$purged, enriched=$enrichedCount, " +
+        "IndexWorker completed: mode=$syncMode, purged=$purged, " +
           "rescheduledObserver=${shouldRescheduleObserver && !isStopped}, " +
           "ensuredObserver=${!shouldRescheduleObserver && shouldEnsureObserver && !isStopped}, " +
           "elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
@@ -225,7 +216,6 @@ class IndexWorker(
     const val INPUT_RESCHEDULE_OBSERVER = "reschedule_observer"
     const val INPUT_ENSURE_OBSERVER = "ensure_observer"
     const val INPUT_SYNC_MODE = "sync_mode"
-    const val INPUT_RUN_ENRICHMENT = "run_enrichment"
     const val NOTIFICATION_CHANNEL_ID = "semantic_index_sync"
     private const val NOTIFICATION_ID = 1001
     private const val NOTIFICATION_THROTTLE_MS = 1_000L

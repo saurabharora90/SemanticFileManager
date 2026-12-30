@@ -9,8 +9,9 @@ see [DESIGN](DESIGN.md). For implementation snippets, see [RECIPES](RECIPES.md).
 
 Decoupling fast deterministic features from the heavy LLM keeps daily UX under 100 ms and allows
 core V1 capabilities (File Manager, OCR, Hybrid Search, Share Clean, Deadlines, Duplicates,
-Living Dossiers) to run smoothly across Android 12+ devices, while Gemma 4 E2B elevates Ask RAG,
-A2UI cards, comparisons, and overnight enrichment on capable hardware.
+Living Dossiers) to run smoothly across Android 12+ devices, while system-managed Gemini Nano
+(via Android AICore / ML Kit GenAI Prompt API) elevates Ask RAG, A2UI cards, comparisons, and
+smart dossier labels on supported hardware with zero per-app model weights.
 
 ```text
 +------------ user documents, extracted text, and index stay strictly on-device --------------+
@@ -23,9 +24,9 @@ A2UI cards, comparisons, and overnight enrichment on capable hardware.
 |   Insights     SHA-256 + dHash + cosine duplicates, international deadlines, c-TF-IDF       |
 |                & embedding Dossier clusters                                                 |
 +---------------------------------------------------------------------------------------------+
-| Tier 2: On-Device LLM (capable high-RAM devices, via Play AI packs)                         |
-|   LLM + A2UI   Gemma 4 E2B via LiteRT-LM (in-process) -> schema-constrained A2UI / JSON     |
-|                (Ask RAG, interactive cards, overnight Dossier labeling, comparisons, diffs) |
+| Tier 2: Shared On-Device LLM (supported devices, zero per-app model download)               |
+|   LLM + A2UI   Gemini Nano via Android AICore (ML Kit GenAI Prompt API, foreground-only)    |
+|                -> schema-constrained A2UI / JSON (Ask RAG, comparisons, smart dossier labels)|
 +---------------------------------------------------------------------------------------------+
   INTERNET is allowed for analytics, crash reporting, Play Services OCR downloads, and models.
   User documents, OCR text, filenames, matched PII, and ObjectBox data are never uploaded.
@@ -103,9 +104,11 @@ A2UI cards, comparisons, and overnight enrichment on capable hardware.
   cosine near-duplicates (localized `Month.entries`), and version chains verified by cosine similarity
   (`>= 0.70f`) when vectors exist or same `parentFolder` when vectors are absent.
 
-### 1.5 On-Device LLM: Gemma 4 E2B via LiteRT-LM
-- `com.google.ai.edge.litertlm`, `.litertlm` (~2.6 GB for E2B), GPU/NPU build per SoC delivered
-  via Play AI packs. Runs in-process for Ask RAG / A2UI and overnight enrichment.
+### 1.5 On-Device LLM: Gemini Nano via ML Kit GenAI Prompt API
+- `com.google.mlkit:genai-prompt:1.0.0`, powered by the shared system-managed Gemini Nano model in
+  Android AICore (zero per-app model weights downloaded into app storage).
+- Runs foreground-only (`BACKGROUND_USE_BLOCKED` is enforced by AICore), so Ask RAG / A2UI and
+  `DossierLabelEnricher` execute only while the app is active.
 
 ---
 
@@ -132,7 +135,7 @@ A2UI cards, comparisons, and overnight enrichment on capable hardware.
   `UNIQUE_PERIODIC_SYNC` (`ExistingPeriodicWorkPolicy.UPDATE`, `FULL`, `INPUT_ENSURE_OBSERVER = true`),
   and splits `ensureMediaStoreObserverScheduled()` (`KEEP`, `IMMEDIATE`) from
   `rescheduleMediaStoreObserver()` (`APPEND_OR_REPLACE`, `IMMEDIATE`).
-- **16 KB page-size alignment** for all native libraries (LiteRT, LiteRT-LM, ObjectBox, ML Kit).
+- **16 KB page-size alignment** for all native libraries (ObjectBox, ML Kit).
 
 ---
 
@@ -161,12 +164,14 @@ testing rules.
     Unicode case-insensitive prioritized candidate queries: multi-term AND -> filename -> rarest-term backfill),
     `IndexSyncTrigger`, `DocumentIndexer` with two-tier sync and bounded resync coalescing, dual-path RRF hybrid
     search, international deadlines, duplicate/version-chain detection, sparse TF-IDF & c-TF-IDF dossiers.
-  - `:data:llm`: Gemma 4 E2B (LiteRT-LM) pipelines sharing `DocumentTypeResolver`.
+  - `:data:llm`: shared Gemini Nano (ML Kit GenAI Prompt API via Android AICore) pipelines sharing
+    `DocumentTypeResolver`.
   - `:features:files`: 4-lens file browser (`Folders`, `Dossiers`, `Types`, `Trash`), multi-select,
     dossier CRUD, `FileStorageRepository.trashDocument()`, and `IndexSyncTrigger`.
   - `:app`: Metro `AppGraph`, Navigation 3 (2-tab + floating Command Bar shell), `IndexStatusCard`
     deferred camera/OCR messaging, WorkManager wiring (`IndexWorkScheduler`, `IndexWorker`),
-    `POST_NOTIFICATIONS` request, backup-disabled and `datatransport`-stripped manifest.
+    foreground `DossierLabelEnricher`, `POST_NOTIFICATIONS` request, backup-disabled and
+    `datatransport`-stripped manifest.
 
 ---
 

@@ -72,13 +72,50 @@ class SettingsViewModelTest {
   }
 
   @Test
-  fun formatLocalModelSummary_usesRealBackendAndNeverHardcodesNpu() {
-    val gpuSummary = formatLocalModelSummary(
-      LlmAvailability.Ready(modelName = "Gemma 4 E2B", backend = "GPU"),
+  fun formatLocalModelSummary_formatsAllGeminiNanoStatesWithoutNpuOrFilePaths() {
+    val ready = formatLocalModelSummary(LlmAvailability.Ready(modelName = "Gemini Nano"))
+    assertThat(ready.headline).isEqualTo("Gemini Nano · Ready")
+    assertThat(ready.headline).doesNotContain("NPU")
+    assertThat(ready.detail).doesNotContain("NPU")
+    assertThat(ready.detail).contains("Android AICore")
+
+    val downloadable = formatLocalModelSummary(LlmAvailability.Downloadable)
+    assertThat(downloadable.headline).isEqualTo("Gemini Nano ready to set up")
+    assertThat(downloadable.tone).isEqualTo(LocalModelStatusTone.Unavailable)
+
+    val downloading = formatLocalModelSummary(LlmAvailability.Downloading)
+    assertThat(downloading.headline).isEqualTo("Preparing Gemini Nano...")
+    assertThat(downloading.tone).isEqualTo(LocalModelStatusTone.Checking)
+
+    val unavailable = formatLocalModelSummary(LlmAvailability.Unavailable("Not supported"))
+    assertThat(unavailable.headline).isEqualTo("Not supported on this device")
+    assertThat(unavailable.detail).isEqualTo("Not supported")
+
+    val error = formatLocalModelSummary(LlmAvailability.Error("Quota hit"))
+    assertThat(error.headline).isEqualTo("Status unavailable")
+    assertThat(error.tone).isEqualTo(LocalModelStatusTone.Error)
+  }
+
+  @Test
+  fun prepareLocalModel_transitionsDownloadingToReadyAndShowsSnackbar() = runTest(testDispatcher) {
+    val prepareGate = CompletableDeferred<LlmAvailability>()
+    val askRepo = FakeDocumentAskRepository(
+      availability = LlmAvailability.Downloadable,
+      onPrepare = { prepareGate.await() },
     )
-    assertThat(gpuSummary.headline).isEqualTo("Gemma 4 E2B · Ready on GPU")
-    assertThat(gpuSummary.headline).doesNotContain("NPU")
-    assertThat(gpuSummary.detail).doesNotContain("NPU")
+    val vm = createViewModel(askRepo = askRepo)
+    advanceUntilIdle()
+    assertThat(vm.uiState.value.localModel.availability).isEqualTo(LlmAvailability.Downloadable)
+
+    vm.prepareLocalModel()
+    assertThat(vm.uiState.value.isPreparingLocalModel).isTrue()
+    assertThat(vm.uiState.value.localModel.availability).isEqualTo(LlmAvailability.Downloading)
+
+    prepareGate.complete(LlmAvailability.Ready("Gemini Nano"))
+    advanceUntilIdle()
+    assertThat(vm.uiState.value.isPreparingLocalModel).isFalse()
+    assertThat(vm.uiState.value.localModel.availability).isEqualTo(LlmAvailability.Ready("Gemini Nano"))
+    assertThat(vm.uiState.value.snackbarMessage?.text).isEqualTo("Gemini Nano is ready")
   }
 
   @Test
@@ -91,7 +128,7 @@ class SettingsViewModelTest {
     advanceUntilIdle()
     assertThat(vm.uiState.value.statsLoaded).isTrue()
     assertThat(vm.uiState.value.indexStats.totalDocumentCount).isEqualTo(1_482)
-    assertThat(vm.uiState.value.localModel.headline).contains("GPU")
+    assertThat(vm.uiState.value.localModel.headline).isEqualTo("Gemini Nano · Ready")
     assertThat(vm.uiState.value.embedderStatus)
       .isEqualTo(EmbedderStatus.Ready(EmbedderDescriptor("embedding-gemma-256d", 256)))
 
@@ -105,12 +142,12 @@ class SettingsViewModelTest {
     assertThat(prefs.state.value.ocrEnabled).isFalse()
     assertThat(syncTrigger.immediateSyncCount).isEqualTo(1)
 
-    vm.setOvernightEnrichmentEnabled(false)
+    vm.setSmartDossierLabelsEnabled(false)
     vm.setDeadlineRemindersEnabled(false)
     vm.setDuplicateAlertsEnabled(false)
     vm.setWeeklyStorageDigestEnabled(false)
     advanceUntilIdle()
-    assertThat(prefs.state.value.overnightEnrichmentEnabled).isFalse()
+    assertThat(prefs.state.value.smartDossierLabelsEnabled).isFalse()
     assertThat(prefs.state.value.deadlineRemindersEnabled).isFalse()
     assertThat(prefs.state.value.duplicateAlertsEnabled).isFalse()
     assertThat(prefs.state.value.weeklyStorageDigestEnabled).isFalse()
@@ -339,13 +376,14 @@ class SettingsViewModelTest {
     prefs: FakeUserPreferencesRepository = FakeUserPreferencesRepository(),
     indexer: FakeDocumentIndexer = FakeDocumentIndexer(),
     syncTrigger: RecordingIndexSyncTrigger = RecordingIndexSyncTrigger(),
+    askRepo: FakeDocumentAskRepository = FakeDocumentAskRepository(),
     fileStorage: FakeFileStorageRepository = FakeFileStorageRepository(),
     textEmbedder: FakeTextEmbedder = FakeTextEmbedder(),
   ): SettingsViewModel = SettingsViewModel(
     userPreferencesRepository = prefs,
     documentIndexer = indexer,
     indexSyncTrigger = syncTrigger,
-    documentAskRepository = FakeDocumentAskRepository(),
+    documentAskRepository = askRepo,
     textEmbedder = textEmbedder,
     fileStorage = fileStorage,
     storageRootProvider = object : StorageRootProvider {
@@ -381,8 +419,8 @@ class SettingsViewModelTest {
       state.update { it.copy(ocrEnabled = enabled) }
     }
 
-    override suspend fun setOvernightEnrichmentEnabled(enabled: Boolean) {
-      state.update { it.copy(overnightEnrichmentEnabled = enabled) }
+    override suspend fun setSmartDossierLabelsEnabled(enabled: Boolean) {
+      state.update { it.copy(smartDossierLabelsEnabled = enabled) }
     }
 
     override suspend fun setDeadlineRemindersEnabled(enabled: Boolean) {
@@ -447,9 +485,13 @@ class SettingsViewModelTest {
     }
   }
 
-  private class FakeDocumentAskRepository : DocumentAskRepository {
-    override suspend fun checkAvailability(): LlmAvailability =
-      LlmAvailability.Ready(modelName = "Gemma 4 E2B", backend = "GPU")
+  private class FakeDocumentAskRepository(
+    private val availability: LlmAvailability = LlmAvailability.Ready(modelName = "Gemini Nano"),
+    private val onPrepare: suspend () -> LlmAvailability = { availability },
+  ) : DocumentAskRepository {
+    override suspend fun checkAvailability(): LlmAvailability = availability
+
+    override suspend fun prepareModel(): LlmAvailability = onPrepare()
 
     override suspend fun ask(
       question: String,

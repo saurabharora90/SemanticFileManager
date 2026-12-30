@@ -11,7 +11,7 @@ import kotlinx.serialization.Serializable
 data class UserPreferences(
   val excludedRelativeDirs: Set<String> = emptySet(),
   val ocrEnabled: Boolean = true,
-  val overnightEnrichmentEnabled: Boolean = true,
+  val smartDossierLabelsEnabled: Boolean = true,
   val deadlineRemindersEnabled: Boolean = true,
   val duplicateAlertsEnabled: Boolean = true,
   val weeklyStorageDigestEnabled: Boolean = true,

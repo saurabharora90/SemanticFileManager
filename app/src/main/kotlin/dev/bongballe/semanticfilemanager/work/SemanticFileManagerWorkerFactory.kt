@@ -19,7 +19,6 @@ class SemanticFileManagerWorkerFactory(
   private val documentIndexer: DocumentIndexer,
   private val fileStorage: FileStorageRepository,
   private val userPreferences: UserPreferencesRepository,
-  private val overnightEnricher: OvernightDossierEnricher,
   private val workScheduler: IndexWorkScheduler,
 ) : WorkerFactory() {
 
@@ -37,7 +36,6 @@ class SemanticFileManagerWorkerFactory(
           documentIndexer = documentIndexer,
           fileStorage = fileStorage,
           userPreferences = userPreferences,
-          overnightEnricher = overnightEnricher,
           onRescheduleObserver = { workScheduler.rescheduleMediaStoreObserver() },
           onEnsureObserver = { workScheduler.ensureMediaStoreObserverScheduled() },
         )

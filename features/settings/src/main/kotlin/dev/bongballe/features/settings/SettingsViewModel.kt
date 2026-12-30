@@ -15,6 +15,7 @@ import dev.bongballe.libs.base.DispatcherType
 import dev.bongballe.libs.base.qualifier.WithDispatcherType
 import dev.bongballe.libs.base.qualifier.WithScope
 import dev.bongballe.libs.model.IndexProgress
+import dev.bongballe.libs.model.LlmAvailability
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.ContributesIntoMap
 import dev.zacsweers.metro.Inject
@@ -138,6 +139,37 @@ class SettingsViewModel internal constructor(
     refreshEmbedderStatus()
   }
 
+  fun prepareLocalModel() {
+    if (_uiState.value.isPreparingLocalModel) return
+    localModelLoadJob?.cancel()
+    _uiState.update {
+      it.copy(
+        isPreparingLocalModel = true,
+        localModel = formatLocalModelSummary(LlmAvailability.Downloading),
+      )
+    }
+    localModelLoadJob = viewModelScope.launch {
+      val availability = appScope.async {
+        documentAskRepository.prepareModel()
+      }.await()
+      _uiState.update {
+        it.copy(
+          isPreparingLocalModel = false,
+          localModel = formatLocalModelSummary(availability),
+        )
+      }
+      when (availability) {
+        is LlmAvailability.Ready -> showMessage("Gemini Nano is ready")
+        is LlmAvailability.Unavailable,
+        is LlmAvailability.Error,
+        -> showMessage("Could not activate Gemini Nano")
+        LlmAvailability.Downloadable,
+        LlmAvailability.Downloading,
+        -> Unit
+      }
+    }
+  }
+
   private fun refreshEmbedderStatus() {
     embedderStatusLoadJob?.cancel()
     embedderStatusLoadJob = viewModelScope.launch {
@@ -167,11 +199,11 @@ class SettingsViewModel internal constructor(
     }
   }
 
-  fun setOvernightEnrichmentEnabled(enabled: Boolean) {
+  fun setSmartDossierLabelsEnabled(enabled: Boolean) {
     viewModelScope.launch {
       appScope.async {
-        userPreferencesRepository.setOvernightEnrichmentEnabled(enabled)
-        logcat(LOG_TAG, LogPriority.INFO) { "Settings updated overnightEnrichmentEnabled=$enabled" }
+        userPreferencesRepository.setSmartDossierLabelsEnabled(enabled)
+        logcat(LOG_TAG, LogPriority.INFO) { "Settings updated smartDossierLabelsEnabled=$enabled" }
       }.await()
     }
   }

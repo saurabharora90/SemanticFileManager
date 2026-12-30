@@ -56,7 +56,9 @@ class DefaultDocumentAskRepository(
   override suspend fun checkAvailability(): LlmAvailability =
     withContext(ioContext) { llmEngine.checkAvailability() }
 
-  @Suppress("TooGenericExceptionCaught")
+  override suspend fun prepareModel(): LlmAvailability =
+    withContext(ioContext) { llmEngine.prepareModel() }
+
   override suspend fun ask(
     question: String,
     dossierId: String?,
@@ -130,19 +132,21 @@ class DefaultDocumentAskRepository(
         )
       } catch (ce: CancellationException) {
         throw ce
-      } catch (e: Exception) {
+      } catch (e: LlmQuotaExceededException) {
+        logcat(LogPriority.WARN) { "Ask hit LLM quota: ${e.message}" }
+        failedAskAnswer(allCitations, e.message ?: "On-device AI quota exceeded.")
+      } catch (e: LlmBackgroundBlockedException) {
+        logcat(LogPriority.WARN) { "Ask blocked in background: ${e.message}" }
+        failedAskAnswer(allCitations, e.message ?: "Keep the app open to ask questions.")
+      } catch (e: LlmTransientException) {
+        logcat(LogPriority.WARN) { "Ask hit transient LLM error: ${e.asLog()}" }
+        failedAskAnswer(allCitations, e.message ?: "On-device AI is temporarily unavailable.")
+      } catch (e: IllegalStateException) {
         logcat(LogPriority.ERROR) { "Ask generation failed: ${e.asLog()}" }
-        val reason = e.message?.takeIf { it.isNotBlank() } ?: "On-device inference failed."
-        AskAnswer(
-          answer = "Could not generate an answer: $reason",
-          citations = allCitations,
-          isGrounded = false,
-          errorReason = reason,
-        )
+        failedAskAnswer(allCitations, e.message?.takeIf { it.isNotBlank() } ?: "On-device inference failed.")
       }
     }
 
-  @Suppress("TooGenericExceptionCaught")
   override suspend fun compareVersions(
     previousId: DocumentId,
     latestId: DocumentId,
@@ -208,21 +212,26 @@ class DefaultDocumentAskRepository(
         )
       } catch (ce: CancellationException) {
         throw ce
-      } catch (e: Exception) {
+      } catch (e: LlmQuotaExceededException) {
+        logcat(LogPriority.WARN) { "Version comparison hit LLM quota: ${e.message}" }
+        failedComparison(previousId, latestId, citations, e.message ?: "On-device AI quota exceeded.")
+      } catch (e: LlmBackgroundBlockedException) {
+        logcat(LogPriority.WARN) { "Version comparison blocked in background: ${e.message}" }
+        failedComparison(previousId, latestId, citations, e.message ?: "Keep the app open to compare documents.")
+      } catch (e: LlmTransientException) {
+        logcat(LogPriority.WARN) { "Version comparison hit transient LLM error: ${e.asLog()}" }
+        failedComparison(previousId, latestId, citations, e.message ?: "On-device AI is temporarily unavailable.")
+      } catch (e: IllegalStateException) {
         logcat(LogPriority.ERROR) { "Version comparison failed: ${e.asLog()}" }
-        val reason = e.message?.takeIf { it.isNotBlank() } ?: "Document comparison failed."
-        DocumentComparison(
-          previousDocumentId = previousId,
-          latestDocumentId = latestId,
-          summary = "Could not compare documents: $reason",
-          keyChanges = emptyList(),
-          citations = citations,
-          errorReason = reason,
+        failedComparison(
+          previousId,
+          latestId,
+          citations,
+          e.message?.takeIf { it.isNotBlank() } ?: "Document comparison failed.",
         )
       }
     }
 
-  @Suppress("TooGenericExceptionCaught")
   override suspend fun suggestDossierLabel(
     documentTitles: List<String>,
     excerpts: List<String>,
@@ -234,10 +243,10 @@ class DefaultDocumentAskRepository(
       val prompt = buildString {
         appendLine("Suggest a concise 1 to 3 word folder name for these related personal documents.")
         appendLine("Respond with ONLY the folder name, no quotes or punctuation.")
-        appendLine("Titles:")
+        appendLine("## Titles")
         documentTitles.take(MAX_LABEL_DOCS).forEach { title -> appendLine("- ${title.take(120)}") }
         if (excerpts.isNotEmpty()) {
-          appendLine("Excerpts:")
+          appendLine("## Excerpts")
           excerpts.take(MAX_LABEL_EXCERPTS).forEach { excerpt -> appendLine("- ${excerpt.take(200)}") }
         }
       }.take(MAX_PROMPT_CHARS)
@@ -253,11 +262,32 @@ class DefaultDocumentAskRepository(
         candidate?.takeIf { it.isNotBlank() }
       } catch (ce: CancellationException) {
         throw ce
-      } catch (e: Exception) {
+      } catch (e: IllegalStateException) {
         logcat(LogPriority.WARN) { "Dossier label suggestion failed: ${e.asLog()}" }
         null
       }
     }
+
+  private fun failedAskAnswer(citations: List<Citation>, reason: String): AskAnswer = AskAnswer(
+    answer = "Could not generate an answer: $reason",
+    citations = citations,
+    isGrounded = false,
+    errorReason = reason,
+  )
+
+  private fun failedComparison(
+    previousId: DocumentId,
+    latestId: DocumentId,
+    citations: List<Citation>,
+    reason: String,
+  ): DocumentComparison = DocumentComparison(
+    previousDocumentId = previousId,
+    latestDocumentId = latestId,
+    summary = "Could not compare documents: $reason",
+    keyChanges = emptyList(),
+    citations = citations,
+    errorReason = reason,
+  )
 
   private suspend fun retrieveContextHits(
     question: String,
@@ -297,9 +327,10 @@ class DefaultDocumentAskRepository(
           """{"answer":"...","cards":[{"title":"...","summary":"...","highlights":["..."],"citations":[1]}]}""",
       )
       appendLine()
-      appendLine("Question: ${question.take(MAX_QUESTION_CHARS)}")
+      appendLine("## Question")
+      appendLine(question.take(MAX_QUESTION_CHARS))
       appendLine()
-      appendLine("Sources:")
+      appendLine("## Sources")
     }
 
     val builder = StringBuilder(header)
@@ -328,10 +359,10 @@ class DefaultDocumentAskRepository(
       appendLine("Compare these two document versions and list concrete changes in terms, dates, or amounts.")
       appendLine("Start with a 1-sentence summary, then bullet points starting with '- ' citing [1] and [2].")
       appendLine()
-      appendLine("[1] Previous ($prevName):")
+      appendLine("## [1] Previous ($prevName)")
       appendLine(prevText.take(MAX_COMPARE_DOC_CHARS))
       appendLine()
-      appendLine("[2] Latest ($latestName):")
+      appendLine("## [2] Latest ($latestName)")
       appendLine(latestText.take(MAX_COMPARE_DOC_CHARS))
     }.take(MAX_PROMPT_CHARS)
 
@@ -384,9 +415,9 @@ class DefaultDocumentAskRepository(
   private fun LlmAvailability.toReasonString(): String =
     when (this) {
       is LlmAvailability.Ready -> "Ready"
-      is LlmAvailability.ModelNotInstalled ->
-        "On-device LLM model is not installed yet (expected at $expectedPath)."
-      is LlmAvailability.DeviceUnsupported -> reason
+      LlmAvailability.Downloadable -> "Gemini Nano is ready to set up in Settings."
+      LlmAvailability.Downloading -> "Gemini Nano is preparing on your device."
+      is LlmAvailability.Unavailable -> reason
       is LlmAvailability.Error -> reason
     }
 

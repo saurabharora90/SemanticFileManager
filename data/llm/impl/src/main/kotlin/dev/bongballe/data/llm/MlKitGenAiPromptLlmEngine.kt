@@ -1,0 +1,620 @@
+package dev.bongballe.data.llm
+
+import android.os.RemoteException
+import com.google.mlkit.genai.common.DownloadStatus
+import com.google.mlkit.genai.common.FeatureStatus
+import com.google.mlkit.genai.common.GenAiException
+import com.google.mlkit.genai.prompt.Generation
+import com.google.mlkit.genai.prompt.GenerativeModel
+import com.google.mlkit.genai.prompt.TextPart
+import com.google.mlkit.genai.prompt.generateContentRequest
+import dev.bongballe.libs.base.DispatcherType
+import dev.bongballe.libs.base.qualifier.WithDispatcherType
+import dev.bongballe.libs.model.LlmAvailability
+import dev.zacsweers.metro.AppScope
+import dev.zacsweers.metro.ContributesBinding
+import dev.zacsweers.metro.Inject
+import dev.zacsweers.metro.SingleIn
+import dev.zacsweers.metro.binding
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.coroutineContext
+import kotlin.time.TimeSource
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
+import logcat.LogPriority
+import logcat.asLog
+import logcat.logcat
+
+/**
+ * Abstraction over ML Kit's [GenerativeModel] so JVM tests can supply pure fakes without mocks.
+ */
+internal interface PromptModelClient : AutoCloseable {
+  suspend fun checkStatus(): Int
+  fun download(): Flow<DownloadStatus>
+  suspend fun warmup()
+  suspend fun getBaseModelName(): String
+  suspend fun getTokenLimit(): Int
+  suspend fun countTokens(prompt: String, maxOutputTokens: Int): Int
+  suspend fun generateContent(prompt: String, maxOutputTokens: Int): String
+}
+
+private class MlKitPromptModelClient(private val model: GenerativeModel) : PromptModelClient {
+  override suspend fun checkStatus(): Int = model.checkStatus()
+
+  override fun download(): Flow<DownloadStatus> = model.download()
+
+  override suspend fun warmup() {
+    model.warmup()
+  }
+
+  override suspend fun getBaseModelName(): String = model.getBaseModelName()
+
+  override suspend fun getTokenLimit(): Int = model.getTokenLimit()
+
+  override suspend fun countTokens(prompt: String, maxOutputTokens: Int): Int =
+    model.countTokens(buildRequest(prompt, maxOutputTokens)).totalTokens
+
+  override suspend fun generateContent(prompt: String, maxOutputTokens: Int): String =
+    model.generateContent(buildRequest(prompt, maxOutputTokens))
+      .candidates
+      .firstOrNull()
+      ?.text
+      .orEmpty()
+      .trim()
+
+  override fun close() {
+    model.close()
+  }
+
+  private fun buildRequest(prompt: String, maxOutputTokens: Int) =
+    generateContentRequest(TextPart(prompt.ifBlank { " " })) {
+      temperature = SAMPLER_TEMPERATURE
+      topK = SAMPLER_TOP_K
+      topP = SAMPLER_TOP_P
+      this.maxOutputTokens = maxOutputTokens
+      candidateCount = 1
+    }
+
+  private companion object {
+    const val SAMPLER_TEMPERATURE = 0.2f
+    const val SAMPLER_TOP_K = 20
+    const val SAMPLER_TOP_P = 0.9f
+  }
+}
+
+/**
+ * On-device LLM engine powered by shared system-managed Gemini Nano via Android AICore (ML Kit
+ * GenAI Prompt API). Zero per-app model weights are bundled or downloaded into app storage.
+ *
+ * Coordinates client acquisition and teardown with a lock-free [AtomicReference] state machine,
+ * single-flight [CompletableDeferred], and per-client [SupervisorJob] child scope so non-blocking
+ * callers (`allowDownload = false`) never stall behind downloads and `close()` cancels in-flight
+ * calls cleanly before releasing native handles.
+ */
+@SingleIn(AppScope::class)
+@ContributesBinding(AppScope::class, binding = binding<LlmEngine>())
+class MlKitGenAiPromptLlmEngine internal constructor(
+  private val ioContext: CoroutineContext = Dispatchers.IO,
+  private val sleep: suspend (Long) -> Unit = { delay(it) },
+  private val clientFactory: () -> PromptModelClient = { MlKitPromptModelClient(Generation.getClient()) },
+) : LlmEngine,
+  AutoCloseable {
+
+  @Inject
+  constructor(
+    @WithDispatcherType(DispatcherType.IO) ioContext: CoroutineContext,
+  ) : this(
+    ioContext = ioContext,
+    sleep = { delay(it) },
+    clientFactory = { MlKitPromptModelClient(Generation.getClient()) },
+  )
+
+  private val state = AtomicReference<ClientState>(ClientState.Empty)
+
+  override suspend fun checkAvailability(): LlmAvailability = withContext(ioContext) {
+    val current: ClientState = state.get()
+    when (current) {
+      is ClientState.Ready -> return@withContext LlmAvailability.Ready(current.loaded.modelName)
+      is ClientState.Acquiring -> if (current.allowDownload) return@withContext LlmAvailability.Downloading
+      ClientState.Empty -> Unit
+    }
+
+    val probe = clientFactory()
+    try {
+      when (val status = probe.checkStatus()) {
+        FeatureStatus.AVAILABLE -> {
+          val rawName = readBaseModelNameOrNull(probe)
+          LlmAvailability.Ready(formatDisplayModelName(rawName))
+        }
+        FeatureStatus.DOWNLOADABLE -> LlmAvailability.Downloadable
+        FeatureStatus.DOWNLOADING -> LlmAvailability.Downloading
+        FeatureStatus.UNAVAILABLE -> LlmAvailability.Unavailable(UNAVAILABLE_REASON)
+        else -> LlmAvailability.Error("Unexpected on-device model status: $status")
+      }
+    } catch (ce: CancellationException) {
+      throw ce
+    } catch (e: GenAiException) {
+      mapProbeGenAiException(e)
+    } catch (e: RemoteException) {
+      logcat(LogPriority.WARN) { "Gemini Nano availability probe failed: ${e.asLog()}" }
+      LlmAvailability.Error("Android AICore is temporarily unavailable.")
+    } finally {
+      probe.closeQuietly()
+    }
+  }
+
+  override suspend fun prepareModel(): LlmAvailability = withContext(ioContext) {
+    when (val outcome = acquireClient(allowDownload = true)) {
+      is AcquireOutcome.Ready -> LlmAvailability.Ready(outcome.loaded.modelName)
+      AcquireOutcome.Downloadable -> LlmAvailability.Downloadable
+      AcquireOutcome.Downloading -> LlmAvailability.Downloading
+      AcquireOutcome.Unavailable -> LlmAvailability.Unavailable(UNAVAILABLE_REASON)
+      is AcquireOutcome.QuotaExceeded -> LlmAvailability.Error("On-device AI quota temporarily exceeded.")
+      is AcquireOutcome.BackgroundBlocked ->
+        LlmAvailability.Error("Keep the app open while preparing Gemini Nano.")
+      is AcquireOutcome.TransientError -> LlmAvailability.Error(formatTransientReason(outcome.cause))
+      AcquireOutcome.Retry -> LlmAvailability.Error("Gemini Nano preparation was interrupted. Please try again.")
+    }
+  }
+
+  override suspend fun generate(prompt: String, maxOutputTokens: Int): String = withContext(ioContext) {
+    val loaded = when (val outcome = acquireClient(allowDownload = false)) {
+      is AcquireOutcome.Ready -> outcome.loaded
+      AcquireOutcome.Downloadable,
+      AcquireOutcome.Downloading,
+      -> throw LlmTransientException("Gemini Nano is not ready yet.")
+      AcquireOutcome.Unavailable -> error(UNAVAILABLE_REASON)
+      is AcquireOutcome.QuotaExceeded -> throw outcome.exception
+      is AcquireOutcome.BackgroundBlocked -> throw outcome.exception
+      is AcquireOutcome.TransientError ->
+        throw LlmTransientException("Gemini Nano is transiently unavailable.", outcome.cause)
+      AcquireOutcome.Retry -> throw LlmTransientException("Gemini Nano initialization was interrupted.")
+    }
+
+    val boundedMaxTokens = maxOutputTokens.coerceAtLeast(1)
+    val startMark = TimeSource.Monotonic.markNow()
+    logcat(LogPriority.DEBUG) {
+      "Gemini Nano generate started: promptChars=${prompt.length}, maxOutputTokens=$boundedMaxTokens"
+    }
+    val deferred = loaded.scope.async {
+      generateWithBudgetAndRetry(
+        client = loaded.client,
+        rawPrompt = prompt,
+        requestedMaxOutputTokens = boundedMaxTokens,
+      )
+    }
+    val output = try {
+      deferred.await()
+    } catch (ce: CancellationException) {
+      deferred.cancel(ce)
+      if (!coroutineContext.isActive) throw ce
+      throw LlmTransientException("Gemini Nano client was closed during inference.", ce)
+    }
+    logcat(LogPriority.INFO) {
+      "Gemini Nano generate completed: model=${loaded.modelName}, outputChars=${output.length}, " +
+        "elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
+    }
+    output
+  }
+
+  override fun close() {
+    val previous: ClientState = state.getAndSet(ClientState.Empty)
+    when (previous) {
+      is ClientState.Ready -> previous.loaded.close()
+      is ClientState.Acquiring,
+      ClientState.Empty,
+      -> Unit
+    }
+  }
+
+  private class LoadedClient(val client: PromptModelClient, val modelName: String, ioContext: CoroutineContext) {
+    private val job = SupervisorJob()
+    val scope = CoroutineScope(job + ioContext)
+
+    init {
+      job.invokeOnCompletion { client.closeQuietly() }
+    }
+
+    fun close() {
+      job.cancel()
+    }
+  }
+
+  private sealed interface AcquireOutcome {
+    data class Ready(val loaded: LoadedClient) : AcquireOutcome
+    data object Downloadable : AcquireOutcome
+    data object Downloading : AcquireOutcome
+    data object Unavailable : AcquireOutcome
+    data class QuotaExceeded(val exception: LlmQuotaExceededException) : AcquireOutcome
+    data class BackgroundBlocked(val exception: LlmBackgroundBlockedException) : AcquireOutcome
+    data class TransientError(val cause: Throwable? = null) : AcquireOutcome
+    data object Retry : AcquireOutcome
+  }
+
+  private sealed interface ClientState {
+    data object Empty : ClientState
+    data class Acquiring(val allowDownload: Boolean, val deferred: CompletableDeferred<AcquireOutcome>) : ClientState
+    data class Ready(val loaded: LoadedClient) : ClientState
+  }
+
+  private suspend fun acquireClient(allowDownload: Boolean): AcquireOutcome {
+    while (true) {
+      val current: ClientState = state.get()
+      when (current) {
+        is ClientState.Ready -> return AcquireOutcome.Ready(current.loaded)
+        is ClientState.Acquiring -> {
+          if (!allowDownload && current.allowDownload) {
+            return AcquireOutcome.Downloading
+          }
+          val outcome = current.deferred.await()
+          val shouldRetry = outcome is AcquireOutcome.Retry ||
+            (allowDownload && (outcome is AcquireOutcome.Downloadable || outcome is AcquireOutcome.Downloading))
+          if (!shouldRetry) {
+            return outcome
+          }
+        }
+        ClientState.Empty -> {
+          val acquiring = ClientState.Acquiring(
+            allowDownload = allowDownload,
+            deferred = CompletableDeferred(),
+          )
+          if (state.compareAndSet(ClientState.Empty, acquiring)) {
+            return runAcquisition(acquiring, allowDownload)
+          }
+        }
+      }
+    }
+  }
+
+  private suspend fun runAcquisition(
+    acquiring: ClientState.Acquiring,
+    allowDownload: Boolean,
+  ): AcquireOutcome {
+    var published = false
+    try {
+      val outcome = acquireReadyClient(allowDownload = allowDownload)
+      if (outcome is AcquireOutcome.Ready) {
+        return if (state.compareAndSet(acquiring, ClientState.Ready(outcome.loaded))) {
+          published = true
+          acquiring.deferred.complete(outcome)
+          outcome
+        } else {
+          outcome.loaded.close()
+          val raced = AcquireOutcome.TransientError()
+          published = true
+          acquiring.deferred.complete(raced)
+          raced
+        }
+      }
+      state.compareAndSet(acquiring, ClientState.Empty)
+      published = true
+      acquiring.deferred.complete(outcome)
+      return outcome
+    } catch (ce: CancellationException) {
+      state.compareAndSet(acquiring, ClientState.Empty)
+      published = true
+      acquiring.deferred.complete(AcquireOutcome.Retry)
+      throw ce
+    } finally {
+      if (!published) {
+        state.compareAndSet(acquiring, ClientState.Empty)
+        acquiring.deferred.complete(AcquireOutcome.Retry)
+      }
+    }
+  }
+
+  private suspend fun acquireReadyClient(allowDownload: Boolean): AcquireOutcome {
+    val client = clientFactory()
+    var retained = false
+    return try {
+      val statusOutcome = ensureModelReady(client, allowDownload)
+      if (statusOutcome != null) {
+        return statusOutcome
+      }
+      val displayName = formatDisplayModelName(readBaseModelNameOrNull(client))
+      logcat(LogPriority.INFO) { "Acquired Gemini Nano client: model=$displayName" }
+      val loaded = LoadedClient(client = client, modelName = displayName, ioContext = ioContext)
+      retained = true
+      AcquireOutcome.Ready(loaded)
+    } catch (ce: CancellationException) {
+      throw ce
+    } catch (qe: LlmQuotaExceededException) {
+      AcquireOutcome.QuotaExceeded(qe)
+    } catch (be: LlmBackgroundBlockedException) {
+      AcquireOutcome.BackgroundBlocked(be)
+    } catch (e: GenAiException) {
+      logcat(LogPriority.WARN) { "Gemini Nano acquisition failed (errorCode=${e.errorCode}): ${e.asLog()}" }
+      mapAcquireGenAiException(e)
+    } catch (e: RemoteException) {
+      logcat(LogPriority.WARN) { "Gemini Nano acquisition RemoteException: ${e.asLog()}" }
+      AcquireOutcome.TransientError(e)
+    } finally {
+      if (!retained) {
+        client.closeQuietly()
+      }
+    }
+  }
+
+  private suspend fun ensureModelReady(
+    client: PromptModelClient,
+    allowDownload: Boolean,
+  ): AcquireOutcome? = when (val initialStatus = client.checkStatus()) {
+    FeatureStatus.AVAILABLE -> {
+      logcat(LogPriority.INFO) { "Warming up Gemini Nano model" }
+      client.warmup()
+      null
+    }
+    FeatureStatus.DOWNLOADABLE,
+    FeatureStatus.DOWNLOADING,
+    -> {
+      if (!allowDownload) {
+        logcat(LogPriority.DEBUG) { "Skipping Gemini Nano download on non-blocking call (status=$initialStatus)" }
+        if (initialStatus == FeatureStatus.DOWNLOADING) AcquireOutcome.Downloading else AcquireOutcome.Downloadable
+      } else {
+        logcat(LogPriority.INFO) { "Preparing Gemini Nano via Android AICore (status=$initialStatus)" }
+        client.download().collect { downloadStatus ->
+          if (downloadStatus is DownloadStatus.DownloadFailed) {
+            throw downloadStatus.e
+          }
+        }
+        logcat(LogPriority.INFO) { "Gemini Nano download complete; warming up" }
+        client.warmup()
+        null
+      }
+    }
+    FeatureStatus.UNAVAILABLE -> {
+      logcat(LogPriority.WARN) { "Gemini Nano unavailable on this device" }
+      AcquireOutcome.Unavailable
+    }
+    else -> {
+      logcat(LogPriority.WARN) { "Gemini Nano returned unexpected status=$initialStatus" }
+      AcquireOutcome.TransientError()
+    }
+  }
+
+  private suspend fun generateWithBudgetAndRetry(
+    client: PromptModelClient,
+    rawPrompt: String,
+    requestedMaxOutputTokens: Int,
+  ): String {
+    val budgeted = trimToTokenBudget(client, rawPrompt, requestedMaxOutputTokens)
+    var candidate = budgeted.text
+    val maxOutputTokens = budgeted.effectiveMaxOutputTokens
+    val budgetConfirmed = budgeted.budgetConfirmed
+
+    var busyAttempts = 0
+    var overflowAttempts = 0
+    while (true) {
+      try {
+        return client.generateContent(candidate, maxOutputTokens).trim()
+      } catch (e: GenAiException) {
+        if (e.errorCode == GenAiException.ErrorCode.BUSY && busyAttempts < MAX_BUSY_RETRIES) {
+          val retryMs = extractRetryDelayMillis(e) ?: (BASE_BUSY_DELAY_MS shl busyAttempts)
+          busyAttempts += 1
+          logcat(LogPriority.WARN) { "Gemini Nano BUSY, retry attempt=$busyAttempts delayMs=$retryMs" }
+          sleep(retryMs)
+        } else if (
+          e.errorCode == GenAiException.ErrorCode.REQUEST_TOO_LARGE &&
+          canShrinkAfterOverflow(budgetConfirmed, candidate.length, overflowAttempts)
+        ) {
+          overflowAttempts += 1
+          val nextLength = (candidate.length * 3) / 4
+          logcat(LogPriority.WARN) {
+            "Gemini Nano REQUEST_TOO_LARGE, shrink attempt=$overflowAttempts " +
+              "fromChars=${candidate.length} toChars=$nextLength"
+          }
+          candidate = truncateSurrogateSafe(candidate, nextLength)
+        } else {
+          throw translateGenerationGenAiException(e)
+        }
+      } catch (e: RemoteException) {
+        logcat(LogPriority.WARN) { "Gemini Nano generation RemoteException: ${e.asLog()}" }
+        throw LlmTransientException("Android AICore connection interrupted.", e)
+      }
+    }
+  }
+
+  private suspend fun trimToTokenBudget(
+    client: PromptModelClient,
+    rawPrompt: String,
+    requestedMaxOutputTokens: Int,
+  ): BudgetedPrompt {
+    val rawLimit = try {
+      client.getTokenLimit()
+    } catch (e: GenAiException) {
+      if (e.errorCode == GenAiException.ErrorCode.NOT_SUPPORTED) {
+        Int.MAX_VALUE
+      } else {
+        throw translateGenerationGenAiException(e)
+      }
+    } catch (e: RemoteException) {
+      throw LlmTransientException("Android AICore connection interrupted.", e)
+    }
+
+    if (rawLimit <= 0 || rawLimit == Int.MAX_VALUE) {
+      return BudgetedPrompt(
+        text = rawPrompt.trim(),
+        effectiveMaxOutputTokens = requestedMaxOutputTokens,
+        budgetConfirmed = false,
+      )
+    }
+
+    val effectiveMaxOutputTokens = minOf(requestedMaxOutputTokens, (rawLimit / 2).coerceAtLeast(1))
+    val inputBudget = (rawLimit - effectiveMaxOutputTokens).coerceAtLeast(MIN_INPUT_TOKENS)
+    var candidate = truncateSurrogateSafe(rawPrompt.trim(), inputBudget * APPROX_CHARS_PER_TOKEN)
+    var budgetConfirmed = false
+    var checking = true
+    while (checking && candidate.length > MIN_TRUNCATED_CHARS) {
+      val tokenCount = countTokensOrNull(client, candidate, effectiveMaxOutputTokens)
+      when {
+        tokenCount == null -> checking = false
+        tokenCount <= inputBudget -> {
+          budgetConfirmed = true
+          checking = false
+        }
+        else -> candidate = truncateSurrogateSafe(candidate, (candidate.length * 3) / 4)
+      }
+    }
+    return BudgetedPrompt(
+      text = candidate,
+      effectiveMaxOutputTokens = effectiveMaxOutputTokens,
+      budgetConfirmed = budgetConfirmed,
+    )
+  }
+
+  private suspend fun countTokensOrNull(
+    client: PromptModelClient,
+    prompt: String,
+    maxOutputTokens: Int,
+  ): Int? = try {
+    client.countTokens(prompt, maxOutputTokens)
+  } catch (ce: CancellationException) {
+    throw ce
+  } catch (e: GenAiException) {
+    if (e.errorCode == GenAiException.ErrorCode.NOT_SUPPORTED) {
+      null
+    } else {
+      throw translateGenerationGenAiException(e)
+    }
+  } catch (e: RemoteException) {
+    throw LlmTransientException("Android AICore connection interrupted.", e)
+  }
+
+  private suspend fun readBaseModelNameOrNull(client: PromptModelClient): String? = try {
+    client.getBaseModelName().takeIf { it.isNotBlank() }
+  } catch (ce: CancellationException) {
+    throw ce
+  } catch (e: GenAiException) {
+    if (e.errorCode == GenAiException.ErrorCode.NOT_SUPPORTED) {
+      null
+    } else {
+      logcat(LogPriority.WARN) { "Could not read Gemini Nano base model name (code=${e.errorCode})" }
+      null
+    }
+  } catch (_: RemoteException) {
+    null
+  }
+
+  private fun mapProbeGenAiException(e: GenAiException): LlmAvailability = when {
+    isPermanentErrorCode(e.errorCode) -> LlmAvailability.Unavailable(UNAVAILABLE_REASON)
+    e.errorCode == GenAiException.ErrorCode.PER_APP_BATTERY_USE_QUOTA_EXCEEDED ->
+      LlmAvailability.Error("On-device AI quota temporarily exceeded.")
+    e.errorCode == GenAiException.ErrorCode.NOT_ENOUGH_DISK_SPACE ->
+      LlmAvailability.Error("Not enough free storage to prepare Gemini Nano.")
+    e.errorCode == GenAiException.ErrorCode.BACKGROUND_USE_BLOCKED ->
+      LlmAvailability.Error("Keep the app open to check Gemini Nano status.")
+    else -> {
+      logcat(LogPriority.WARN) { "Gemini Nano probe GenAiException (errorCode=${e.errorCode}): ${e.asLog()}" }
+      LlmAvailability.Error(e.message?.takeIf { it.isNotBlank() } ?: "On-device AI status unavailable.")
+    }
+  }
+
+  private fun mapAcquireGenAiException(e: GenAiException): AcquireOutcome = when {
+    isPermanentErrorCode(e.errorCode) -> AcquireOutcome.Unavailable
+    e.errorCode == GenAiException.ErrorCode.PER_APP_BATTERY_USE_QUOTA_EXCEEDED ->
+      AcquireOutcome.QuotaExceeded(toQuotaException(e))
+    e.errorCode == GenAiException.ErrorCode.BACKGROUND_USE_BLOCKED ->
+      AcquireOutcome.BackgroundBlocked(LlmBackgroundBlockedException(BACKGROUND_BLOCKED_MESSAGE, e))
+    else -> AcquireOutcome.TransientError(e)
+  }
+
+  private fun translateGenerationGenAiException(e: GenAiException): RuntimeException = when (e.errorCode) {
+    GenAiException.ErrorCode.PER_APP_BATTERY_USE_QUOTA_EXCEEDED -> toQuotaException(e)
+    GenAiException.ErrorCode.BACKGROUND_USE_BLOCKED -> LlmBackgroundBlockedException(BACKGROUND_BLOCKED_MESSAGE, e)
+    else -> LlmTransientException(e.message?.takeIf { it.isNotBlank() } ?: "On-device AI generation failed.", e)
+  }
+
+  private fun toQuotaException(e: GenAiException): LlmQuotaExceededException {
+    val retryMs = extractRetryDelayMillis(e) ?: DEFAULT_QUOTA_RETRY_MS
+    logcat(LogPriority.WARN) {
+      "Gemini Nano quota exceeded (PER_APP_BATTERY_USE_QUOTA_EXCEEDED), retryMs=$retryMs"
+    }
+    return LlmQuotaExceededException(
+      message = "Gemini Nano quota exceeded (retry in ${retryMs}ms).",
+      retryDelayMillis = retryMs,
+      cause = e,
+    )
+  }
+
+  private fun isPermanentErrorCode(errorCode: Int): Boolean =
+    errorCode == GenAiException.ErrorCode.NOT_SUPPORTED ||
+      errorCode == GenAiException.ErrorCode.NOT_AVAILABLE ||
+      errorCode == GenAiException.ErrorCode.FEATURE_NOT_FOUND ||
+      errorCode == GenAiException.ErrorCode.AICORE_INCOMPATIBLE ||
+      errorCode == GenAiException.ErrorCode.NEEDS_SYSTEM_UPDATE
+
+  private fun extractRetryDelayMillis(exception: GenAiException): Long? {
+    val delayDuration = runCatching { exception.retryDelay }.getOrNull() ?: return null
+    val millis = delayDuration.toMillis()
+    return millis.takeIf { it > 0L }
+  }
+
+  private fun canShrinkAfterOverflow(
+    budgetConfirmed: Boolean,
+    candidateLength: Int,
+    overflowAttempts: Int,
+  ): Boolean = !budgetConfirmed &&
+    candidateLength > MIN_TRUNCATED_CHARS &&
+    overflowAttempts < MAX_OVERFLOW_RETRIES
+
+  private fun formatTransientReason(cause: Throwable?): String = when {
+    cause is GenAiException && cause.errorCode == GenAiException.ErrorCode.NOT_ENOUGH_DISK_SPACE ->
+      "Not enough free storage to prepare Gemini Nano."
+    else -> "Gemini Nano is temporarily unavailable. Try again shortly."
+  }
+
+  private data class BudgetedPrompt(val text: String, val effectiveMaxOutputTokens: Int, val budgetConfirmed: Boolean)
+
+  internal companion object {
+    const val DEFAULT_MODEL_DISPLAY_NAME = "Gemini Nano"
+    const val UNAVAILABLE_REASON =
+      "Gemini Nano via Android AICore is not supported on this device. " +
+        "Keyword search, OCR, and dossiers still run on-device."
+    private const val BACKGROUND_BLOCKED_MESSAGE = "Gemini Nano can only run while the app is open."
+    private const val APPROX_CHARS_PER_TOKEN = 4
+    private const val MIN_INPUT_TOKENS = 64
+    private const val MIN_TRUNCATED_CHARS = 32
+    private const val MAX_BUSY_RETRIES = 3
+    private const val MAX_OVERFLOW_RETRIES = 4
+    private const val BASE_BUSY_DELAY_MS = 500L
+    private const val DEFAULT_QUOTA_RETRY_MS = 3_600_000L
+
+    fun formatDisplayModelName(rawName: String?): String {
+      val cleaned = rawName?.trim().orEmpty()
+      if (cleaned.isEmpty()) return DEFAULT_MODEL_DISPLAY_NAME
+      return if (cleaned.contains("gemini", ignoreCase = true)) {
+        cleaned
+      } else {
+        "$DEFAULT_MODEL_DISPLAY_NAME ($cleaned)"
+      }
+    }
+  }
+}
+
+internal fun truncateSurrogateSafe(text: String, maxChars: Int): String {
+  if (maxChars <= 0) return ""
+  if (text.length <= maxChars) return text
+  var end = maxChars
+  if (end > 0 && Character.isHighSurrogate(text[end - 1])) {
+    end -= 1
+  }
+  return text.substring(0, end).trimEnd()
+}
+
+@Suppress("TooGenericExceptionCaught")
+private fun AutoCloseable.closeQuietly() {
+  try {
+    close()
+  } catch (_: Throwable) {
+    // Best-effort resource cleanup.
+  }
+}

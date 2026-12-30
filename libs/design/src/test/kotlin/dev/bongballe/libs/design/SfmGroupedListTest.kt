@@ -102,7 +102,7 @@ class SfmGroupedListTest {
               SfmGroupedItemDefaults.Icon(iconRes = R.drawable.ic_design_sparkle)
             },
             headlineContent = { SfmGroupedItemDefaults.Headline("Local AI model") },
-            supportingContent = { SfmGroupedItemDefaults.SupportingText("Gemma 4 E2B · Ready on GPU") },
+            supportingContent = { SfmGroupedItemDefaults.SupportingText("Gemini Nano · Ready") },
             trailingContent = { SfmGroupedItemDefaults.Chevron() },
             onClick = {},
           )
@@ -115,8 +115,8 @@ class SfmGroupedListTest {
           )
           SfmGroupedCardDefaults.Divider()
           SfmGroupedItem(
-            headlineContent = { SfmGroupedItemDefaults.Headline("Overnight enrichment") },
-            supportingContent = { SfmGroupedItemDefaults.SupportingText("While charging & idle") },
+            headlineContent = { SfmGroupedItemDefaults.Headline("Smart dossier labels") },
+            supportingContent = { SfmGroupedItemDefaults.SupportingText("Refine auto-named dossiers") },
             trailingContent = {
               SfmGroupedItemDefaults.Switch(checked = false, onCheckedChange = {})
             },

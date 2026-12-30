@@ -14,7 +14,7 @@ interface UserPreferencesRepository {
   suspend fun addExcludedDir(relativeDir: String)
   suspend fun removeExcludedDir(relativeDir: String)
   suspend fun setOcrEnabled(enabled: Boolean)
-  suspend fun setOvernightEnrichmentEnabled(enabled: Boolean)
+  suspend fun setSmartDossierLabelsEnabled(enabled: Boolean)
   suspend fun setDeadlineRemindersEnabled(enabled: Boolean)
   suspend fun setDuplicateAlertsEnabled(enabled: Boolean)
   suspend fun setWeeklyStorageDigestEnabled(enabled: Boolean)

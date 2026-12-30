@@ -39,6 +39,7 @@ import dev.bongballe.libs.design.SfmPrimaryButton
 import dev.bongballe.libs.design.SfmStatusBadge
 import dev.bongballe.libs.model.IndexProgress
 import dev.bongballe.libs.model.IndexStats
+import dev.bongballe.libs.model.LlmAvailability
 import java.io.File
 
 @Composable
@@ -48,20 +49,18 @@ internal fun LocalAiModelSheetContent(
   indexedEmbedderSignature: String?,
   onClose: () -> Unit,
   modifier: Modifier = Modifier,
+  isPreparingLocalModel: Boolean = false,
+  onPrepareLocalModel: () -> Unit = {},
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
-  val badgeTone = when (localModel.tone) {
-    LocalModelStatusTone.Ready -> SfmBadgeTone.Secondary
-    LocalModelStatusTone.Checking -> SfmBadgeTone.Neutral
-    LocalModelStatusTone.Unavailable -> SfmBadgeTone.Warning
-    LocalModelStatusTone.Error -> SfmBadgeTone.Error
-  }
-  val badgeLabel = when (localModel.tone) {
-    LocalModelStatusTone.Ready -> "Ready"
-    LocalModelStatusTone.Checking -> "Checking"
-    LocalModelStatusTone.Unavailable -> "Unavailable"
-    LocalModelStatusTone.Error -> "Error"
+  val (badgeTone, badgeLabel) = when (localModel.availability) {
+    is LlmAvailability.Ready -> SfmBadgeTone.Secondary to "Ready"
+    LlmAvailability.Downloadable -> SfmBadgeTone.Warning to "Set up"
+    LlmAvailability.Downloading -> SfmBadgeTone.Neutral to "Preparing"
+    is LlmAvailability.Unavailable -> SfmBadgeTone.Warning to "Unavailable"
+    is LlmAvailability.Error -> SfmBadgeTone.Error to "Error"
+    null -> SfmBadgeTone.Neutral to "Checking"
   }
   val embedderLabel = formatEmbedderStatusForModelSheet(
     status = embedderStatus,
@@ -99,9 +98,32 @@ internal fun LocalAiModelSheetContent(
         supportingContent = { SfmGroupedItemDefaults.SupportingText(embedderLabel) },
       )
     }
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-      SfmPrimaryButton(onClick = onClose) {
-        Text(text = "Done", style = typography.labelLargeEmphasized)
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+    ) {
+      when (localModel.availability) {
+        LlmAvailability.Downloadable -> {
+          TextButton(onClick = onClose) {
+            Text(text = "Close")
+          }
+          SfmPrimaryButton(
+            onClick = onPrepareLocalModel,
+            enabled = !isPreparingLocalModel,
+          ) {
+            Text(text = "Activate Gemini Nano", style = typography.labelLargeEmphasized)
+          }
+        }
+        LlmAvailability.Downloading -> {
+          SfmPrimaryButton(onClick = {}, enabled = false) {
+            Text(text = "Preparing...", style = typography.labelLargeEmphasized)
+          }
+        }
+        else -> {
+          SfmPrimaryButton(onClick = onClose) {
+            Text(text = "Done", style = typography.labelLargeEmphasized)
+          }
+        }
       }
     }
   }

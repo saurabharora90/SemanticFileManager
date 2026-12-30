@@ -51,7 +51,6 @@ class IndexWorkScheduler(private val context: Context, private val documentIndex
       Data.Builder()
         .putBoolean(IndexWorker.INPUT_RESCHEDULE_OBSERVER, false)
         .putBoolean(IndexWorker.INPUT_ENSURE_OBSERVER, false)
-        .putBoolean(IndexWorker.INPUT_RUN_ENRICHMENT, false)
         .putString(IndexWorker.INPUT_SYNC_MODE, IndexSyncMode.IMMEDIATE.name)
         .build()
 
@@ -71,7 +70,6 @@ class IndexWorkScheduler(private val context: Context, private val documentIndex
       Data.Builder()
         .putBoolean(IndexWorker.INPUT_RESCHEDULE_OBSERVER, false)
         .putBoolean(IndexWorker.INPUT_ENSURE_OBSERVER, false)
-        .putBoolean(IndexWorker.INPUT_RUN_ENRICHMENT, false)
         .putString(IndexWorker.INPUT_SYNC_MODE, IndexSyncMode.FULL.name)
         .build()
 
@@ -98,7 +96,6 @@ class IndexWorkScheduler(private val context: Context, private val documentIndex
       Data.Builder()
         .putBoolean(IndexWorker.INPUT_RESCHEDULE_OBSERVER, false)
         .putBoolean(IndexWorker.INPUT_ENSURE_OBSERVER, true)
-        .putBoolean(IndexWorker.INPUT_RUN_ENRICHMENT, true)
         .putString(IndexWorker.INPUT_SYNC_MODE, IndexSyncMode.FULL.name)
         .build()
 

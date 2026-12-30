@@ -78,7 +78,7 @@ fun SettingsScreen(
       onOpenNotificationSettings = onOpenNotificationSettings,
       onOpenLocalAiModel = viewModel::openLocalAiModelSheet,
       onOcrEnabledChange = viewModel::setOcrEnabled,
-      onOvernightEnrichmentChange = viewModel::setOvernightEnrichmentEnabled,
+      onSmartDossierLabelsChange = viewModel::setSmartDossierLabelsEnabled,
       onOpenIndexInspector = viewModel::openIndexInspectorSheet,
       onOpenExcludedFolders = viewModel::openExcludedFoldersSheet,
       onOpenWipeIndex = viewModel::openWipeIndexDialog,
@@ -93,6 +93,7 @@ fun SettingsScreen(
   SettingsActiveOverlay(
     uiState = uiState,
     onDismiss = viewModel::dismissSheet,
+    onPrepareLocalModel = viewModel::prepareLocalModel,
     onScanAllFilesNow = viewModel::scanAllFilesNow,
     onOpenExcludeFolderPicker = viewModel::openExcludeFolderPicker,
     onRemoveExcludedFolder = viewModel::removeExcludedFolder,
@@ -111,7 +112,7 @@ internal fun SettingsScreenContent(
   onOpenNotificationSettings: () -> Unit,
   onOpenLocalAiModel: () -> Unit,
   onOcrEnabledChange: (Boolean) -> Unit,
-  onOvernightEnrichmentChange: (Boolean) -> Unit,
+  onSmartDossierLabelsChange: (Boolean) -> Unit,
   onOpenIndexInspector: () -> Unit,
   onOpenExcludedFolders: () -> Unit,
   onOpenWipeIndex: () -> Unit,
@@ -171,15 +172,15 @@ internal fun SettingsScreenContent(
         )
         SfmGroupedCardDefaults.Divider()
         SfmGroupedItem(
-          headlineContent = { SfmGroupedItemDefaults.Headline("Overnight enrichment") },
-          supportingContent = { SfmGroupedItemDefaults.SupportingText("While charging & idle") },
+          headlineContent = { SfmGroupedItemDefaults.Headline("Smart dossier labels") },
+          supportingContent = { SfmGroupedItemDefaults.SupportingText("Refine auto-named dossiers with Gemini Nano") },
           trailingContent = {
             SfmGroupedItemDefaults.Switch(
-              checked = uiState.preferences.overnightEnrichmentEnabled,
-              onCheckedChange = onOvernightEnrichmentChange,
+              checked = uiState.preferences.smartDossierLabelsEnabled,
+              onCheckedChange = onSmartDossierLabelsChange,
             )
           },
-          onClick = { onOvernightEnrichmentChange(!uiState.preferences.overnightEnrichmentEnabled) },
+          onClick = { onSmartDossierLabelsChange(!uiState.preferences.smartDossierLabelsEnabled) },
         )
       }
     }
@@ -370,6 +371,7 @@ private fun ModelStatusDot(tone: LocalModelStatusTone) {
 private fun SettingsActiveOverlay(
   uiState: SettingsUiState,
   onDismiss: () -> Unit,
+  onPrepareLocalModel: () -> Unit,
   onScanAllFilesNow: () -> Unit,
   onOpenExcludeFolderPicker: () -> Unit,
   onRemoveExcludedFolder: (String) -> Unit,
@@ -385,6 +387,8 @@ private fun SettingsActiveOverlay(
         embedderStatus = uiState.embedderStatus,
         indexedEmbedderSignature = uiState.indexStats.embedderSignature,
         onClose = onDismiss,
+        isPreparingLocalModel = uiState.isPreparingLocalModel,
+        onPrepareLocalModel = onPrepareLocalModel,
       )
     }
     SettingsSheet.IndexInspector -> SfmModalBottomSheet(onDismissRequest = onDismiss) {

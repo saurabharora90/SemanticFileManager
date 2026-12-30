@@ -91,14 +91,14 @@ class DefaultUserPreferencesRepositoryTest {
     runBlocking {
       val repo = createRepository()
       repo.setOcrEnabled(false)
-      repo.setOvernightEnrichmentEnabled(false)
+      repo.setSmartDossierLabelsEnabled(false)
       repo.setDeadlineRemindersEnabled(false)
       repo.setDuplicateAlertsEnabled(false)
       repo.setWeeklyStorageDigestEnabled(false)
 
       val updated = repo.getPreferences()
       assertThat(updated.ocrEnabled).isFalse()
-      assertThat(updated.overnightEnrichmentEnabled).isFalse()
+      assertThat(updated.smartDossierLabelsEnabled).isFalse()
       assertThat(updated.deadlineRemindersEnabled).isFalse()
       assertThat(updated.duplicateAlertsEnabled).isFalse()
       assertThat(updated.weeklyStorageDigestEnabled).isFalse()

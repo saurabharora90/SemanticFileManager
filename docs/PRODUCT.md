@@ -35,7 +35,7 @@ in your files without ever uploading your documents.**
 |---|---|
 | **Documents never leave the device.** | User files, extracted text, OCR text, embeddings, and the local ObjectBox index stay on-device with `android:allowBackup="false"` and exclude-all backup rules. Network (`INTERNET`) is permitted for analytics, crash reporting, Play Services OCR downloads, and model delivery, never for uploading user documents. |
 | **File manager first.** | Core file management is fast, complete, and ad-free, justifying `MANAGE_EXTERNAL_STORAGE` on Play and delivering Day-1 utility. |
-| **Deterministic-first, LLM-elevated.** | Instant daily utility (search, OCR, Share Clean, deadlines, duplicates, Dossiers) runs fast (<100 ms) without blocking on a heavy LLM. On-device LLM (Gemma 4 E2B) powers deep reasoning (Ask RAG, comparisons, smart labels/enrichment) on capable devices. |
+| **Deterministic-first, LLM-elevated.** | Instant daily utility (search, OCR, Share Clean, deadlines, duplicates, Dossiers) runs fast (<100 ms) without blocking on an LLM. System-managed on-device Gemini Nano (via Android AICore / ML Kit GenAI Prompt API) powers deep reasoning (Ask RAG, comparisons, smart dossier labels) on supported devices with zero per-app model weights. |
 | **Global by default.** | No US-only or English-only assumptions: locale-aware multi-script OCR (Latin, Devanagari, Chinese, Japanese, Korean with Play Services model install and Share Clean Latin fallback), international phone/bank/national-ID redaction, A4 default PDF sizing, localized date/deadline parsing, Unicode tokenization, and data-driven dossier labels. |
 | **Zero-move safety.** | Virtual organization (Living Dossiers) never moves user files without explicit action. Cleanup and browser deletes *always* go to 30-day undoable Trash; notifications never delete directly. |
 
@@ -60,12 +60,12 @@ slot cleanly into the same architecture and 2-tab UI shell (see [DESIGN](DESIGN.
    - Hybrid retrieval combines candidate-chunk Okapi BM25 keyword search with ObjectBox HNSW vector search via Reciprocal Rank Fusion (RRF). When AICore / `EmbeddingGemma` is unavailable on a device, search degrades cleanly to honest candidate-chunk BM25 keyword-only mode (no synthetic hash embedder in production).
    - Locale-aware Play Services ML Kit Text Recognition v2 (Latin, Devanagari, Chinese, Japanese, Korean) runs on **all images** (deferring missing script models as `PENDING` during indexing, with best-effort Latin fallback in Share Clean).
 3. **Ask (On-Device RAG + Interactive UI Cards)**
-   - Ask natural-language questions across your files from the floating Command Bar (powered by local retrieval + Gemma 4 E2B on capable devices).
+   - Ask natural-language questions across your files from the floating Command Bar (powered by local retrieval + shared Gemini Nano via Android AICore on supported devices).
    - Answers render as structured interactive Material 3 / A2UI cards (facts, timelines, comparisons, document lists) with **clickable page-level citations**, never walls of text.
    - Multi-turn follow-ups with automatic context compaction; destructive actions always require explicit in-app confirmation.
 4. **Living Dossiers (Zero-Move Virtual Binders)**
    - Automatically groups related files scattered across primary storage **without moving a single file on disk**.
-   - Powered by `EmbeddingGemma` agglomerative clustering with a sparse TF-IDF fallback when embeddings are unavailable, and c-TF-IDF Unicode cluster naming (no hardcoded US life categories). Overnight Gemma refinement can polish names on capable devices.
+   - Powered by `EmbeddingGemma` agglomerative clustering with a sparse TF-IDF fallback when embeddings are unavailable, and c-TF-IDF Unicode cluster naming (no hardcoded US life categories). Foreground Gemini Nano refinement can polish names on supported devices when the app is open.
    - User-editable: rename, merge, pin to `Now`, or exclude folders.
 5. **Share Clean (On-Device PII Redaction + Watermarking)**
    - Before sharing any PDF or screenshot (pay stub, ID, bank statement, lease), tap **Share Clean**.
@@ -156,5 +156,5 @@ Analytics and crash reporting may use network connectivity, while user document 
 |---|---|
 | **Pricing model** | Open (to finalize before launch). Zero cloud inference cost makes a **one-time Pro unlock** or **low annual pass** on top of a free core file manager viable via Play Billing. |
 | **Play `MANAGE_EXTERNAL_STORAGE` review** | Lead with full core file manager in store listing, screenshots, and demo video; document management is an explicitly supported Play use case. |
-| **AICore / Gemma availability** | Devices without AICore embeddings degrade honestly to candidate-chunk BM25 keyword-only search and TF-IDF dossier clustering. Tier 2 (Gemma 4 E2B Ask) is gated on hardware capability checks. |
+| **AICore / Gemini Nano availability** | Devices without AICore embeddings degrade honestly to candidate-chunk BM25 keyword-only search and TF-IDF dossier clustering. Optional LLM features (Ask, smart dossier labels) use shared system-managed Gemini Nano via Android AICore with runtime availability checks and foreground-only execution. |
 | **Notification fatigue** | Strict deduping, bulk-arrival batching, weekly cap on savings digests, deferred foreground notifications (only when `totalCount > 0`), and per-type toggles. |

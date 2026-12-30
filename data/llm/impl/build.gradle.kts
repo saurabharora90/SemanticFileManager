@@ -20,11 +20,11 @@ dependencies {
   implementation(project(":data:index:api"))
   implementation(project(":libs:base"))
   implementation(project(":libs:extract:api"))
-  implementation(libs.androidx.core.ktx)
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.kotlinx.serialization.json)
-  implementation(libs.litertlm.android)
   implementation(libs.logcat)
+  implementation(libs.mlkit.genai.prompt)
 
   testImplementation(libs.bundles.common.test)
+  testImplementation(libs.robolectric)
 }

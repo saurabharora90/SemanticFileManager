@@ -17,7 +17,6 @@ import dev.bongballe.libs.model.TrashedDocument
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
@@ -33,7 +32,7 @@ class DocumentAskRepositoryTest {
     val doc3 = metadata("Downloads/unused.pdf", "unused.pdf")
 
     val fakeLlm = FakeLlmEngine(
-      availability = LlmAvailability.Ready("Gemma 4 E2B", "GPU"),
+      availability = LlmAvailability.Ready("Gemini Nano"),
       onGenerate = {
         """
         ```json
@@ -94,7 +93,7 @@ class DocumentAskRepositoryTest {
 
     val repo = DefaultDocumentAskRepository(
       llmEngine = FakeLlmEngine(
-        availability = LlmAvailability.Ready("Gemma 4 E2B", "CPU"),
+        availability = LlmAvailability.Ready("Gemini Nano"),
         onGenerate = { prompt ->
           capturedPrompt = prompt
           "Summary [1]."
@@ -109,41 +108,89 @@ class DocumentAskRepositoryTest {
 
     repo.ask("Summarize these documents", maxContextChunks = 12)
     assertThat(capturedPrompt.length).isAtMost(DefaultDocumentAskRepository.MAX_PROMPT_CHARS)
+    assertThat(capturedPrompt).contains("## Question")
+    assertThat(capturedPrompt).contains("## Sources")
   }
 
   @Test
-  fun ask_surfacesErrorReasonAndPropagatesCancellation(): Unit = runBlocking {
+  fun ask_surfacesTypedErrorReasonsAndPropagatesCancellation(): Unit = runBlocking {
     val doc = metadata("Downloads/tax_2025.pdf", "tax_2025.pdf")
     val hits = listOf(SearchHit(doc.id, doc.displayName, pageNumber = 1, snippet = "AGI $95,000", score = 0.9f))
 
-    val failingRepo = DefaultDocumentAskRepository(
-      llmEngine = FakeLlmEngine(
-        availability = LlmAvailability.Ready("Gemma 4 E2B", "CPU"),
-        onGenerate = { throw IllegalStateException("Context window exceeded") },
-      ),
-      searchRepository = FakeSearchRepository(hits),
-      dossierRepository = FakeDossierRepository(),
-      fileStorage = FakeFileStorageRepository(),
-      documentExtractor = FakeDocumentExtractor(),
-      ioContext = Dispatchers.Unconfined,
+    val quotaRepo = createRepo(
+      hits = hits,
+      onGenerate = { throw LlmQuotaExceededException("Quota hit", retryDelayMillis = 60_000L) },
+    )
+    assertThat(quotaRepo.ask("What was my AGI?").errorReason).isEqualTo("Quota hit")
+
+    val bgRepo = createRepo(
+      hits = hits,
+      onGenerate = { throw LlmBackgroundBlockedException("App in background") },
+    )
+    assertThat(bgRepo.ask("What was my AGI?").errorReason).isEqualTo("App in background")
+
+    val transientRepo = createRepo(
+      hits = hits,
+      onGenerate = { throw LlmTransientException("AICore busy") },
+    )
+    assertThat(transientRepo.ask("What was my AGI?").errorReason).isEqualTo("AICore busy")
+
+    val failingRepo = createRepo(
+      hits = hits,
+      onGenerate = { throw IllegalStateException("Context window exceeded") },
     )
     val failed = failingRepo.ask("What was my AGI?")
     assertThat(failed.isGrounded).isFalse()
     assertThat(failed.errorReason).isEqualTo("Context window exceeded")
 
-    val cancellingRepo = DefaultDocumentAskRepository(
+    val cancellingRepo = createRepo(
+      hits = hits,
+      onGenerate = { throw CancellationException("User navigated away") },
+    )
+    assertThrows(CancellationException::class.java) {
+      runBlocking { cancellingRepo.ask("What was my AGI?") }
+    }
+  }
+
+  @Test
+  fun prepareModel_delegatesToEngine(): Unit = runBlocking {
+    var prepared = 0
+    val repo = DefaultDocumentAskRepository(
       llmEngine = FakeLlmEngine(
-        availability = LlmAvailability.Ready("Gemma 4 E2B", "CPU"),
-        onGenerate = { throw CancellationException("User navigated away") },
+        availability = LlmAvailability.Downloadable,
+        onPrepare = {
+          prepared += 1
+          LlmAvailability.Ready("Gemini Nano")
+        },
+        onGenerate = { "" },
       ),
-      searchRepository = FakeSearchRepository(hits),
+      searchRepository = FakeSearchRepository(emptyList()),
       dossierRepository = FakeDossierRepository(),
       fileStorage = FakeFileStorageRepository(),
       documentExtractor = FakeDocumentExtractor(),
       ioContext = Dispatchers.Unconfined,
     )
-    assertThrows(CancellationException::class.java) {
-      runBlocking { cancellingRepo.ask("What was my AGI?") }
+
+    assertThat(repo.prepareModel()).isEqualTo(LlmAvailability.Ready("Gemini Nano"))
+    assertThat(prepared).isEqualTo(1)
+  }
+
+  @Test
+  fun suggestDossierLabel_propagatesBackgroundAndQuotaExceptions(): Unit = runBlocking {
+    val bgRepo = createRepo(
+      hits = emptyList(),
+      onGenerate = { throw LlmBackgroundBlockedException("Blocked") },
+    )
+    assertThrows(LlmBackgroundBlockedException::class.java) {
+      runBlocking { bgRepo.suggestDossierLabel(listOf("lease.pdf"), listOf("Rent $2,400")) }
+    }
+
+    val quotaRepo = createRepo(
+      hits = emptyList(),
+      onGenerate = { throw LlmQuotaExceededException("Quota", retryDelayMillis = 30_000L) },
+    )
+    assertThrows(LlmQuotaExceededException::class.java) {
+      runBlocking { quotaRepo.suggestDossierLabel(listOf("lease.pdf"), listOf("Rent $2,400")) }
     }
   }
 
@@ -154,7 +201,7 @@ class DocumentAskRepositoryTest {
 
     val repo = DefaultDocumentAskRepository(
       llmEngine = FakeLlmEngine(
-        availability = LlmAvailability.Ready("Gemma 4 E2B", "GPU"),
+        availability = LlmAvailability.Ready("Gemini Nano"),
         onGenerate = { prompt ->
           if (prompt.startsWith("Compare")) {
             """
@@ -192,68 +239,33 @@ class DocumentAskRepositoryTest {
   }
 
   @Test
-  fun deviceCapabilityChecker_supports6GbDevicesAndEngineCloseWithoutInitIsSafe(): Unit = runBlocking {
-    val sixGbDevice = DeviceCapabilityChecker { 5_550_000_000L }
-    val fourGbDevice = DeviceCapabilityChecker { 4_000_000_000L }
-    assertThat(sixGbDevice.isTier2Supported()).isTrue()
-    assertThat(fourGbDevice.isTier2Supported()).isFalse()
-
-    val missingModelEngine = LiteRtLmEngine(
-      modelFileProvider = { File("/nonexistent/gemma-4-e2b.litertlm") },
-      cacheDirProvider = { File("/tmp") },
-      capabilityChecker = sixGbDevice,
-    )
-    assertThat(missingModelEngine.checkAvailability()).isInstanceOf(LlmAvailability.ModelNotInstalled::class.java)
-    // Calling close() twice without ever initializing must be a safe no-op.
-    missingModelEngine.close()
-    missingModelEngine.close()
-  }
-
-  @Test
-  fun liteRtLmEngine_checkAvailabilityRunsOnInjectedIoContext(): Unit = runBlocking {
-    val callerThread = Thread.currentThread().name
-    var checkThread: String? = null
-    val ioExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
-      Thread(runnable, "test-llm-io-thread")
-    }
-    try {
-      val engine = LiteRtLmEngine(
-        modelFileProvider = {
-          checkThread = Thread.currentThread().name
-          File("/nonexistent/gemma-4-e2b.litertlm")
-        },
-        cacheDirProvider = { File("/tmp") },
-        capabilityChecker = DeviceCapabilityChecker { 6_000_000_000L },
-        ioContext = ioExecutor.asCoroutineDispatcher(),
-      )
-      assertThat(engine.checkAvailability()).isInstanceOf(LlmAvailability.ModelNotInstalled::class.java)
-      assertThat(checkThread).startsWith("test-llm-io-thread")
-      assertThat(checkThread).isNotEqualTo(callerThread)
-    } finally {
-      ioExecutor.shutdownNow()
-    }
-  }
-
-  @Test
   fun ask_marksUngroundedWhenNoValidCitationsMatch(): Unit = runBlocking {
     val doc = metadata("Downloads/lease_2025.pdf", "lease_2025.pdf")
     val hits = listOf(SearchHit(doc.id, doc.displayName, pageNumber = 1, snippet = "Monthly rent $2,400", score = 0.9f))
-    val repo = DefaultDocumentAskRepository(
-      llmEngine = FakeLlmEngine(
-        availability = LlmAvailability.Ready("Gemma 4 E2B", "CPU"),
-        onGenerate = { "Hallucinated answer citing nonexistent source [99]." },
-      ),
-      searchRepository = FakeSearchRepository(hits),
-      dossierRepository = FakeDossierRepository(),
-      fileStorage = FakeFileStorageRepository(),
-      documentExtractor = FakeDocumentExtractor(),
-      ioContext = Dispatchers.Unconfined,
+    val repo = createRepo(
+      hits = hits,
+      onGenerate = { "Hallucinated answer citing nonexistent source [99]." },
     )
 
     val answer = repo.ask("What is my rent?")
     assertThat(answer.isGrounded).isFalse()
     assertThat(answer.citations).hasSize(1)
   }
+
+  private fun createRepo(
+    hits: List<SearchHit>,
+    onGenerate: (String) -> String,
+  ): DefaultDocumentAskRepository = DefaultDocumentAskRepository(
+    llmEngine = FakeLlmEngine(
+      availability = LlmAvailability.Ready("Gemini Nano"),
+      onGenerate = onGenerate,
+    ),
+    searchRepository = FakeSearchRepository(hits),
+    dossierRepository = FakeDossierRepository(),
+    fileStorage = FakeFileStorageRepository(),
+    documentExtractor = FakeDocumentExtractor(),
+    ioContext = Dispatchers.Unconfined,
+  )
 
   private fun metadata(path: String, displayName: String): DocumentMetadata =
     DocumentMetadata(
@@ -264,9 +276,13 @@ class DocumentAskRepositoryTest {
       lastModifiedEpochMillis = 1_750_000_000_000L,
     )
 
-  private class FakeLlmEngine(private val availability: LlmAvailability, private val onGenerate: (String) -> String) :
-    LlmEngine {
+  private class FakeLlmEngine(
+    private val availability: LlmAvailability,
+    private val onPrepare: () -> LlmAvailability = { availability },
+    private val onGenerate: (String) -> String,
+  ) : LlmEngine {
     override suspend fun checkAvailability(): LlmAvailability = availability
+    override suspend fun prepareModel(): LlmAvailability = onPrepare()
     override suspend fun generate(prompt: String, maxOutputTokens: Int): String = onGenerate(prompt)
     override fun close() = Unit
   }
