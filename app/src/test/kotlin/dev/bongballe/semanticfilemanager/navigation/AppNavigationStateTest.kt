@@ -92,4 +92,21 @@ class AppNavigationStateTest {
     assertThat(state.currentRoute).isEqualTo(AppRoute.Files)
     assertThat(state.backStackFor(TopLevelTab.Files)).containsExactly(AppRoute.Files)
   }
+
+  @Test
+  fun deepLinkHelpers_routeToNowRootAndFocusedCleanup() {
+    val state = AppNavigationState(startTab = TopLevelTab.Now)
+    state.selectTab(TopLevelTab.Files)
+    state.navigate(AppRoute.Settings)
+
+    state.openCleanup(focusInsightId = "dup:abc")
+    assertThat(state.selectedTab).isEqualTo(TopLevelTab.Now)
+    assertThat(state.backStackFor(TopLevelTab.Now))
+      .containsExactly(AppRoute.Now, AppRoute.Cleanup(focusInsightId = "dup:abc"))
+      .inOrder()
+
+    state.openNowRoot()
+    assertThat(state.selectedTab).isEqualTo(TopLevelTab.Now)
+    assertThat(state.backStackFor(TopLevelTab.Now)).containsExactly(AppRoute.Now)
+  }
 }

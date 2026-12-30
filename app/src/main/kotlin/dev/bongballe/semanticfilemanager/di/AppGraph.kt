@@ -9,6 +9,7 @@ import dev.bongballe.libs.base.qualifier.WithScope
 import dev.bongballe.semanticfilemanager.AndroidAppLifecycleMonitor
 import dev.bongballe.semanticfilemanager.LogcatInitializer
 import dev.bongballe.semanticfilemanager.bugreport.BugReportHost
+import dev.bongballe.semanticfilemanager.notifications.InsightDismissHandler
 import dev.bongballe.semanticfilemanager.work.SemanticFileManagerWorkerFactory
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.DependencyGraph
@@ -28,6 +29,7 @@ interface AppGraph :
   val appLifecycleMonitor: AndroidAppLifecycleMonitor
   val logcatInitializer: LogcatInitializer
   val bugReportHost: BugReportHost
+  val insightDismissHandler: InsightDismissHandler
   val workerFactory: SemanticFileManagerWorkerFactory
   val fileThumbnailFetcherFactory: FileThumbnailFetcher.Factory
 

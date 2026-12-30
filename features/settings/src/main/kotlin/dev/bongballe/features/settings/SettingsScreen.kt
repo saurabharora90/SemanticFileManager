@@ -224,7 +224,6 @@ internal fun SettingsScreenContent(
       }
     }
 
-    // Persisted proactively for the upcoming notification publisher PR.
     Column {
       SfmSectionHeader(title = { SfmSectionHeaderDefaults.Title("Proactive insights") })
       val motion = MaterialTheme.motionScheme
