@@ -23,11 +23,13 @@ import java.io.File
 import java.util.Locale
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.emitAll
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import logcat.LogPriority
@@ -91,13 +93,6 @@ internal class ObjectBoxIndexStore private constructor(
   private val chunkBox: Box<ChunkEntity> = boxStore.boxFor()
   private val insightBox: Box<InsightEntity> = boxStore.boxFor()
   private val dossierBox: Box<DossierEntity> = boxStore.boxFor()
-
-  private val stateLock = Any()
-  private val insightsFlow = MutableStateFlow<List<Insight>>(emptyList())
-  private val dossiersFlow = MutableStateFlow<List<Dossier>>(emptyList())
-
-  @Volatile
-  private var flowsHydrated = false
 
   override fun readFingerprint(): IndexFingerprint? =
     fingerprintBox.all.firstOrNull()?.let { entity ->
@@ -297,22 +292,28 @@ internal class ObjectBoxIndexStore private constructor(
     }
   }
 
-  /**
-   * Non-blocking observation of persisted insights; hydrates asynchronously on [ioContext] on cold
-   * launch before streaming live updates from [insightsFlow].
-   */
-  override fun observeInsights(): Flow<List<Insight>> = flow {
-    if (!flowsHydrated) {
-      withContext(ioContext) { hydrateFlowsIfNeeded() }
+  private fun <E, T> observeEntity(
+    entityClass: Class<E>,
+    reader: () -> T,
+  ): Flow<T> = callbackFlow {
+    val subscription = boxStore.subscribe(entityClass).observer {
+      trySend(Unit)
     }
-    emitAll(insightsFlow)
+    awaitClose { subscription.cancel() }
   }
+    .conflate()
+    .map { reader() }
+    .distinctUntilChanged()
+    .flowOn(ioContext)
 
-  override fun getAllInsights(): List<Insight> = synchronized(stateLock) {
-    val list = readInsightsFromDb()
-    insightsFlow.value = list
-    list
-  }
+  /**
+   * Non-blocking observation of persisted insights backed directly by ObjectBox box change
+   * notifications on [ioContext].
+   */
+  override fun observeInsights(): Flow<List<Insight>> =
+    observeEntity(InsightEntity::class.java, ::readInsightsFromDb)
+
+  override fun getAllInsights(): List<Insight> = readInsightsFromDb()
 
   override fun replaceInsights(insights: List<Insight>) {
     val deduped = insights.distinctBy { it.id }.sortedByDescending { it.createdAtEpochMillis }
@@ -322,135 +323,89 @@ internal class ObjectBoxIndexStore private constructor(
         json = json.encodeToString(Insight.serializer(), insight),
       )
     }
-    synchronized(stateLock) {
-      boxStore.runInTx {
-        insightBox.removeAll()
-        if (entities.isNotEmpty()) {
-          insightBox.put(entities)
-        }
-      }
-      insightsFlow.value = deduped
-      if (!flowsHydrated) {
-        dossiersFlow.value = readDossiersFromDb()
-        flowsHydrated = true
+    boxStore.runInTx {
+      insightBox.removeAll()
+      if (entities.isNotEmpty()) {
+        insightBox.put(entities)
       }
     }
   }
 
   override fun updateInsightStatus(id: InsightId, status: InsightStatus) {
-    synchronized(stateLock) {
-      val updated = boxStore.callInTx {
-        val current = readInsightsFromDb().map { insight ->
-          if (insight.id == id) withStatus(insight, status) else insight
-        }
-        insightBox.removeAll()
-        if (current.isNotEmpty()) {
-          insightBox.put(
-            current.map { insight ->
-              InsightEntity(
-                insightId = insight.id.value,
-                json = json.encodeToString(Insight.serializer(), insight),
-              )
-            },
-          )
-        }
-        current
+    boxStore.runInTx {
+      val current = readInsightsFromDb().map { insight ->
+        if (insight.id == id) withStatus(insight, status) else insight
       }
-      insightsFlow.value = updated
-      if (!flowsHydrated) {
-        dossiersFlow.value = readDossiersFromDb()
-        flowsHydrated = true
+      insightBox.removeAll()
+      if (current.isNotEmpty()) {
+        insightBox.put(
+          current.map { insight ->
+            InsightEntity(
+              insightId = insight.id.value,
+              json = json.encodeToString(Insight.serializer(), insight),
+            )
+          },
+        )
       }
     }
   }
 
   override fun markInsightNotified(id: InsightId, notifiedAtEpochMillis: Long) {
-    synchronized(stateLock) {
-      val updated = boxStore.callInTx {
-        val current = readInsightsFromDb().map { insight ->
-          if (insight.id == id) withNotifiedAt(insight, notifiedAtEpochMillis) else insight
-        }
-        insightBox.removeAll()
-        if (current.isNotEmpty()) {
-          insightBox.put(
-            current.map { insight ->
-              InsightEntity(
-                insightId = insight.id.value,
-                json = json.encodeToString(Insight.serializer(), insight),
-              )
-            },
-          )
-        }
-        current
+    boxStore.runInTx {
+      val current = readInsightsFromDb().map { insight ->
+        if (insight.id == id) withNotifiedAt(insight, notifiedAtEpochMillis) else insight
       }
-      insightsFlow.value = updated
-      if (!flowsHydrated) {
-        dossiersFlow.value = readDossiersFromDb()
-        flowsHydrated = true
+      insightBox.removeAll()
+      if (current.isNotEmpty()) {
+        insightBox.put(
+          current.map { insight ->
+            InsightEntity(
+              insightId = insight.id.value,
+              json = json.encodeToString(Insight.serializer(), insight),
+            )
+          },
+        )
       }
     }
   }
 
-  override fun observeDossiers(): Flow<List<Dossier>> = flow {
-    if (!flowsHydrated) {
-      withContext(ioContext) { hydrateFlowsIfNeeded() }
-    }
-    emitAll(dossiersFlow)
-  }
+  override fun observeDossiers(): Flow<List<Dossier>> =
+    observeEntity(DossierEntity::class.java, ::readDossiersFromDb)
 
-  override fun getAllDossiers(): List<Dossier> = synchronized(stateLock) {
-    val list = readDossiersFromDb()
-    dossiersFlow.value = list
-    list
-  }
+  override fun getAllDossiers(): List<Dossier> = readDossiersFromDb()
 
   override fun replaceDossiers(dossiers: List<Dossier>) {
     val deduped = dossiers.distinctBy { it.id }
-    synchronized(stateLock) {
-      boxStore.runInTx {
-        dossierBox.removeAll()
-        if (deduped.isNotEmpty()) {
-          dossierBox.put(
-            deduped.map { dossier ->
-              DossierEntity(
-                dossierId = dossier.id,
-                json = json.encodeToString(dossier),
-              )
-            },
-          )
-        }
-      }
-      dossiersFlow.value = deduped
-      if (!flowsHydrated) {
-        insightsFlow.value = readInsightsFromDb()
-        flowsHydrated = true
+    boxStore.runInTx {
+      dossierBox.removeAll()
+      if (deduped.isNotEmpty()) {
+        dossierBox.put(
+          deduped.map { dossier ->
+            DossierEntity(
+              dossierId = dossier.id,
+              json = json.encodeToString(dossier),
+            )
+          },
+        )
       }
     }
   }
 
   override fun updateDossiers(transform: (List<Dossier>) -> List<Dossier>): List<Dossier> =
-    synchronized(stateLock) {
-      val updated = boxStore.callInTx {
-        val next = transform(readDossiersFromDb()).distinctBy { it.id }
-        dossierBox.removeAll()
-        if (next.isNotEmpty()) {
-          dossierBox.put(
-            next.map { dossier ->
-              DossierEntity(
-                dossierId = dossier.id,
-                json = json.encodeToString(dossier),
-              )
-            },
-          )
-        }
-        next
+    boxStore.callInTx {
+      val next = transform(readDossiersFromDb()).distinctBy { it.id }
+      dossierBox.removeAll()
+      if (next.isNotEmpty()) {
+        dossierBox.put(
+          next.map { dossier ->
+            DossierEntity(
+              dossierId = dossier.id,
+              json = json.encodeToString(dossier),
+            )
+          },
+        )
       }
-      dossiersFlow.value = updated
-      if (!flowsHydrated) {
-        insightsFlow.value = readInsightsFromDb()
-        flowsHydrated = true
-      }
-      updated
+      next
     }
 
   override fun clearIndexForReindex() {
@@ -462,32 +417,12 @@ internal class ObjectBoxIndexStore private constructor(
   }
 
   override fun clearAll() {
-    synchronized(stateLock) {
-      boxStore.runInTx {
-        fingerprintBox.removeAll()
-        documentBox.removeAll()
-        chunkBox.removeAll()
-        insightBox.removeAll()
-        dossierBox.removeAll()
-      }
-      insightsFlow.value = emptyList()
-      dossiersFlow.value = emptyList()
-      flowsHydrated = true
-    }
-  }
-
-  private fun hydrateFlowsIfNeeded() {
-    if (flowsHydrated) return
-    synchronized(stateLock) {
-      if (flowsHydrated) return
-      val insights = readInsightsFromDb()
-      val dossiers = readDossiersFromDb()
-      insightsFlow.value = insights
-      dossiersFlow.value = dossiers
-      flowsHydrated = true
-      logcat(LogPriority.DEBUG) {
-        "Hydrated ObjectBoxIndexStore flows: insights=${insights.size}, dossiers=${dossiers.size}"
-      }
+    boxStore.runInTx {
+      fingerprintBox.removeAll()
+      documentBox.removeAll()
+      chunkBox.removeAll()
+      insightBox.removeAll()
+      dossierBox.removeAll()
     }
   }
 

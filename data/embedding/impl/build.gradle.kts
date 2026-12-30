@@ -15,6 +15,7 @@ foundry {
 
 dependencies {
   api(project(":data:embedding:api"))
+  implementation(project(":libs:base"))
   implementation(libs.androidx.core.ktx)
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.logcat)
