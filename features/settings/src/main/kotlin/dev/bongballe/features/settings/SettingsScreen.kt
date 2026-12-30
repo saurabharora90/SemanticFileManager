@@ -36,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.bongballe.libs.design.SfmGroupedCard
@@ -275,7 +276,20 @@ internal fun SettingsScreenContent(
       }
     }
 
-    Spacer(modifier = Modifier.height(8.dp))
+    val debugVersionLabel = uiState.debugVersionLabel
+    if (debugVersionLabel != null) {
+      Text(
+        text = debugVersionLabel,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = TextAlign.Center,
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(top = 4.dp, bottom = 8.dp),
+      )
+    } else {
+      Spacer(modifier = Modifier.height(8.dp))
+    }
   }
 }
 

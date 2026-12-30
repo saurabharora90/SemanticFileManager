@@ -57,4 +57,5 @@ data class SettingsUiState(
   val activeSheet: SettingsSheet? = null,
   val folderPicker: ExcludeFolderPickerState? = null,
   val snackbarMessage: SettingsSnackbarMessage? = null,
+  val debugVersionLabel: String? = null,
 )

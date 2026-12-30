@@ -123,7 +123,7 @@ Tapping the floating pill expands a focused bottom-sheet / overlay that responds
   - **"Safe by default":** zero-move virtual Dossiers and 30-day undoable Trash.
 - **Settings (`:features:settings`):**
   - Hero card: **"On-device privacy"** (*"Your files, OCR text, and local index stay on this device. Cloud backup is disabled and documents are never uploaded."*) with no internet permission copy or permissions button.
-  - Grouped sections for **On-device intelligence** (Local AI model status and setup for shared Gemini Nano via Android AICore, OCR toggle, Smart dossier labels toggle), **Index & folders** (Index inspector with live counts and full-scan trigger, Excluded folders picker, Wipe AI index), and **Proactive insights** (Deadline reminders, Duplicate alerts, Weekly storage digest toggles, plus an Android 13+ notification-off banner).
+  - Grouped sections for **On-device intelligence** (Local AI model status and setup for shared Gemini Nano via Android AICore, OCR toggle, Smart dossier labels toggle), **Index & folders** (Index inspector with live counts and full-scan trigger, Excluded folders picker, Wipe AI index), and **Proactive insights** (Deadline reminders, Duplicate alerts, Weekly storage digest toggles, plus an Android 13+ notification-off banner), followed by a quiet centered version footer on debug builds.
 
 ---
 
