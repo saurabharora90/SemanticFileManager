@@ -7,15 +7,35 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
+import dev.bongballe.data.files.FileStorageRepository
+import dev.bongballe.data.files.ImageFingerprint
+import dev.bongballe.data.index.DocumentCatalogRepository
+import dev.bongballe.data.index.SearchRepository
+import dev.bongballe.data.llm.DocumentAskRepository
+import dev.bongballe.data.preferences.UserPreferencesRepository
+import dev.bongballe.libs.model.A2uiCard
 import dev.bongballe.libs.model.AskAnswer
 import dev.bongballe.libs.model.Citation
+import dev.bongballe.libs.model.DocumentComparison
 import dev.bongballe.libs.model.DocumentId
+import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.DocumentType
 import dev.bongballe.libs.model.LlmAvailability
 import dev.bongballe.libs.model.SearchDiscoverySnapshot
+import dev.bongballe.libs.model.SearchHit
 import dev.bongballe.libs.model.SearchSuggestion
 import dev.bongballe.libs.model.SearchSuggestionSource
+import dev.bongballe.libs.model.TrashedDocument
+import dev.bongballe.libs.model.UserPreferences
 import dev.bongballe.libs.screenshot.setContentWithTheme
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -58,12 +78,8 @@ class SearchUiTest {
       )
     }
 
-    composeTestRule.onNodeWithText("Try searching inside your files").assertIsDisplayed()
     composeTestRule.onNodeWithText("OCR").assertIsDisplayed()
-    composeTestRule.onNodeWithText(
-      "Searches inside 14 PDFs & docs and 6 screenshots on-device. Nothing leaves your phone.",
-    ).assertIsDisplayed()
-
+    composeTestRule.onNodeWithText("images", substring = true).assertIsDisplayed()
     composeTestRule.onNodeWithText("password").performClick()
     assertThat(selected).isEqualTo("password")
   }
@@ -131,8 +147,6 @@ class SearchUiTest {
 
     composeTestRule.onNodeWithText("Page 4").assertIsDisplayed()
     composeTestRule.onNodeWithText("OCR").assertIsDisplayed()
-    composeTestRule.onNodeWithText("Filename matches").assertIsDisplayed()
-
     composeTestRule.onNodeWithText("Ask on-device AI").performClick()
     assertThat(askClicked).isTrue()
 
@@ -141,7 +155,7 @@ class SearchUiTest {
   }
 
   @Test
-  fun askAnswerAndScopeAndNoMatches_interactionsWork() {
+  fun askAnswerAndScope_rendersSummaryOnlyCardAndDispatchesActions() {
     val leaseId = DocumentId("Documents/Lease_2027_Renewal.pdf")
     var openedDoc: DocumentId? = null
     var scopeCleared = false
@@ -154,6 +168,13 @@ class SearchUiTest {
       askState = SearchAskUiState(
         answer = AskAnswer(
           answer = "Your lease renewal signature is due Nov 15.",
+          cards = listOf(
+            A2uiCard(
+              title = "Renewal Summary",
+              summary = "Sign before Nov 15 to lock in the current monthly rate.",
+              highlights = emptyList(),
+            ),
+          ),
           citations = listOf(
             Citation(1, leaseId, "Lease_2027_Renewal.pdf", pageNumber = 2, excerpt = "Nov 15"),
           ),
@@ -176,6 +197,7 @@ class SearchUiTest {
       )
     }
 
+    composeTestRule.onNodeWithText("Sign before Nov 15 to lock in the current monthly rate.").assertIsDisplayed()
     composeTestRule.onNodeWithText("In: Apartment Lease").performClick()
     assertThat(scopeCleared).isTrue()
 
@@ -187,21 +209,105 @@ class SearchUiTest {
   }
 
   @Test
-  fun emptyResults_showsNoMatchesCard() {
-    composeTestRule.setContentWithTheme {
-      SearchSheetContent(
-        uiState = SearchUiState(query = "nonexistent"),
-        onQueryChange = {},
-        onSubmitQuery = {},
-        onClearQuery = {},
-        onClearScope = {},
-        onSelectSuggestion = {},
-        onAskOnDevice = {},
-        onOpenDocument = {},
-        onDone = {},
-      )
-    }
+  fun searchBottomSheet_blankLaunchFocusesWithoutCrashAndResetsOnDone() {
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+    var dismissed = false
+    val viewModel = SearchViewModel(
+      searchRepository = StubSearchRepository(),
+      documentCatalogRepository = StubCatalogRepository(),
+      documentAskRepository = StubAskRepository(),
+      fileStorage = StubFileStorageRepository(),
+      userPreferencesRepository = StubPreferencesRepository(),
+      appScope = appScope,
+      ioDispatcher = Dispatchers.Unconfined,
+      debounceMillis = 0L,
+      autoLoad = true,
+    )
 
-    composeTestRule.onNodeWithText("No matches found").assertIsDisplayed()
+    try {
+      composeTestRule.setContentWithTheme {
+        SearchBottomSheet(
+          launchRequest = SearchLaunchRequest(id = 1L, initialQuery = ""),
+          onDismissRequest = { dismissed = true },
+          viewModel = viewModel,
+        )
+      }
+      composeTestRule.waitForIdle()
+      composeTestRule.onNodeWithText("Done").assertIsDisplayed().performClick()
+      composeTestRule.waitForIdle()
+
+      assertThat(dismissed).isTrue()
+      assertThat(viewModel.uiState.value.isZeroQuery).isTrue()
+    } finally {
+      appScope.cancel()
+    }
+  }
+
+  private class StubSearchRepository : SearchRepository {
+    override suspend fun instantSearch(
+      query: String,
+      limit: Int,
+      dossierId: String?,
+    ): List<DocumentMetadata> = emptyList()
+
+    override suspend fun search(
+      query: String,
+      limit: Int,
+      minScore: Float,
+      dossierId: String?,
+    ): List<SearchHit> = emptyList()
+
+    override fun observeSearchDiscovery(maxSuggestions: Int): Flow<SearchDiscoverySnapshot> = flowOf(
+      SearchDiscoverySnapshot(
+        searchableDocumentCount = 5,
+        searchableImageCount = 2,
+        suggestions = listOf(SearchSuggestion("Taxes", SearchSuggestionSource.COLLECTION)),
+      ),
+    )
+  }
+
+  private class StubCatalogRepository : DocumentCatalogRepository {
+    override suspend fun getMetadataByIds(ids: Set<DocumentId>): Map<DocumentId, DocumentMetadata> = emptyMap()
+  }
+
+  private class StubAskRepository : DocumentAskRepository {
+    override suspend fun checkAvailability(): LlmAvailability = LlmAvailability.Unavailable("Off")
+    override suspend fun prepareModel(): LlmAvailability = LlmAvailability.Unavailable("Off")
+    override suspend fun ask(question: String, dossierId: String?, maxContextChunks: Int): AskAnswer =
+      AskAnswer(answer = "", citations = emptyList(), isGrounded = false)
+    override suspend fun compareVersions(previousId: DocumentId, latestId: DocumentId): DocumentComparison =
+      error("Unused")
+    override suspend fun suggestDossierLabel(documentTitles: List<String>, excerpts: List<String>): String? = null
+  }
+
+  private class StubPreferencesRepository : UserPreferencesRepository {
+    override val preferences: Flow<UserPreferences> = MutableStateFlow(UserPreferences())
+    override suspend fun getPreferences(): UserPreferences = UserPreferences()
+    override suspend fun addExcludedDir(relativeDir: String) = Unit
+    override suspend fun removeExcludedDir(relativeDir: String) = Unit
+    override suspend fun setOcrEnabled(enabled: Boolean) = Unit
+    override suspend fun setSmartDossierLabelsEnabled(enabled: Boolean) = Unit
+    override suspend fun setDeadlineRemindersEnabled(enabled: Boolean) = Unit
+    override suspend fun setDuplicateAlertsEnabled(enabled: Boolean) = Unit
+    override suspend fun setWeeklyStorageDigestEnabled(enabled: Boolean) = Unit
+    override suspend fun setOnboardingCompleted(completed: Boolean) = Unit
+    override suspend fun setLastStorageDigestNotifiedEpochMillis(epochMillis: Long) = Unit
+    override suspend fun setHasCompletedFirstSearch(completed: Boolean) = Unit
+    override suspend fun setSearchNudgeDismissed(dismissed: Boolean) = Unit
+  }
+
+  private class StubFileStorageRepository : FileStorageRepository {
+    override suspend fun scanDocuments(excludedRelativeDirs: Set<String>): List<DocumentMetadata> = emptyList()
+    override fun resolveFile(id: DocumentId): File = File("/tmp", id.relativePath)
+    override suspend fun computeSha256(id: DocumentId): String = "0"
+    override suspend fun computeImageFingerprint(id: DocumentId): ImageFingerprint? = null
+    override suspend fun trashDocument(id: DocumentId, nowEpochMillis: Long): TrashedDocument = error("Unused")
+    override suspend fun restoreDocument(id: DocumentId): Boolean = false
+    override suspend fun listTrashedDocuments(): List<TrashedDocument> = emptyList()
+    override suspend fun purgeExpiredTrash(nowEpochMillis: Long, retentionMillis: Long): Int = 0
+    override suspend fun listDirectory(directory: File): List<File> = emptyList()
+    override suspend fun renameFile(file: File, newName: String): File? = file
+    override suspend fun moveFile(file: File, targetDirectory: File): File? = file
+    override suspend fun copyFile(file: File, targetDirectory: File): File? = file
   }
 }

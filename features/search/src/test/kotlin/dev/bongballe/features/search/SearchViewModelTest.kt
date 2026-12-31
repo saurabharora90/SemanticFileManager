@@ -149,7 +149,7 @@ class SearchViewModelTest {
   }
 
   @Test
-  fun submitQuestion_whenLlmReady_runsScopedAskAndClearScopeCancels() = runTest(dispatcher) {
+  fun submitQuestion_whenLlmReady_runsScopedAskAndClearScopeCancelsAndRedispatches() = runTest(dispatcher) {
     val gate = CompletableDeferred<AskAnswer>()
     askRepo.availability = LlmAvailability.Ready("gemini-nano")
     askRepo.deferredAnswer = gate
@@ -158,10 +158,14 @@ class SearchViewModelTest {
       SearchLaunchRequest(id = 2L, dossierId = "lease-1", dossierName = "Apartment Lease"),
     )
     advanceUntilIdle()
-    viewModel.onQueryChange("When does lease renew?")
+    assertThat(askRepo.availabilityCalls).isEqualTo(1)
+
+    viewModel.onQueryChange("espresso")
     viewModel.onSubmitQuery()
     dispatcher.scheduler.runCurrent()
 
+    assertThat(searchRepo.lastInstantDossierId).isEqualTo("lease-1")
+    assertThat(searchRepo.lastSearchDossierId).isEqualTo("lease-1")
     assertThat(viewModel.uiState.value.askState.isLoading).isTrue()
     assertThat(askRepo.lastDossierId).isEqualTo("lease-1")
 
@@ -178,8 +182,85 @@ class SearchViewModelTest {
     assertThat(viewModel.uiState.value.askState.answer?.answer).isEqualTo("Renews on Nov 15 [1].")
 
     viewModel.clearScope()
+    advanceUntilIdle()
     assertThat(viewModel.uiState.value.scopedDossierId).isNull()
     assertThat(viewModel.uiState.value.askState.answer).isNull()
+    assertThat(searchRepo.lastInstantDossierId).isNull()
+    assertThat(searchRepo.lastSearchDossierId).isNull()
+  }
+
+  @Test
+  fun resetSession_cancelsInFlightWorkClearsStateAndAllowsSameRequestId() = runTest(dispatcher) {
+    val gate = CompletableDeferred<AskAnswer>()
+    askRepo.availability = LlmAvailability.Ready("gemini-nano")
+    askRepo.deferredAnswer = gate
+
+    viewModel.applyLaunchRequest(SearchLaunchRequest(id = 1L, initialQuery = "espresso"))
+    advanceUntilIdle()
+    viewModel.askOnDevice()
+    dispatcher.scheduler.runCurrent()
+    assertThat(viewModel.uiState.value.askState.isLoading).isTrue()
+
+    viewModel.resetSession()
+    advanceUntilIdle()
+
+    val cleared = viewModel.uiState.value
+    assertThat(cleared.isZeroQuery).isTrue()
+    assertThat(cleared.contentHits).isEmpty()
+    assertThat(cleared.instantHits).isEmpty()
+    assertThat(cleared.askState.isLoading).isFalse()
+    assertThat(cleared.askState.answer).isNull()
+
+    // Reopening with the same request id works cleanly after resetSession().
+    viewModel.applyLaunchRequest(SearchLaunchRequest(id = 1L, initialQuery = "espresso"))
+    advanceUntilIdle()
+    assertThat(viewModel.uiState.value.contentHits).hasSize(2)
+  }
+
+  @Test
+  fun typing_runsLayer1ImmediatelyBeforeDebouncedLayer2AndCancelsStaleSearch() = runTest(dispatcher) {
+    val debouncedVm = SearchViewModel(
+      searchRepository = searchRepo,
+      documentCatalogRepository = catalogRepo,
+      documentAskRepository = askRepo,
+      fileStorage = FakeFileStorageRepository(),
+      userPreferencesRepository = prefsRepo,
+      appScope = appScope,
+      ioDispatcher = dispatcher,
+      debounceMillis = 150L,
+      autoLoad = true,
+    )
+
+    debouncedVm.onQueryChange("espresso")
+    dispatcher.scheduler.runCurrent()
+    assertThat(debouncedVm.uiState.value.instantHits).hasSize(2)
+    assertThat(debouncedVm.uiState.value.contentHits).isEmpty()
+    assertThat(searchRepo.searchQueries).isEmpty()
+
+    dispatcher.scheduler.advanceTimeBy(100L)
+    debouncedVm.onQueryChange("other")
+    dispatcher.scheduler.advanceTimeBy(150L)
+    dispatcher.scheduler.runCurrent()
+
+    assertThat(searchRepo.searchQueries).containsExactly("other")
+  }
+
+  @Test
+  fun queryRevision_incrementsOnlyOnProgrammaticChanges() = runTest(dispatcher) {
+    val initialRev = viewModel.uiState.value.queryRevision
+    viewModel.applyLaunchRequest(SearchLaunchRequest(id = 10L, initialQuery = "espresso"))
+    advanceUntilIdle()
+    val afterLaunch = viewModel.uiState.value.queryRevision
+    assertThat(afterLaunch).isEqualTo(initialRev + 1L)
+
+    viewModel.onQueryChange("espresso manual")
+    assertThat(viewModel.uiState.value.queryRevision).isEqualTo(afterLaunch)
+
+    viewModel.onSelectSuggestion("warranty")
+    assertThat(viewModel.uiState.value.queryRevision).isEqualTo(afterLaunch + 1L)
+
+    viewModel.clearQuery()
+    assertThat(viewModel.uiState.value.queryRevision).isEqualTo(afterLaunch + 2L)
   }
 
   @Test
@@ -228,12 +309,29 @@ class SearchViewModelTest {
     private val hitsByQuery: Map<String, List<SearchHit>>,
   ) : SearchRepository {
     val discoveryFlow = MutableStateFlow(discoveryInitial)
+    val searchQueries = mutableListOf<String>()
+    var lastInstantDossierId: String? = "unset"
+    var lastSearchDossierId: String? = "unset"
 
-    override suspend fun instantSearch(query: String, limit: Int): List<DocumentMetadata> =
-      instantByQuery[query].orEmpty().take(limit)
+    override suspend fun instantSearch(
+      query: String,
+      limit: Int,
+      dossierId: String?,
+    ): List<DocumentMetadata> {
+      lastInstantDossierId = dossierId
+      return instantByQuery[query].orEmpty().take(limit)
+    }
 
-    override suspend fun search(query: String, limit: Int, minScore: Float): List<SearchHit> =
-      hitsByQuery[query].orEmpty().take(limit)
+    override suspend fun search(
+      query: String,
+      limit: Int,
+      minScore: Float,
+      dossierId: String?,
+    ): List<SearchHit> {
+      lastSearchDossierId = dossierId
+      searchQueries.add(query)
+      return hitsByQuery[query].orEmpty().take(limit)
+    }
 
     override fun observeSearchDiscovery(maxSuggestions: Int): Flow<SearchDiscoverySnapshot> = discoveryFlow
   }
@@ -249,8 +347,12 @@ class SearchViewModelTest {
     var deferredAnswer: CompletableDeferred<AskAnswer>? = null
     var lastDossierId: String? = null
     var askCalls: Int = 0
+    var availabilityCalls: Int = 0
 
-    override suspend fun checkAvailability(): LlmAvailability = availability
+    override suspend fun checkAvailability(): LlmAvailability {
+      availabilityCalls++
+      return availability
+    }
     override suspend fun prepareModel(): LlmAvailability = availability
     override suspend fun ask(question: String, dossierId: String?, maxContextChunks: Int): AskAnswer {
       askCalls++

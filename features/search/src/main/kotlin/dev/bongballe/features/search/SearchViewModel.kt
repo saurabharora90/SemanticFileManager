@@ -79,33 +79,34 @@ class SearchViewModel internal constructor(
   private val snackbarIds = AtomicLong(1L)
   private val triggerSeq = AtomicLong(0L)
   private val markedFirstSearch = AtomicBoolean(false)
-  private val queryTriggerFlow = MutableStateFlow(QueryTrigger(seq = 0L, query = "", immediate = false))
+  private val queryTriggerFlow = MutableStateFlow<QueryTrigger?>(null)
+  private var discoveryJob: Job? = null
+  private var pipelineJob: Job? = null
+  private var availabilityJob: Job? = null
   private var askJob: Job? = null
   private var lastAppliedRequestId: Long? = null
 
   private val _uiState = MutableStateFlow(SearchUiState())
   val uiState: StateFlow<SearchUiState> = _uiState.asStateFlow()
 
-  init {
-    if (autoLoad) {
-      observeDiscovery()
-      observeSearchPipeline()
-      refreshLlmAvailability()
-    }
-  }
+  private val autoStartEnabled: Boolean = autoLoad
 
-  private fun observeDiscovery() {
-    viewModelScope.launch {
+  private fun ensureDiscoveryObserving() {
+    if (!autoStartEnabled || discoveryJob?.isActive == true) return
+    discoveryJob = viewModelScope.launch {
       searchRepository.observeSearchDiscovery().collect { snapshot ->
         _uiState.update { it.copy(discovery = snapshot) }
       }
     }
   }
 
-  private fun observeSearchPipeline() {
-    viewModelScope.launch {
+  private fun ensurePipelineObserving() {
+    if (!autoStartEnabled || pipelineJob?.isActive == true) return
+    pipelineJob = viewModelScope.launch {
       queryTriggerFlow.collectLatest { trigger ->
+        if (trigger == null) return@collectLatest
         val trimmed = trigger.query.trim()
+        val dossierId = trigger.dossierId
         if (trimmed.isEmpty()) {
           _uiState.update {
             it.copy(
@@ -120,10 +121,10 @@ class SearchViewModel internal constructor(
         val startMark = TimeSource.Monotonic.markNow()
         _uiState.update { it.copy(isSearching = true) }
 
-        val instantDocs = searchRepository.instantSearch(trimmed)
+        val instantDocs = searchRepository.instantSearch(trimmed, dossierId = dossierId)
         val instantModels = instantDocs.map(::toInstantItem)
         _uiState.update { state ->
-          if (state.trimmedQuery == trimmed) {
+          if (state.trimmedQuery == trimmed && state.scopedDossierId == dossierId) {
             state.copy(instantHits = instantModels)
           } else {
             state
@@ -134,7 +135,7 @@ class SearchViewModel internal constructor(
           delay(debounceMillis)
         }
 
-        val hits = searchRepository.search(trimmed)
+        val hits = searchRepository.search(trimmed, dossierId = dossierId)
         val metaIds = hits.map { it.documentId }.toSet()
         val metaById = if (metaIds.isEmpty()) {
           emptyMap()
@@ -146,7 +147,7 @@ class SearchViewModel internal constructor(
         val dedupedInstant = instantModels.filter { it.documentId !in contentIds }
 
         _uiState.update { state ->
-          if (state.trimmedQuery == trimmed) {
+          if (state.trimmedQuery == trimmed && state.scopedDossierId == dossierId) {
             state.copy(
               isSearching = false,
               contentHits = contentModels,
@@ -160,16 +161,18 @@ class SearchViewModel internal constructor(
           markFirstSearchCompleted()
         }
         logcat(LOG_TAG, LogPriority.DEBUG) {
-          "Search completed: queryLen=${trimmed.length}, immediate=${trigger.immediate}, " +
-            "contentHits=${contentModels.size}, instantHits=${dedupedInstant.size}, " +
-            "elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
+          "Search completed: queryLen=${trimmed.length}, scoped=${dossierId != null}, " +
+            "immediate=${trigger.immediate}, contentHits=${contentModels.size}, " +
+            "instantHits=${dedupedInstant.size}, elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
         }
       }
     }
   }
 
   private fun refreshLlmAvailability() {
-    viewModelScope.launch {
+    if (!autoStartEnabled) return
+    availabilityJob?.cancel()
+    availabilityJob = viewModelScope.launch {
       val availability = documentAskRepository.checkAvailability()
       _uiState.update { it.copy(llmAvailability = availability) }
     }
@@ -179,10 +182,13 @@ class SearchViewModel internal constructor(
     if (lastAppliedRequestId == request.id) return
     lastAppliedRequestId = request.id
     cancelAsk()
+    ensureDiscoveryObserving()
+    ensurePipelineObserving()
     val trimmedInitial = request.initialQuery.trim()
     _uiState.update { state ->
       state.copy(
         query = request.initialQuery,
+        queryRevision = state.queryRevision + 1L,
         scopedDossierId = request.dossierId,
         scopedDossierName = request.dossierName,
         contentHits = emptyList(),
@@ -192,7 +198,26 @@ class SearchViewModel internal constructor(
       )
     }
     refreshLlmAvailability()
-    dispatchQuery(request.initialQuery, immediate = trimmedInitial.isNotEmpty())
+    dispatchQuery(
+      query = request.initialQuery,
+      dossierId = request.dossierId,
+      immediate = trimmedInitial.isNotEmpty(),
+    )
+  }
+
+  fun resetSession() {
+    cancelAsk()
+    discoveryJob?.cancel()
+    discoveryJob = null
+    pipelineJob?.cancel()
+    pipelineJob = null
+    availabilityJob?.cancel()
+    availabilityJob = null
+    lastAppliedRequestId = null
+    queryTriggerFlow.value = null
+    _uiState.update { state ->
+      SearchUiState(queryRevision = state.queryRevision + 1L)
+    }
   }
 
   fun onQueryChange(newQuery: String) {
@@ -200,24 +225,27 @@ class SearchViewModel internal constructor(
     if (newQuery != previousQuery) {
       cancelAsk()
     }
+    val dossierId = _uiState.value.scopedDossierId
     _uiState.update { state ->
       state.copy(
         query = newQuery,
         askState = if (newQuery != previousQuery) SearchAskUiState() else state.askState,
       )
     }
-    dispatchQuery(newQuery, immediate = false)
+    dispatchQuery(query = newQuery, dossierId = dossierId, immediate = false)
   }
 
   fun onSelectSuggestion(query: String) {
     cancelAsk()
+    val dossierId = _uiState.value.scopedDossierId
     _uiState.update { state ->
       state.copy(
         query = query,
+        queryRevision = state.queryRevision + 1L,
         askState = SearchAskUiState(),
       )
     }
-    dispatchQuery(query, immediate = true)
+    dispatchQuery(query = query, dossierId = dossierId, immediate = true)
     markFirstSearchCompleted()
   }
 
@@ -225,7 +253,7 @@ class SearchViewModel internal constructor(
     val state = _uiState.value
     val trimmed = state.trimmedQuery
     if (trimmed.isEmpty()) return
-    dispatchQuery(state.query, immediate = true)
+    dispatchQuery(query = state.query, dossierId = state.scopedDossierId, immediate = true)
     markFirstSearchCompleted()
     val shouldAutoAsk = state.llmAvailability is LlmAvailability.Ready &&
       (trimmed.endsWith("?") || state.scopedDossierId != null)
@@ -267,26 +295,36 @@ class SearchViewModel internal constructor(
 
   fun clearQuery() {
     cancelAsk()
+    val dossierId = _uiState.value.scopedDossierId
     _uiState.update {
       it.copy(
         query = "",
+        queryRevision = it.queryRevision + 1L,
         isSearching = false,
         contentHits = emptyList(),
         instantHits = emptyList(),
         askState = SearchAskUiState(),
       )
     }
-    dispatchQuery("", immediate = true)
+    dispatchQuery(query = "", dossierId = dossierId, immediate = true)
   }
 
   fun clearScope() {
     cancelAsk()
+    val currentQuery = _uiState.value.query
+    val hasQuery = currentQuery.trim().isNotEmpty()
     _uiState.update {
       it.copy(
         scopedDossierId = null,
         scopedDossierName = null,
+        contentHits = if (hasQuery) emptyList() else it.contentHits,
+        instantHits = if (hasQuery) emptyList() else it.instantHits,
+        isSearching = hasQuery,
         askState = SearchAskUiState(),
       )
+    }
+    if (hasQuery) {
+      dispatchQuery(query = currentQuery, dossierId = null, immediate = true)
     }
   }
 
@@ -307,10 +345,16 @@ class SearchViewModel internal constructor(
     }
   }
 
-  private fun dispatchQuery(query: String, immediate: Boolean) {
+  private fun dispatchQuery(
+    query: String,
+    dossierId: String?,
+    immediate: Boolean,
+  ) {
+    ensurePipelineObserving()
     queryTriggerFlow.value = QueryTrigger(
       seq = triggerSeq.incrementAndGet(),
       query = query,
+      dossierId = dossierId,
       immediate = immediate,
     )
   }
@@ -354,7 +398,7 @@ class SearchViewModel internal constructor(
       file = fileStorage.resolveFile(hit.documentId),
     )
 
-  private data class QueryTrigger(val seq: Long, val query: String, val immediate: Boolean)
+  private data class QueryTrigger(val seq: Long, val query: String, val dossierId: String?, val immediate: Boolean)
 
   private companion object {
     const val LOG_TAG = "SearchViewModel"

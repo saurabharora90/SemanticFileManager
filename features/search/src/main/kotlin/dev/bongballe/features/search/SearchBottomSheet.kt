@@ -1,5 +1,8 @@
 package dev.bongballe.features.search
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -19,12 +22,12 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
@@ -53,19 +56,30 @@ fun SearchBottomSheet(
   val actionScope = rememberCoroutineScope()
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val snackbarHostState = remember { SnackbarHostState() }
-  val focusRequester = remember { FocusRequester() }
 
   LaunchedEffect(launchRequest.id) {
     viewModel.applyLaunchRequest(launchRequest)
-    if (launchRequest.initialQuery.isBlank()) {
-      focusRequester.requestFocus()
+  }
+
+  DisposableEffect(Unit) {
+    onDispose {
+      if (context.findActivity()?.isChangingConfigurations != true) {
+        viewModel.resetSession()
+      }
     }
   }
 
-  LaunchedEffect(uiState.snackbarEvent) {
-    val event = uiState.snackbarEvent ?: return@LaunchedEffect
-    snackbarHostState.showSnackbar(message = event.text, duration = SnackbarDuration.Short)
-    viewModel.consumeSnackbar(event.id)
+  val snackbarEvent = uiState.snackbarEvent
+  if (snackbarEvent != null) {
+    LaunchedEffect(snackbarEvent.id) {
+      snackbarHostState.showSnackbar(message = snackbarEvent.text, duration = SnackbarDuration.Short)
+      viewModel.consumeSnackbar(snackbarEvent.id)
+    }
+  }
+
+  val dismissSheet: () -> Unit = {
+    viewModel.resetSession()
+    onDismissRequest()
   }
 
   val openDocument: (DocumentId) -> Unit = { docId ->
@@ -79,12 +93,12 @@ fun SearchBottomSheet(
   }
 
   SfmModalBottomSheet(
-    onDismissRequest = onDismissRequest,
+    onDismissRequest = dismissSheet,
     modifier = modifier,
   ) {
     SearchSheetContent(
       uiState = uiState,
-      focusRequester = focusRequester,
+      focusRequestKey = launchRequest.id.takeIf { launchRequest.initialQuery.isBlank() },
       snackbarHostState = snackbarHostState,
       onQueryChange = viewModel::onQueryChange,
       onSubmitQuery = viewModel::onSubmitQuery,
@@ -93,7 +107,7 @@ fun SearchBottomSheet(
       onSelectSuggestion = viewModel::onSelectSuggestion,
       onAskOnDevice = viewModel::askOnDevice,
       onOpenDocument = openDocument,
-      onDone = onDismissRequest,
+      onDone = dismissSheet,
     )
   }
 }
@@ -110,7 +124,7 @@ internal fun SearchSheetContent(
   onOpenDocument: (DocumentId) -> Unit,
   onDone: () -> Unit,
   modifier: Modifier = Modifier,
-  focusRequester: FocusRequester = remember { FocusRequester() },
+  focusRequestKey: Long? = null,
   snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
 ) {
   val colors = MaterialTheme.colorScheme
@@ -125,8 +139,9 @@ internal fun SearchSheetContent(
   ) {
     SearchInputHeader(
       query = uiState.query,
+      queryRevision = uiState.queryRevision,
       scopedDossierName = uiState.scopedDossierName,
-      focusRequester = focusRequester,
+      focusRequestKey = focusRequestKey,
       onQueryChange = onQueryChange,
       onSubmitQuery = onSubmitQuery,
       onClearQuery = onClearQuery,
@@ -153,7 +168,7 @@ internal fun SearchSheetContent(
       verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
       if (uiState.isZeroQuery) {
-        item(key = "zero_query") {
+        item(key = "zero_query", contentType = "zero_query") {
           SearchZeroQueryContent(
             discovery = uiState.discovery,
             onSelectSuggestion = onSelectSuggestion,
@@ -161,27 +176,31 @@ internal fun SearchSheetContent(
         }
       } else {
         if (uiState.askState.isLoading) {
-          item(key = "ask_loading") {
+          item(key = "ask_loading", contentType = "ask_loading") {
             SearchAskLoadingCard()
           }
         } else {
           val answer = uiState.askState.answer
           if (answer != null) {
-            item(key = "ask_answer") {
+            item(key = "ask_answer", contentType = "ask_answer") {
               SearchAskAnswerCard(
                 answer = answer,
                 onOpenDocument = onOpenDocument,
               )
             }
           } else if (uiState.canAskOnDevice) {
-            item(key = "ask_prompt") {
+            item(key = "ask_prompt", contentType = "ask_prompt") {
               SearchAskPromptChip(onClick = onAskOnDevice)
             }
           }
         }
 
         if (uiState.contentHits.isNotEmpty()) {
-          items(uiState.contentHits, key = { "content:${it.documentId.relativePath}" }) { item ->
+          items(
+            items = uiState.contentHits,
+            key = { "content:${it.documentId.relativePath}" },
+            contentType = { "result_row" },
+          ) { item ->
             SearchResultRow(
               item = item,
               query = uiState.query,
@@ -192,13 +211,17 @@ internal fun SearchSheetContent(
 
         if (uiState.instantHits.isNotEmpty()) {
           if (uiState.contentHits.isNotEmpty()) {
-            item(key = "filename_header") {
+            item(key = "filename_header", contentType = "section_header") {
               SfmSectionHeader(
                 title = { SfmSectionHeaderDefaults.Title("Filename matches") },
               )
             }
           }
-          items(uiState.instantHits, key = { "instant:${it.documentId.relativePath}" }) { item ->
+          items(
+            items = uiState.instantHits,
+            key = { "instant:${it.documentId.relativePath}" },
+            contentType = { "result_row" },
+          ) { item ->
             SearchResultRow(
               item = item,
               query = uiState.query,
@@ -208,7 +231,7 @@ internal fun SearchSheetContent(
         }
 
         if (uiState.showNoMatches) {
-          item(key = "no_matches") {
+          item(key = "no_matches", contentType = "empty_state") {
             SfmEmptyStateCard(
               icon = {
                 Icon(
@@ -240,4 +263,10 @@ internal fun SearchSheetContent(
 
     SfmSnackbarHost(hostState = snackbarHostState)
   }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+  is Activity -> this
+  is ContextWrapper -> baseContext.findActivity()
+  else -> null
 }

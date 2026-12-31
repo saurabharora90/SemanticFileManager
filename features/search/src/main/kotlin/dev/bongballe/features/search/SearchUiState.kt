@@ -33,6 +33,7 @@ data class SearchSnackbarEvent(val id: Long, val text: String)
 
 data class SearchUiState(
   val query: String = "",
+  val queryRevision: Long = 0L,
   val scopedDossierId: String? = null,
   val scopedDossierName: String? = null,
   val discovery: SearchDiscoverySnapshot = SearchDiscoverySnapshot(),

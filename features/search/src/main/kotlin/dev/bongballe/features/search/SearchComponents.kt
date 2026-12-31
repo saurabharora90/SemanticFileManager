@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -28,6 +29,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -43,6 +45,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.bongballe.libs.base.formatByteSize
+import dev.bongballe.libs.base.formatSearchableInventorySummary
 import dev.bongballe.libs.design.SfmBadgeTone
 import dev.bongballe.libs.design.SfmFileRowDefaults
 import dev.bongballe.libs.design.SfmFileThumbnail
@@ -50,28 +53,32 @@ import dev.bongballe.libs.design.SfmHeroCard
 import dev.bongballe.libs.design.SfmHeroCardDefaults
 import dev.bongballe.libs.design.SfmListItemCard
 import dev.bongballe.libs.design.SfmStatusBadge
+import dev.bongballe.libs.design.SfmSuggestionChip
+import dev.bongballe.libs.design.SfmSuggestionChipDefaults
 import dev.bongballe.libs.design.SfmTonalButton
 import dev.bongballe.libs.model.AskAnswer
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentType
 import dev.bongballe.libs.model.SearchDiscoverySnapshot
-import dev.bongballe.libs.model.SearchSuggestion
 import dev.bongballe.libs.model.SearchSuggestionSource
 import java.util.Locale
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import dev.bongballe.libs.design.R as DesignR
 
 @Composable
 internal fun SearchInputHeader(
   query: String,
+  queryRevision: Long,
   scopedDossierName: String?,
-  focusRequester: FocusRequester,
   onQueryChange: (String) -> Unit,
   onSubmitQuery: () -> Unit,
   onClearQuery: () -> Unit,
   onClearScope: () -> Unit,
   onDone: () -> Unit,
   modifier: Modifier = Modifier,
+  focusRequestKey: Long? = null,
+  focusRequester: FocusRequester = remember { FocusRequester() },
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
@@ -79,19 +86,26 @@ internal fun SearchInputHeader(
   val latestQuery by rememberUpdatedState(query)
   val latestOnQueryChange by rememberUpdatedState(onQueryChange)
 
-  LaunchedEffect(query) {
-    if (textFieldState.text.toString() != query) {
-      textFieldState.setTextAndPlaceCursorAtEnd(query)
+  LaunchedEffect(queryRevision) {
+    if (textFieldState.text.toString() != latestQuery) {
+      textFieldState.setTextAndPlaceCursorAtEnd(latestQuery)
     }
   }
   LaunchedEffect(textFieldState) {
     snapshotFlow { textFieldState.text.toString() }
       .distinctUntilChanged()
+      .drop(1)
       .collect { value ->
         if (value != latestQuery) {
           latestOnQueryChange(value)
         }
       }
+  }
+  if (focusRequestKey != null) {
+    LaunchedEffect(focusRequestKey) {
+      withFrameNanos { }
+      focusRequester.requestFocus()
+    }
   }
 
   val placeholder = if (scopedDossierName != null) {
@@ -118,7 +132,8 @@ internal fun SearchInputHeader(
         Row(
           modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .defaultMinSize(minHeight = 48.dp)
+            .padding(start = 14.dp, end = if (textFieldState.text.isNotEmpty()) 2.dp else 14.dp),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -151,16 +166,13 @@ internal fun SearchInputHeader(
               innerTextField()
             },
           )
-          if (query.isNotEmpty()) {
-            IconButton(
-              onClick = onClearQuery,
-              modifier = Modifier.size(24.dp),
-            ) {
+          if (textFieldState.text.isNotEmpty()) {
+            IconButton(onClick = onClearQuery) {
               Icon(
                 painter = painterResource(id = DesignR.drawable.ic_design_close),
                 contentDescription = "Clear search",
                 tint = colors.onSurfaceVariant,
-                modifier = Modifier.size(16.dp),
+                modifier = Modifier.size(18.dp),
               )
             }
           }
@@ -221,9 +233,14 @@ internal fun SearchZeroQueryContent(
           verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
           discovery.suggestions.forEach { suggestion ->
-            SearchSuggestionChip(
-              suggestion = suggestion,
+            SfmSuggestionChip(
+              label = suggestion.query,
               onClick = { onSelectSuggestion(suggestion.query) },
+              badge = if (suggestion.source == SearchSuggestionSource.OCR_IMAGE) {
+                { SfmSuggestionChipDefaults.OcrBadge() }
+              } else {
+                null
+              },
             )
           }
         }
@@ -252,49 +269,6 @@ internal fun SearchZeroQueryContent(
           style = typography.bodySmall,
           color = colors.onSurfaceVariant,
         )
-      }
-    }
-  }
-}
-
-@Composable
-internal fun SearchSuggestionChip(
-  suggestion: SearchSuggestion,
-  onClick: () -> Unit,
-  modifier: Modifier = Modifier,
-) {
-  val colors = MaterialTheme.colorScheme
-  val typography = MaterialTheme.typography
-
-  Surface(
-    onClick = onClick,
-    modifier = modifier,
-    shape = CircleShape,
-    color = colors.surfaceContainerLowest,
-    contentColor = colors.onSurface,
-    border = BorderStroke(1.dp, colors.outlineVariant),
-  ) {
-    Row(
-      modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-      Icon(
-        painter = painterResource(id = DesignR.drawable.ic_design_search),
-        contentDescription = null,
-        tint = colors.onSurfaceVariant,
-        modifier = Modifier.size(15.dp),
-      )
-      Text(
-        text = suggestion.query,
-        style = typography.labelLarge,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-      )
-      if (suggestion.source == SearchSuggestionSource.OCR_IMAGE) {
-        SfmStatusBadge(tone = SfmBadgeTone.Warning) {
-          Text(text = "OCR", style = typography.labelSmallEmphasized)
-        }
       }
     }
   }
@@ -382,9 +356,14 @@ internal fun SearchAskAnswerCard(
       {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
           answer.cards.forEach { card ->
-            if (card.highlights.isNotEmpty()) {
+            if (card.summary.isNotBlank() || card.highlights.isNotEmpty()) {
               Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(text = card.title, style = typography.titleSmallEmphasized)
+                if (card.title.isNotBlank()) {
+                  Text(text = card.title, style = typography.titleSmallEmphasized)
+                }
+                if (card.summary.isNotBlank()) {
+                  Text(text = card.summary, style = typography.bodySmall)
+                }
                 card.highlights.forEach { line ->
                   Text(text = "• $line", style = typography.bodySmall)
                 }
@@ -517,20 +496,14 @@ internal fun SearchResultRow(
 }
 
 internal fun formatPrivacyInventoryMessage(discovery: SearchDiscoverySnapshot): String {
-  if (discovery.totalSearchableCount == 0) {
+  val summary = formatSearchableInventorySummary(
+    searchableDocumentCount = discovery.searchableDocumentCount,
+    searchableImageCount = discovery.searchableImageCount,
+  )
+  if (summary.isEmpty()) {
     return "Search matches filenames right away, and file text as indexing finishes. Nothing leaves your phone."
   }
-  val parts = buildList {
-    if (discovery.searchableDocumentCount > 0) {
-      val noun = if (discovery.searchableDocumentCount == 1) "PDF or doc" else "PDFs & docs"
-      add("${discovery.searchableDocumentCount} $noun")
-    }
-    if (discovery.searchableImageCount > 0) {
-      val noun = if (discovery.searchableImageCount == 1) "screenshot" else "screenshots"
-      add("${discovery.searchableImageCount} $noun")
-    }
-  }.joinToString(" and ")
-  return "Searches inside $parts on-device. Nothing leaves your phone."
+  return "Searches inside $summary on-device. Nothing leaves your phone."
 }
 
 internal fun highlightQueryTerms(
