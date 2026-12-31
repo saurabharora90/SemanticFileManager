@@ -13,6 +13,7 @@ import dev.bongballe.data.index.DossierLabelContext
 import dev.bongballe.data.index.DossierRepository
 import dev.bongballe.data.index.IndexSyncTrigger
 import dev.bongballe.data.index.InsightRepository
+import dev.bongballe.libs.base.formatByteSize
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.DocumentType
@@ -589,8 +590,12 @@ class NowViewModelTest {
     assertThat(vm.tryOpenDeadlineImage(deadlineImg.id)).isTrue()
     val viewer = vm.uiState.value.imageViewer!!
     assertThat(viewer.items.map { it.key }).containsExactly(deadlineImg.id.relativePath)
-    assertThat(viewer.items.single().displayName).isEqualTo("notice.jpg")
-    assertThat(viewer.items.single().isSelectedForTrash).isNull()
+    val item = viewer.items.single()
+    assertThat(item.displayName).isEqualTo("notice.jpg")
+    assertThat(item.sizeBytes).isEqualTo(400_000L)
+    assertThat(item.lastModifiedEpochMillis).isEqualTo(nowEpochMillis)
+    assertThat(item.subtitle).isEqualTo("${formatByteSize(400_000L)} · DCIM")
+    assertThat(item.isSelectedForTrash).isNull()
 
     // Background index progress tick must not dismiss open viewer.
     fakeIndexer.progressFlow.value = IndexProgress.Indexing(processedCount = 1, totalCount = 5)

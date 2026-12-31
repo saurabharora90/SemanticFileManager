@@ -34,6 +34,7 @@ playServicesMlkitTextRecognitionScripts = "16.0.2"
 slackFoundry = "0.37.5" # 0.38+ needs Gradle on JDK 25, which detekt 1.x cannot run on
 sortDependencies = "0.21.0"
 spotless = "8.9.0"
+telephoto = "0.19.0"
 truth = "1.4.5"
 
 [libraries]
@@ -85,6 +86,7 @@ play-services-mlkit-text-recognition-korean = { group = "com.google.android.gms"
 robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
 roborazzi = { group = "io.github.takahirom.roborazzi", name = "roborazzi", version.ref = "roborazzi" }
 roborazzi-rule = { group = "io.github.takahirom.roborazzi", name = "roborazzi-junit-rule", version.ref = "roborazzi" }
+telephoto-zoomable-image-coil3 = { group = "me.saket.telephoto", name = "zoomable-image-coil3", version.ref = "telephoto" }
 truth = { group = "com.google.truth", name = "truth", version.ref = "truth" }
 
 [plugins]

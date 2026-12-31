@@ -631,6 +631,7 @@ class CleanupViewModelTest {
     // Opening an image from a duplicate card scopes pager strictly to that group's images.
     assertThat(vm.tryOpenDuplicateImageViewer(mixedImageGroup.id, simB.id)).isTrue()
     val viewer = vm.uiState.value.resolvedImageViewer!!
+    assertThat(vm.uiState.value.resolvedImageViewer).isSameInstanceAs(viewer)
     assertThat(viewer.duplicateInsightId).isEqualTo(mixedImageGroup.id)
     assertThat(viewer.initialKey).isEqualTo(simB.id.relativePath)
     assertThat(viewer.items.map { it.key }).containsExactly(simA.id.relativePath, simB.id.relativePath).inOrder()

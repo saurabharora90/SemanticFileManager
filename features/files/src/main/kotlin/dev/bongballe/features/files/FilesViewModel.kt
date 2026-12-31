@@ -943,6 +943,8 @@ class FilesViewModel internal constructor(
           sourceFileName = item.name,
           sourceType = item.documentType,
           contextSnippet = insight.contextSnippet,
+          sourceSizeBytes = item.sizeBytes ?: 0L,
+          sourceLastModifiedEpochMillis = item.lastModifiedEpochMillis,
         )
       }
       is Insight.Duplicate -> {
@@ -1024,7 +1026,7 @@ class FilesViewModel internal constructor(
         key = item.relativePath,
         file = item.file,
         displayName = item.name,
-        subtitle = formatViewerSubtitle(item, state.nowEpochMillis, showParentLabel),
+        subtitle = if (showParentLabel) item.parentLabel else "",
         lastModifiedEpochMillis = item.lastModifiedEpochMillis,
         sizeBytes = item.sizeBytes ?: 0L,
         isSelectedForTrash = null,
@@ -1035,6 +1037,7 @@ class FilesViewModel internal constructor(
         imageViewer = FilesImageViewerState.Collection(
           items = viewerItems,
           initialKey = file.relativePath,
+          formatSubtitlesLazily = true,
         ),
       )
     }
@@ -1068,10 +1071,9 @@ class FilesViewModel internal constructor(
           key = documentId.relativePath,
           file = knownEntry?.file ?: fileStorage.resolveFile(documentId),
           displayName = sheet.sourceFileName,
-          subtitle = knownEntry?.let { formatViewerSubtitle(it, state.nowEpochMillis, showParentLabel = true) }
-            ?: deriveSourceLabel(documentId.relativePath),
-          lastModifiedEpochMillis = knownEntry?.lastModifiedEpochMillis ?: 0L,
-          sizeBytes = knownEntry?.sizeBytes ?: 0L,
+          subtitle = knownEntry?.parentLabel?.takeIf { it.isNotBlank() } ?: deriveSourceLabel(documentId.relativePath),
+          lastModifiedEpochMillis = knownEntry?.lastModifiedEpochMillis ?: sheet.sourceLastModifiedEpochMillis,
+          sizeBytes = knownEntry?.sizeBytes ?: sheet.sourceSizeBytes,
           isSelectedForTrash = null,
         )
         _uiState.update {
@@ -1079,6 +1081,7 @@ class FilesViewModel internal constructor(
             imageViewer = FilesImageViewerState.Collection(
               items = listOf(item),
               initialKey = documentId.relativePath,
+              formatSubtitlesLazily = true,
             ),
           )
         }
@@ -1091,16 +1094,6 @@ class FilesViewModel internal constructor(
   fun dismissImageViewer() {
     _uiState.update { it.copy(imageViewer = null) }
   }
-
-  private fun formatViewerSubtitle(
-    item: FileEntryItem,
-    nowEpochMillis: Long,
-    showParentLabel: Boolean,
-  ): String = buildList {
-    item.sizeBytes?.let { add(formatByteSize(it)) }
-    if (showParentLabel && item.parentLabel.isNotBlank()) add(item.parentLabel)
-    if (item.lastModifiedEpochMillis > 0L) add(formatRelativeDate(item.lastModifiedEpochMillis, nowEpochMillis))
-  }.joinToString(" · ")
 
   private fun FilesUiState.withoutInsightSheet(): FilesUiState = copy(
     activeInsightSheet = null,

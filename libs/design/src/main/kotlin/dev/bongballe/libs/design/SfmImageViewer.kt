@@ -4,7 +4,7 @@ import android.content.Context
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.SnapSpec
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -13,24 +13,23 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.calculateCentroid
-import androidx.compose.foundation.gestures.calculatePan
-import androidx.compose.foundation.gestures.calculateZoom
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.selection.toggleable
@@ -44,25 +43,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.PointerInputScope
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.LocalView
@@ -70,33 +61,27 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
-import coil3.compose.AsyncImage
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import coil3.size.Precision
 import coil3.size.Scale
 import java.io.File
-import kotlin.math.abs
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
+import me.saket.telephoto.zoomable.ZoomSpec
+import me.saket.telephoto.zoomable.coil3.ZoomableAsyncImage
+import me.saket.telephoto.zoomable.rememberZoomableImageState
+import me.saket.telephoto.zoomable.rememberZoomableState
 
 private val VIEWER_BACKDROP_COLOR = Color(0xFF0B0D10)
 private val VIEWER_SCRIM_COLOR = Color(0xCC0B0D10)
 private val VIEWER_CONTROL_CONTAINER_COLOR = Color.Black.copy(alpha = 0.42f)
-private const val MIN_ZOOM_SCALE = 1f
 private const val MAX_ZOOM_SCALE = 4f
-private const val DOUBLE_TAP_ZOOM_SCALE = 2.5f
-private const val ZOOMED_THRESHOLD = 1.01f
-private const val EDGE_EPSILON_PX = 2f
 private const val MAX_DOT_INDICATORS = 8
-internal const val VIEWER_MAX_IMAGE_PX = 2048
 
 /** Immutable entry displayed inside [SfmImageViewerDialog] and [SfmImageViewerContent]. */
 data class SfmImageViewerItem(
@@ -119,6 +104,7 @@ fun SfmImageViewerDialog(
   initialKey: String,
   onDismissRequest: () -> Unit,
   modifier: Modifier = Modifier,
+  subtitleFormatter: (SfmImageViewerItem) -> String = { it.subtitle },
   onToggleSelection: ((SfmImageViewerItem) -> Unit)? = null,
   onOpenExternal: ((SfmImageViewerItem) -> Unit)? = null,
   selectionNotice: (@Composable () -> Unit)? = null,
@@ -156,6 +142,7 @@ fun SfmImageViewerDialog(
       initialKey = initialKey,
       onDismissRequest = onDismissRequest,
       modifier = modifier,
+      subtitleFormatter = subtitleFormatter,
       topBarActions = onOpenExternal?.let { openExternal ->
         { currentItem ->
           SfmImageViewerDefaults.OpenExternalAction(
@@ -191,6 +178,7 @@ fun SfmImageViewerContent(
   initialKey: String,
   onDismissRequest: () -> Unit,
   modifier: Modifier = Modifier,
+  subtitleFormatter: (SfmImageViewerItem) -> String = { it.subtitle },
   topBarActions: (@Composable RowScope.(SfmImageViewerItem) -> Unit)? = null,
   bottomBar: (@Composable (item: SfmImageViewerItem, currentIndex: Int, totalCount: Int) -> Unit)? = null,
   pageContent: @Composable (item: SfmImageViewerItem, isCurrentPage: Boolean, onToggleChrome: () -> Unit) -> Unit =
@@ -244,6 +232,7 @@ fun SfmImageViewerContent(
         currentItem = currentItem,
         currentIndex = currentIndex,
         totalCount = items.size,
+        subtitleFormatter = subtitleFormatter,
         onDismissRequest = onDismissRequest,
         actions = topBarActions,
       )
@@ -262,7 +251,7 @@ fun SfmImageViewerContent(
           .background(
             Brush.verticalGradient(colors = listOf(Color.Transparent, VIEWER_SCRIM_COLOR)),
           )
-          .navigationBarsPadding()
+          .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
           .padding(horizontal = 16.dp, vertical = 16.dp),
         contentAlignment = Alignment.Center,
       ) {
@@ -277,14 +266,23 @@ private fun ViewerTopOverlayBar(
   currentItem: SfmImageViewerItem,
   currentIndex: Int,
   totalCount: Int,
+  subtitleFormatter: (SfmImageViewerItem) -> String,
   onDismissRequest: () -> Unit,
   actions: (@Composable RowScope.(SfmImageViewerItem) -> Unit)?,
 ) {
   val typography = MaterialTheme.typography
-  val metadataLine = remember(currentItem.subtitle, currentIndex, totalCount) {
+  val metadataLine = remember(
+    currentItem.subtitle,
+    currentItem.sizeBytes,
+    currentItem.lastModifiedEpochMillis,
+    currentIndex,
+    totalCount,
+    subtitleFormatter,
+  ) {
+    val subtitle = subtitleFormatter(currentItem)
     buildList {
       if (totalCount > 1) add("${currentIndex + 1} of $totalCount")
-      if (currentItem.subtitle.isNotBlank()) add(currentItem.subtitle)
+      if (subtitle.isNotBlank()) add(subtitle)
     }.joinToString(" · ")
   }
 
@@ -298,7 +296,7 @@ private fun ViewerTopOverlayBar(
     Row(
       modifier = Modifier
         .fillMaxWidth()
-        .statusBarsPadding()
+        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
         .padding(horizontal = 12.dp, vertical = 10.dp),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -360,6 +358,7 @@ private fun ConfigureDarkDialogSystemBars() {
   SideEffect {
     val dialogWindow = (view.parent as? DialogWindowProvider)?.window ?: return@SideEffect
     dialogWindow.setDimAmount(0f)
+    dialogWindow.isNavigationBarContrastEnforced = false
     val controller = WindowCompat.getInsetsController(dialogWindow, view)
     controller.isAppearanceLightStatusBars = false
     controller.isAppearanceLightNavigationBars = false
@@ -369,6 +368,7 @@ private fun ConfigureDarkDialogSystemBars() {
 /** Default slot composables for [SfmImageViewerDialog] and [SfmImageViewerContent]. */
 object SfmImageViewerDefaults {
   const val PAGER_TEST_TAG = "sfm_image_viewer_pager"
+  const val LOADING_TEST_TAG = "sfm_image_viewer_loading"
 
   @Composable
   fun OpenExternalAction(
@@ -537,175 +537,67 @@ object SfmImageViewerDefaults {
     modifier: Modifier = Modifier,
   ) {
     val context = LocalContext.current
-    val motion = MaterialTheme.motionScheme
-    val scope = rememberCoroutineScope()
     val latestOnToggleChrome by rememberUpdatedState(onToggleChrome)
-    var scale by remember(item.key) { mutableFloatStateOf(MIN_ZOOM_SCALE) }
-    var offset by remember(item.key) { mutableStateOf(Offset.Zero) }
-    var containerSize by remember(item.key) { mutableStateOf(IntSize.Zero) }
-    var zoomJob by remember(item.key) { mutableStateOf<Job?>(null) }
+    val zoomableState = rememberZoomableState(zoomSpec = ZoomSpec(maxZoomFactor = MAX_ZOOM_SCALE))
+    val imageState = rememberZoomableImageState(zoomableState)
     var loadState by remember(item.file?.path, item.lastModifiedEpochMillis, item.sizeBytes) {
       mutableStateOf(if (item.file != null) ViewerImageLoadState.LOADING else ViewerImageLoadState.ERROR)
     }
 
     LaunchedEffect(isCurrentPage) {
-      if (!isCurrentPage && (scale != MIN_ZOOM_SCALE || offset != Offset.Zero)) {
-        zoomJob?.cancel()
-        scale = MIN_ZOOM_SCALE
-        offset = Offset.Zero
+      if (!isCurrentPage && (zoomableState.zoomFraction ?: 0f) > 0f) {
+        zoomableState.resetZoom(animationSpec = SnapSpec())
       }
     }
 
     val request = remember(context, item.file, item.lastModifiedEpochMillis, item.sizeBytes) {
-      item.file?.let { buildImageViewerRequest(context, item) }
+      item.file?.let {
+        buildImageViewerRequest(
+          context = context,
+          item = item,
+          onStart = { loadState = ViewerImageLoadState.LOADING },
+          onSuccess = { loadState = ViewerImageLoadState.SUCCESS },
+          onError = { loadState = ViewerImageLoadState.ERROR },
+        )
+      }
     }
 
     Box(
-      modifier = modifier
-        .fillMaxSize()
-        .onSizeChanged { containerSize = it }
-        .pointerInput(item.key, containerSize) {
-          detectTapGestures(
-            onTap = { latestOnToggleChrome() },
-            onDoubleTap = { tapOffset ->
-              zoomJob?.cancel()
-              val startScale = scale
-              val startOffset = offset
-              val (targetScale, targetOffset) = computeDoubleTapTarget(
-                currentScale = startScale,
-                tapOffset = tapOffset,
-                containerSize = containerSize,
-              )
-              zoomJob = scope.launch {
-                animate(
-                  initialValue = 0f,
-                  targetValue = 1f,
-                  animationSpec = motion.defaultSpatialSpec(),
-                ) { fraction, _ ->
-                  scale = startScale + (targetScale - startScale) * fraction
-                  offset = Offset(
-                    x = startOffset.x + (targetOffset.x - startOffset.x) * fraction,
-                    y = startOffset.y + (targetOffset.y - startOffset.y) * fraction,
-                  )
-                }
-              }
-            },
-          )
-        }
-        .pointerInput(item.key) {
-          awaitZoomPanGestures(
-            getScale = { scale },
-            getOffset = { offset },
-            getContainerSize = { containerSize },
-            onTransform = { nextScale, nextOffset ->
-              zoomJob?.cancel()
-              scale = nextScale
-              offset = nextOffset
-            },
-          )
-        },
+      modifier = modifier.fillMaxSize(),
       contentAlignment = Alignment.Center,
     ) {
       if (request != null) {
-        AsyncImage(
+        ZoomableAsyncImage(
           model = request,
           contentDescription = item.displayName,
+          state = imageState,
           contentScale = ContentScale.Fit,
-          onLoading = { loadState = ViewerImageLoadState.LOADING },
-          onSuccess = { loadState = ViewerImageLoadState.SUCCESS },
-          onError = { loadState = ViewerImageLoadState.ERROR },
+          onClick = { latestOnToggleChrome() },
+          modifier = Modifier.fillMaxSize(),
+        )
+      } else {
+        val interactionSource = remember { MutableInteractionSource() }
+        Box(
           modifier = Modifier
             .fillMaxSize()
-            .graphicsLayer {
-              scaleX = scale
-              scaleY = scale
-              translationX = offset.x
-              translationY = offset.y
-            },
+            .clickable(
+              interactionSource = interactionSource,
+              indication = null,
+              onClick = { latestOnToggleChrome() },
+            ),
         )
       }
 
-      when (loadState) {
-        ViewerImageLoadState.LOADING -> CircularProgressIndicator(
+      when {
+        loadState == ViewerImageLoadState.ERROR -> ViewerLoadErrorState()
+        !imageState.isImageDisplayed -> CircularProgressIndicator(
           color = Color.White.copy(alpha = 0.85f),
           trackColor = Color.White.copy(alpha = 0.2f),
           strokeWidth = 3.dp,
-          modifier = Modifier.size(32.dp),
+          modifier = Modifier
+            .size(32.dp)
+            .testTag(SfmImageViewerDefaults.LOADING_TEST_TAG),
         )
-        ViewerImageLoadState.ERROR -> ViewerLoadErrorState()
-        ViewerImageLoadState.SUCCESS -> Unit
-      }
-    }
-  }
-}
-
-private fun computeDoubleTapTarget(
-  currentScale: Float,
-  tapOffset: Offset,
-  containerSize: IntSize,
-): Pair<Float, Offset> {
-  if (currentScale > ZOOMED_THRESHOLD) {
-    return MIN_ZOOM_SCALE to Offset.Zero
-  }
-  val center = Offset(containerSize.width / 2f, containerSize.height / 2f)
-  val deltaFromCenter = tapOffset - center
-  val targetOffset = clampZoomOffset(
-    candidate = deltaFromCenter * (1f - DOUBLE_TAP_ZOOM_SCALE),
-    scale = DOUBLE_TAP_ZOOM_SCALE,
-    containerSize = containerSize,
-  )
-  return DOUBLE_TAP_ZOOM_SCALE to targetOffset
-}
-
-private suspend fun PointerInputScope.awaitZoomPanGestures(
-  getScale: () -> Float,
-  getOffset: () -> Offset,
-  getContainerSize: () -> IntSize,
-  onTransform: (Float, Offset) -> Unit,
-) {
-  awaitEachGesture {
-    awaitFirstDown(requireUnconsumed = false)
-    var isPinching = false
-    var tracking = true
-    while (tracking) {
-      val event = awaitPointerEvent()
-      val pressedCount = event.changes.count { it.pressed }
-      if (pressedCount == 0) {
-        tracking = false
-      } else {
-        val currentScale = getScale()
-        val currentOffset = getOffset()
-        val containerSize = getContainerSize()
-        if (pressedCount >= 2) {
-          isPinching = true
-          val zoomChange = event.calculateZoom()
-          val panChange = event.calculatePan()
-          val centroid = event.calculateCentroid(useCurrent = false)
-          val nextScale = (currentScale * zoomChange).coerceIn(MIN_ZOOM_SCALE, MAX_ZOOM_SCALE)
-          val center = Offset(containerSize.width / 2f, containerSize.height / 2f)
-          val centroidFromCenter = if (centroid == Offset.Unspecified) Offset.Zero else centroid - center
-          val scaleRatio = nextScale / currentScale
-          val candidateOffset = currentOffset * scaleRatio + centroidFromCenter * (1f - scaleRatio) + panChange
-          onTransform(nextScale, clampZoomOffset(candidateOffset, nextScale, containerSize))
-          event.changes.forEach { change ->
-            if (change.positionChanged()) change.consume()
-          }
-        } else if (!isPinching && currentScale > ZOOMED_THRESHOLD) {
-          val pan = event.calculatePan()
-          if (pan != Offset.Zero) {
-            val maxOffsetX = ((containerSize.width * (currentScale - 1f)) / 2f).coerceAtLeast(0f)
-            val atStartEdge = currentOffset.x >= maxOffsetX - EDGE_EPSILON_PX && pan.x > 0f
-            val atEndEdge = currentOffset.x <= -maxOffsetX + EDGE_EPSILON_PX && pan.x < 0f
-            if (abs(pan.x) > abs(pan.y) && (atStartEdge || atEndEdge)) {
-              tracking = false
-            } else {
-              onTransform(currentScale, clampZoomOffset(currentOffset + pan, currentScale, containerSize))
-              event.changes.forEach { change ->
-                if (change.positionChanged()) change.consume()
-              }
-            }
-          }
-        }
       }
     }
   }
@@ -775,34 +667,29 @@ private enum class ViewerImageLoadState {
   ERROR,
 }
 
-internal fun clampZoomOffset(
-  candidate: Offset,
-  scale: Float,
-  containerSize: IntSize,
-): Offset {
-  if (scale <= MIN_ZOOM_SCALE || containerSize.width <= 0 || containerSize.height <= 0) {
-    return Offset.Zero
-  }
-  val maxX = ((containerSize.width * (scale - 1f)) / 2f).coerceAtLeast(0f)
-  val maxY = ((containerSize.height * (scale - 1f)) / 2f).coerceAtLeast(0f)
-  return Offset(
-    x = candidate.x.coerceIn(-maxX, maxX),
-    y = candidate.y.coerceIn(-maxY, maxY),
-  )
-}
-
 internal fun buildImageViewerRequest(
   context: Context,
   item: SfmImageViewerItem,
+  onStart: (() -> Unit)? = null,
+  onSuccess: (() -> Unit)? = null,
+  onError: (() -> Unit)? = null,
 ): ImageRequest {
   val key = "viewer:${item.file?.absolutePath.orEmpty()}:${item.lastModifiedEpochMillis}:${item.sizeBytes}"
   return ImageRequest.Builder(context)
     .data(item.file)
-    .size(VIEWER_MAX_IMAGE_PX, VIEWER_MAX_IMAGE_PX)
     .precision(Precision.INEXACT)
     .scale(Scale.FIT)
     .memoryCacheKey(key)
     .diskCachePolicy(CachePolicy.DISABLED)
     .crossfade(true)
+    .apply {
+      if (onStart != null || onSuccess != null || onError != null) {
+        listener(
+          onStart = { onStart?.invoke() },
+          onSuccess = { _, _ -> onSuccess?.invoke() },
+          onError = { _, _ -> onError?.invoke() },
+        )
+      }
+    }
     .build()
 }

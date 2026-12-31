@@ -86,6 +86,7 @@ import dev.bongballe.libs.design.SfmFilterChip
 import dev.bongballe.libs.design.SfmFilterChipDefaults
 import dev.bongballe.libs.design.SfmImageViewerDefaults
 import dev.bongballe.libs.design.SfmImageViewerDialog
+import dev.bongballe.libs.design.SfmImageViewerItem
 import dev.bongballe.libs.design.SfmModalBottomSheet
 import dev.bongballe.libs.design.SfmSnackbarHost
 import dev.bongballe.libs.design.SfmTopBar
@@ -194,6 +195,12 @@ fun FilesScreen(
     }
   }
 
+  val openFileOrImage: (FileEntryItem) -> Unit = { file ->
+    if (!viewModel.tryOpenImageViewerForFile(file)) {
+      openFileEntry(file)
+    }
+  }
+
   FilesContent(
     state = uiState,
     contentPadding = contentPadding,
@@ -214,11 +221,11 @@ fun FilesScreen(
     onFileClick = { file ->
       if (viewModel.uiState.value.isSelectionMode) {
         viewModel.toggleSelection(file)
-      } else if (!viewModel.tryOpenImageViewerForFile(file)) {
-        openFileEntry(file)
+      } else {
+        openFileOrImage(file)
       }
     },
-    onOpenFile = openFileEntry,
+    onOpenFile = openFileOrImage,
     onItemLongClick = { item ->
       if (viewModel.uiState.value.isSelectionMode) {
         viewModel.toggleSelection(item)
@@ -1170,10 +1177,18 @@ private fun FilesModalHosts(
   }
 
   state.resolvedImageViewer?.let { viewer ->
+    val subtitleFormatter = remember(viewer.formatSubtitlesLazily, state.nowEpochMillis) {
+      if (viewer.formatSubtitlesLazily) {
+        { item: SfmImageViewerItem -> formatFilesViewerSubtitle(item, state.nowEpochMillis) }
+      } else {
+        { item: SfmImageViewerItem -> item.subtitle }
+      }
+    }
     SfmImageViewerDialog(
       items = viewer.items,
       initialKey = viewer.initialKey,
       onDismissRequest = onDismissImageViewer,
+      subtitleFormatter = subtitleFormatter,
       onToggleSelection = if (viewer.isDuplicateSheet) {
         { item -> onInsightToggleDuplicateMember(DocumentId(item.key)) }
       } else {

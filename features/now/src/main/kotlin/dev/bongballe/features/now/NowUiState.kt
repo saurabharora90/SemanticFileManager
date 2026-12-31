@@ -18,6 +18,8 @@ data class NowDeadlineCardUiModel(
   val sourceType: DocumentType,
   val contextSnippet: String,
   val isHighlighted: Boolean,
+  val sourceSizeBytes: Long = 0L,
+  val sourceLastModifiedEpochMillis: Long = 0L,
 )
 
 data class NowStorageSavingsUiModel(

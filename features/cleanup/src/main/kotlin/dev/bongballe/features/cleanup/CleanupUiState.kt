@@ -187,32 +187,36 @@ data class CleanupUiState(
 
   val isEmpty: Boolean = loaded && duplicateGroups.isEmpty() && largeFiles.isEmpty()
 
-  val resolvedImageViewer: CleanupResolvedImageViewer?
-    get() = when (val target = imageViewerTarget) {
+  val resolvedImageViewer: CleanupResolvedImageViewer? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+    when (val target = imageViewerTarget) {
       is CleanupImageViewerTarget.DuplicateGroup -> {
-        val group = duplicateGroups.firstOrNull { it.insightId == target.insightId } ?: return null
-        val imageItems = group.members
-          .filter { FileVisualKind.isInlineImage(it.displayName, it.type) }
-          .map { member ->
-            SfmImageViewerItem(
-              key = member.documentId.relativePath,
-              file = member.file,
-              displayName = member.displayName,
-              subtitle = member.metaText,
-              lastModifiedEpochMillis = member.lastModifiedEpochMillis,
-              sizeBytes = member.sizeBytes,
-              isSelectedForTrash = member.isSelectedForTrash,
-            )
-          }
-        if (imageItems.isEmpty()) {
+        val group = duplicateGroups.firstOrNull { it.insightId == target.insightId }
+        if (group == null) {
           null
         } else {
-          CleanupResolvedImageViewer(
-            items = imageItems,
-            initialKey = target.initialDocumentId.relativePath,
-            duplicateInsightId = group.insightId,
-            allSelectedForTrash = group.allSelectedForTrash,
-          )
+          val imageItems = group.members
+            .filter { FileVisualKind.isInlineImage(it.displayName, it.type) }
+            .map { member ->
+              SfmImageViewerItem(
+                key = member.documentId.relativePath,
+                file = member.file,
+                displayName = member.displayName,
+                subtitle = member.metaText,
+                lastModifiedEpochMillis = member.lastModifiedEpochMillis,
+                sizeBytes = member.sizeBytes,
+                isSelectedForTrash = member.isSelectedForTrash,
+              )
+            }
+          if (imageItems.isEmpty()) {
+            null
+          } else {
+            CleanupResolvedImageViewer(
+              items = imageItems,
+              initialKey = target.initialDocumentId.relativePath,
+              duplicateInsightId = group.insightId,
+              allSelectedForTrash = group.allSelectedForTrash,
+            )
+          }
         }
       }
       is CleanupImageViewerTarget.LargeFiles -> {
@@ -246,4 +250,5 @@ data class CleanupUiState(
       }
       null -> null
     }
+  }
 }

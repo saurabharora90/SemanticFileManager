@@ -21,13 +21,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -36,22 +37,26 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.createBitmap
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import coil3.EventListener
 import coil3.ImageLoader
+import coil3.SingletonImageLoader
+import coil3.annotation.DelicateCoilApi
 import coil3.request.CachePolicy
+import coil3.request.ErrorResult
+import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.size.Precision
 import coil3.size.Scale
-import coil3.size.Size
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.google.common.truth.Truth.assertThat
 import dev.bongballe.libs.screenshot.BongBalleRoborazziRule
 import dev.bongballe.libs.screenshot.setContentWithTheme
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Before
@@ -212,7 +217,7 @@ class SfmImageViewerTest {
   }
 
   @Test
-  fun buildImageViewerRequest_boundsSizeDisablesDiskCacheAndLoadsRealPng(): Unit = runBlocking {
+  fun buildImageViewerRequest_disablesDiskCacheSetsCacheKeyAndLoadsRealPng(): Unit = runBlocking {
     val context = RuntimeEnvironment.getApplication()
     val pngFile = File(tempDir, "sample.png")
     val bitmap = createBitmap(64, 48).apply {
@@ -230,7 +235,7 @@ class SfmImageViewerTest {
 
     val request = buildImageViewerRequest(context, item)
     assertThat(request.data).isEqualTo(pngFile)
-    assertThat(request.sizeResolver.size()).isEqualTo(Size(VIEWER_MAX_IMAGE_PX, VIEWER_MAX_IMAGE_PX))
+    assertThat(request.defined.sizeResolver).isNull()
     assertThat(request.precision).isEqualTo(Precision.INEXACT)
     assertThat(request.scale).isEqualTo(Scale.FIT)
     assertThat(request.diskCachePolicy).isEqualTo(CachePolicy.DISABLED)
@@ -247,6 +252,7 @@ class SfmImageViewerTest {
     }
   }
 
+  @OptIn(DelicateCoilApi::class)
   @Test
   fun defaultZoomableImagePage_rendersRealPngWithoutError() {
     val pngFile = File(tempDir, "ui_sample.png")
@@ -255,36 +261,132 @@ class SfmImageViewerTest {
     }
     pngFile.outputStream().use { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, out) }
 
-    val item = SfmImageViewerItem(
-      key = "ui_sample.png",
-      file = pngFile,
-      displayName = "ui_sample.png",
-      subtitle = "2 KB · Pictures",
-      lastModifiedEpochMillis = 1_000L,
-      sizeBytes = pngFile.length(),
-    )
-
-    composeTestRule.setContentWithTheme {
-      SfmImageViewerContent(
-        items = listOf(item),
-        initialKey = "ui_sample.png",
-        onDismissRequest = {},
+    val loadSuccess = AtomicBoolean(false)
+    val imageLoader = ImageLoader.Builder(RuntimeEnvironment.getApplication())
+      .diskCache { null }
+      .eventListener(
+        object : EventListener() {
+          override fun onSuccess(request: ImageRequest, result: SuccessResult) {
+            if (request.data == pngFile) loadSuccess.set(true)
+          }
+        },
       )
+      .build()
+    SingletonImageLoader.setUnsafe(imageLoader)
+    try {
+      val item = SfmImageViewerItem(
+        key = "ui_sample.png",
+        file = pngFile,
+        displayName = "ui_sample.png",
+        subtitle = "2 KB · Pictures",
+        lastModifiedEpochMillis = 1_000L,
+        sizeBytes = pngFile.length(),
+      )
+
+      composeTestRule.setContentWithTheme {
+        SfmImageViewerContent(
+          items = listOf(item),
+          initialKey = "ui_sample.png",
+          onDismissRequest = {},
+        )
+      }
+
+      composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+        loadSuccess.get() &&
+          composeTestRule.onAllNodesWithTag(SfmImageViewerDefaults.LOADING_TEST_TAG)
+            .fetchSemanticsNodes()
+            .isEmpty()
+      }
+      composeTestRule.onNodeWithText("ui_sample.png").assertIsDisplayed()
+      composeTestRule.onNodeWithContentDescription("ui_sample.png").assertIsDisplayed()
+      composeTestRule.onNodeWithText("Couldn't load image").assertDoesNotExist()
+
+      // Verify Telephoto's onClick toggles chrome off after double-tap timeout.
+      composeTestRule.onNodeWithContentDescription("ui_sample.png").performClick()
+      composeTestRule.mainClock.advanceTimeBy(600L)
+      composeTestRule.waitForIdle()
+      composeTestRule.onNodeWithText("ui_sample.png").assertDoesNotExist()
+    } finally {
+      SingletonImageLoader.reset()
+      imageLoader.shutdown()
     }
-    composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithText("ui_sample.png").assertIsDisplayed()
-    composeTestRule.onNodeWithText("Couldn't load image").assertDoesNotExist()
+  }
+
+  @OptIn(DelicateCoilApi::class)
+  @Test
+  fun defaultZoomableImagePage_missingFileShowsErrorState() {
+    val missingFile = File(tempDir, "missing.png")
+    val loadErrored = AtomicBoolean(false)
+    val imageLoader = ImageLoader.Builder(RuntimeEnvironment.getApplication())
+      .diskCache { null }
+      .eventListener(
+        object : EventListener() {
+          override fun onError(request: ImageRequest, result: ErrorResult) {
+            if (request.data == missingFile) loadErrored.set(true)
+          }
+        },
+      )
+      .build()
+    SingletonImageLoader.setUnsafe(imageLoader)
+    try {
+      val item = SfmImageViewerItem(
+        key = "missing.png",
+        file = missingFile,
+        displayName = "missing.png",
+        subtitle = "0 B · Pictures",
+      )
+
+      composeTestRule.setContentWithTheme {
+        SfmImageViewerContent(
+          items = listOf(item),
+          initialKey = "missing.png",
+          onDismissRequest = {},
+        )
+      }
+
+      composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+        loadErrored.get() &&
+          composeTestRule.onAllNodesWithText("Couldn't load image").fetchSemanticsNodes().isNotEmpty()
+      }
+      composeTestRule.onNodeWithText("Couldn't load image").assertIsDisplayed()
+      composeTestRule.onNodeWithTag(SfmImageViewerDefaults.LOADING_TEST_TAG).assertDoesNotExist()
+    } finally {
+      SingletonImageLoader.reset()
+      imageLoader.shutdown()
+    }
   }
 
   @Test
-  fun clampZoomOffset_boundsTranslationWithinZoomedViewport() {
-    val container = IntSize(width = 1000, height = 2000)
-    assertThat(clampZoomOffset(Offset(250f, -150f), scale = 1f, containerSize = container))
-      .isEqualTo(Offset.Zero)
-    assertThat(clampZoomOffset(Offset(900f, -1500f), scale = 2f, containerSize = container))
-      .isEqualTo(Offset(500f, -1000f))
-    assertThat(clampZoomOffset(Offset(-200f, 300f), scale = 2f, containerSize = container))
-      .isEqualTo(Offset(-200f, 300f))
+  fun browseMode_formatsSubtitleLazilyForActivePageOnly() {
+    val formattedKeys = mutableListOf<String>()
+    val items = listOf(
+      SfmImageViewerItem(key = "a.jpg", file = null, displayName = "First.jpg", subtitle = "Alpha"),
+      SfmImageViewerItem(key = "b.jpg", file = null, displayName = "Second.jpg", subtitle = "Beta"),
+      SfmImageViewerItem(key = "c.jpg", file = null, displayName = "Third.jpg", subtitle = "Gamma"),
+    )
+
+    composeTestRule.setContentWithTheme {
+      SfmImageViewerDialog(
+        items = items,
+        initialKey = "a.jpg",
+        onDismissRequest = {},
+        subtitleFormatter = { item ->
+          formattedKeys.add(item.key)
+          "Formatted ${item.subtitle}"
+        },
+        pageContent = { item, _, onToggleChrome ->
+          StubPage(label = item.displayName, onTap = onToggleChrome)
+        },
+      )
+    }
+
+    composeTestRule.onNodeWithText("1 of 3 · Formatted Alpha").assertIsDisplayed()
+    assertThat(formattedKeys).containsExactly("a.jpg")
+
+    composeTestRule.onNodeWithTag(SfmImageViewerDefaults.PAGER_TEST_TAG).performTouchInput { swipeLeft() }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("2 of 3 · Formatted Beta").assertIsDisplayed()
+    assertThat(formattedKeys).containsExactly("a.jpg", "b.jpg")
   }
 
   @Test

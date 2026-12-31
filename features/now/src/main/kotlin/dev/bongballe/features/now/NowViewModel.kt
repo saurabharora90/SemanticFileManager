@@ -10,6 +10,7 @@ import dev.bongballe.data.index.IndexSyncTrigger
 import dev.bongballe.data.index.InsightRepository
 import dev.bongballe.libs.base.DispatcherType
 import dev.bongballe.libs.base.deriveSourceLabel
+import dev.bongballe.libs.base.formatByteSize
 import dev.bongballe.libs.base.formatDueDateMonthDay
 import dev.bongballe.libs.base.formatDuplicateLocationLabels
 import dev.bongballe.libs.base.formatRelativeDuePhrase
@@ -185,6 +186,8 @@ class NowViewModel internal constructor(
         sourceType = meta?.type ?: DocumentType.OTHER,
         contextSnippet = deadline.contextSnippet,
         isHighlighted = snapshot.focusId != null && deadline.id.value == snapshot.focusId,
+        sourceSizeBytes = meta?.sizeBytes ?: 0L,
+        sourceLastModifiedEpochMillis = meta?.lastModifiedEpochMillis ?: 0L,
       )
     }
 
@@ -323,13 +326,18 @@ class NowViewModel internal constructor(
     val state = _uiState.value
     val deadline = state.deadlines.firstOrNull { it.documentId == documentId } ?: return false
     if (!FileVisualKind.isInlineImage(deadline.sourceFileName, deadline.sourceType)) return false
+    val sourceLabel = deriveSourceLabel(documentId.relativePath)
+    val subtitle = buildList {
+      if (deadline.sourceSizeBytes > 0L) add(formatByteSize(deadline.sourceSizeBytes))
+      if (sourceLabel.isNotBlank()) add(sourceLabel)
+    }.joinToString(" · ")
     val item = SfmImageViewerItem(
       key = documentId.relativePath,
       file = fileStorage.resolveFile(documentId),
       displayName = deadline.sourceFileName,
-      subtitle = deriveSourceLabel(documentId.relativePath),
-      lastModifiedEpochMillis = 0L,
-      sizeBytes = 0L,
+      subtitle = subtitle,
+      lastModifiedEpochMillis = deadline.sourceLastModifiedEpochMillis,
+      sizeBytes = deadline.sourceSizeBytes,
       isSelectedForTrash = null,
     )
     _uiState.update {

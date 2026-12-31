@@ -1668,12 +1668,17 @@ class FilesViewModelTest {
     // Folder lens: images only, preserving sort order, starting at tapped file.
     assertThat(vm.tryOpenImageViewerForFile(betaItem)).isTrue()
     val folderViewer = vm.uiState.value.resolvedImageViewer!!
+    assertThat(vm.uiState.value.resolvedImageViewer).isSameInstanceAs(folderViewer)
     assertThat(folderViewer.isDuplicateSheet).isFalse()
+    assertThat(folderViewer.formatSubtitlesLazily).isTrue()
     assertThat(folderViewer.initialKey).isEqualTo(betaItem.relativePath)
     assertThat(folderViewer.items.map { it.displayName })
       .containsExactly(alpha.name, beta.name, gamma.name)
       .inOrder()
+    assertThat(folderViewer.items.all { it.subtitle.isEmpty() }).isTrue()
     assertThat(folderViewer.items.all { it.isSelectedForTrash == null }).isTrue()
+    assertThat(formatFilesViewerSubtitle(folderViewer.items.first(), vm.uiState.value.nowEpochMillis))
+      .contains(formatByteSize(alpha.length()))
     vm.dismissImageViewer()
 
     // Types lens: uses typeFiles across folders.
@@ -1771,15 +1776,21 @@ class FilesViewModelTest {
     assertThat(vm.uiState.value.imageViewer).isNull()
     assertThat(vm.uiState.value.resolvedImageViewer).isNull()
 
-    // Deadline sheet opens single image inline.
+    // Deadline sheet opens single image inline with real file metadata.
     vm.navigateToDirectory(deadlineImg.parentFile!!)
     settle()
     val deadlineEntry = vm.uiState.value.files.first { it.name == deadlineImg.name }
     vm.openInsightSheet(deadlineEntry)
+    val deadlineSheet = vm.uiState.value.activeInsightSheet as ActiveFileInsightSheet.Deadline
+    assertThat(deadlineSheet.sourceSizeBytes).isEqualTo(deadlineImg.length())
+    assertThat(deadlineSheet.sourceLastModifiedEpochMillis).isGreaterThan(0L)
     assertThat(vm.tryOpenImageViewerForActiveInsight(deadlineImgId)).isTrue()
     val deadlineViewer = vm.uiState.value.resolvedImageViewer!!
     assertThat(deadlineViewer.isDuplicateSheet).isFalse()
+    assertThat(deadlineViewer.formatSubtitlesLazily).isTrue()
     assertThat(deadlineViewer.items.map { it.key }).containsExactly(deadlineImgId.relativePath)
+    assertThat(deadlineViewer.items.single().sizeBytes).isEqualTo(deadlineImg.length())
+    assertThat(deadlineViewer.items.single().lastModifiedEpochMillis).isGreaterThan(0L)
   }
 
   @Test

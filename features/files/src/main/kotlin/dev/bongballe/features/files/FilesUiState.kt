@@ -1,5 +1,6 @@
 package dev.bongballe.features.files
 
+import dev.bongballe.libs.base.formatRelativeDate
 import dev.bongballe.libs.design.FileVisualKind
 import dev.bongballe.libs.design.SfmImageViewerItem
 import dev.bongballe.libs.model.DocumentId
@@ -101,6 +102,8 @@ sealed interface ActiveFileInsightSheet {
     val sourceFileName: String,
     val sourceType: DocumentType,
     val contextSnippet: String,
+    val sourceSizeBytes: Long = 0L,
+    val sourceLastModifiedEpochMillis: Long = 0L,
   ) : ActiveFileInsightSheet
 
   data class Duplicate(
@@ -187,7 +190,11 @@ sealed interface FilesSnackbarEvent {
 sealed interface FilesImageViewerState {
   val initialKey: String
 
-  data class Collection(val items: List<SfmImageViewerItem>, override val initialKey: String) : FilesImageViewerState
+  data class Collection(
+    val items: List<SfmImageViewerItem>,
+    override val initialKey: String,
+    val formatSubtitlesLazily: Boolean = false,
+  ) : FilesImageViewerState
 
   data class DuplicateSheet(val insightId: InsightId, override val initialKey: String) : FilesImageViewerState
 }
@@ -197,6 +204,7 @@ data class FilesResolvedImageViewer(
   val initialKey: String,
   val isDuplicateSheet: Boolean,
   val allSelectedForTrash: Boolean,
+  val formatSubtitlesLazily: Boolean = false,
 )
 
 data class FilesUiState(
@@ -300,8 +308,8 @@ data class FilesUiState(
       else -> false
     }
 
-  val resolvedImageViewer: FilesResolvedImageViewer?
-    get() = when (val viewer = imageViewer) {
+  val resolvedImageViewer: FilesResolvedImageViewer? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+    when (val viewer = imageViewer) {
       is FilesImageViewerState.Collection -> {
         if (viewer.items.isEmpty()) {
           null
@@ -311,6 +319,7 @@ data class FilesUiState(
             initialKey = viewer.initialKey,
             isDuplicateSheet = false,
             allSelectedForTrash = false,
+            formatSubtitlesLazily = viewer.formatSubtitlesLazily,
           )
         }
       }
@@ -346,7 +355,17 @@ data class FilesUiState(
       }
       null -> null
     }
+  }
 }
+
+internal fun formatFilesViewerSubtitle(
+  item: SfmImageViewerItem,
+  nowEpochMillis: Long,
+): String = buildList {
+  if (item.sizeBytes > 0L) add(formatByteSize(item.sizeBytes))
+  if (item.subtitle.isNotBlank()) add(item.subtitle)
+  if (item.lastModifiedEpochMillis > 0L) add(formatRelativeDate(item.lastModifiedEpochMillis, nowEpochMillis))
+}.joinToString(" · ")
 
 internal fun availableDossierFilters(files: List<FileEntryItem>): List<DossierFilter> {
   val filters = mutableListOf<DossierFilter>(DossierFilter.All)
