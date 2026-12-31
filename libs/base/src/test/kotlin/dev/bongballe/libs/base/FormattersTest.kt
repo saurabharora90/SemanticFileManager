@@ -203,4 +203,15 @@ class FormattersTest {
     assertThat(twoFolders).isNotEqualTo(sameFolder)
     assertThat(mixedSlashes).isEqualTo(sameFolder)
   }
+
+  @Test
+  fun formatSearchableInventorySummary_handlesSingularPluralAndZeroCounts() {
+    assertThat(formatSearchableInventorySummary(0, 0)).isEmpty()
+    assertThat(formatSearchableInventorySummary(1, 0)).isEqualTo("1 PDF or doc")
+    assertThat(formatSearchableInventorySummary(12, 0)).isEqualTo("12 PDFs & docs")
+    assertThat(formatSearchableInventorySummary(0, 1)).isEqualTo("1 image")
+    assertThat(formatSearchableInventorySummary(0, 5)).isEqualTo("5 images")
+    assertThat(formatSearchableInventorySummary(38, 14)).isEqualTo("38 PDFs & docs and 14 images")
+    assertThat(formatSearchableInventorySummary(1, 1)).isEqualTo("1 PDF or doc and 1 image")
+  }
 }

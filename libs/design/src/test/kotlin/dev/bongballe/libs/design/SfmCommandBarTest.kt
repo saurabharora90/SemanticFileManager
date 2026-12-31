@@ -125,4 +125,27 @@ class SfmCommandBarTest {
     }
     composeTestRule.onRoot().captureRoboImage()
   }
+
+  @Test
+  fun command_bar_collapsed_spotlight() {
+    composeTestRule.setContentWithTheme {
+      val colors = MaterialTheme.colorScheme
+      Box(modifier = Modifier.padding(16.dp)) {
+        SfmCommandBar(
+          onClick = {},
+          expanded = false,
+          shadowElevation = 3.dp,
+          containerColor = colors.primaryContainer,
+          contentColor = colors.onPrimaryContainer,
+          border = BorderStroke(1.5.dp, colors.primary),
+          collapsedContent = {
+            SfmCommandBarDefaults.SearchSparkleIcon(contentDescription = "Search / Ask")
+          },
+        ) {
+          SfmCommandBarDefaults.Placeholder("Search / Ask")
+        }
+      }
+    }
+    composeTestRule.onRoot().captureRoboImage()
+  }
 }

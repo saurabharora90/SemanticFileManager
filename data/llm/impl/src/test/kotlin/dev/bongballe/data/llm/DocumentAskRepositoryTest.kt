@@ -3,22 +3,18 @@ package dev.bongballe.data.llm
 import com.google.common.truth.Truth.assertThat
 import dev.bongballe.data.files.FileStorageRepository
 import dev.bongballe.data.files.ImageFingerprint
-import dev.bongballe.data.index.DossierRepository
 import dev.bongballe.data.index.SearchRepository
 import dev.bongballe.libs.extract.DocumentExtractor
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.DocumentPage
 import dev.bongballe.libs.model.DocumentType
-import dev.bongballe.libs.model.Dossier
 import dev.bongballe.libs.model.LlmAvailability
 import dev.bongballe.libs.model.SearchHit
 import dev.bongballe.libs.model.TrashedDocument
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertThrows
 import org.junit.Test
@@ -67,7 +63,6 @@ class DocumentAskRepositoryTest {
           SearchHit(doc3.id, doc3.displayName, pageNumber = 1, snippet = "Unrelated maintenance notice.", score = 0.2f),
         ),
       ),
-      dossierRepository = FakeDossierRepository(),
       fileStorage = FakeFileStorageRepository(),
       documentExtractor = FakeDocumentExtractor(),
       ioContext = Dispatchers.Unconfined,
@@ -100,7 +95,6 @@ class DocumentAskRepositoryTest {
         },
       ),
       searchRepository = FakeSearchRepository(hits),
-      dossierRepository = FakeDossierRepository(),
       fileStorage = FakeFileStorageRepository(),
       documentExtractor = FakeDocumentExtractor(),
       ioContext = Dispatchers.Unconfined,
@@ -165,7 +159,6 @@ class DocumentAskRepositoryTest {
         onGenerate = { "" },
       ),
       searchRepository = FakeSearchRepository(emptyList()),
-      dossierRepository = FakeDossierRepository(),
       fileStorage = FakeFileStorageRepository(),
       documentExtractor = FakeDocumentExtractor(),
       ioContext = Dispatchers.Unconfined,
@@ -215,7 +208,6 @@ class DocumentAskRepositoryTest {
         },
       ),
       searchRepository = FakeSearchRepository(emptyList()),
-      dossierRepository = FakeDossierRepository(),
       fileStorage = FakeFileStorageRepository(),
       documentExtractor = FakeDocumentExtractor(
         pagesByPath = mapOf(
@@ -303,6 +295,28 @@ class DocumentAskRepositoryTest {
     assertThat(answer.citations).hasSize(1)
   }
 
+  @Test
+  fun ask_forwardsDossierScopeAndExactLimitToSearchRepository(): Unit = runBlocking {
+    val doc = metadata("Downloads/lease_2025.pdf", "lease_2025.pdf")
+    val searchRepo = FakeSearchRepository(
+      hits = listOf(SearchHit(doc.id, doc.displayName, pageNumber = 1, snippet = "Rent $2,400.", score = 0.9f)),
+    )
+    val repo = DefaultDocumentAskRepository(
+      llmEngine = FakeLlmEngine(
+        availability = LlmAvailability.Ready("Gemini Nano"),
+        onGenerate = { "Rent is $2,400 [1]." },
+      ),
+      searchRepository = searchRepo,
+      fileStorage = FakeFileStorageRepository(),
+      documentExtractor = FakeDocumentExtractor(),
+      ioContext = Dispatchers.Unconfined,
+    )
+
+    repo.ask(question = "What is my rent?", dossierId = "dos-apt", maxContextChunks = 4)
+    assertThat(searchRepo.lastDossierId).isEqualTo("dos-apt")
+    assertThat(searchRepo.lastLimit).isEqualTo(4)
+  }
+
   private fun createRepo(
     hits: List<SearchHit>,
     onGenerate: (String) -> String,
@@ -312,7 +326,6 @@ class DocumentAskRepositoryTest {
       onGenerate = onGenerate,
     ),
     searchRepository = FakeSearchRepository(hits),
-    dossierRepository = FakeDossierRepository(),
     fileStorage = FakeFileStorageRepository(),
     documentExtractor = FakeDocumentExtractor(),
     ioContext = Dispatchers.Unconfined,
@@ -339,26 +352,25 @@ class DocumentAskRepositoryTest {
   }
 
   private class FakeSearchRepository(private val hits: List<SearchHit>) : SearchRepository {
-    override suspend fun instantSearch(query: String, limit: Int): List<DocumentMetadata> = emptyList()
-    override suspend fun search(query: String, limit: Int, minScore: Float): List<SearchHit> = hits.take(limit)
-  }
+    var lastDossierId: String? = null
+    var lastLimit: Int = -1
 
-  private class FakeDossierRepository : DossierRepository {
-    override fun observeDossiers(): Flow<List<Dossier>> = flowOf(emptyList())
-    override suspend fun renameDossier(id: String, newName: String) = Unit
-    override suspend fun setPinned(id: String, pinned: Boolean) = Unit
-    override suspend fun mergeDossiers(sourceIds: List<String>, targetName: String): Dossier = error("Unused")
-    override suspend fun createDossier(name: String, documentIds: List<DocumentId>): Dossier = error("Unused")
-    override suspend fun addDocumentToDossier(dossierId: String, documentId: DocumentId) = Unit
-    override suspend fun removeDocumentFromDossier(dossierId: String, documentId: DocumentId) = Unit
-    override suspend fun getLabelContext(
-      documentIds: List<DocumentId>,
-      maxDocs: Int,
-      maxCharsPerDoc: Int,
-    ): dev.bongballe.data.index.DossierLabelContext =
-      dev.bongballe.data.index.DossierLabelContext(emptyList(), emptyList())
-    override suspend fun applyEnrichedLabel(id: String, suggestedName: String): Boolean = false
-    override suspend fun markEnrichmentAttempted(id: String) = Unit
+    override suspend fun instantSearch(
+      query: String,
+      limit: Int,
+      dossierId: String?,
+    ): List<DocumentMetadata> = emptyList()
+
+    override suspend fun search(
+      query: String,
+      limit: Int,
+      minScore: Float,
+      dossierId: String?,
+    ): List<SearchHit> {
+      lastDossierId = dossierId
+      lastLimit = limit
+      return hits.take(limit)
+    }
   }
 
   private class FakeFileStorageRepository : FileStorageRepository {

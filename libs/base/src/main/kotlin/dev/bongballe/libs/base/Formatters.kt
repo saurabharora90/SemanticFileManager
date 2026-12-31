@@ -294,3 +294,18 @@ fun formatTrashUndoMessage(
 } else {
   "Moved $count $pluralNoun to Trash · Kept for 30 days"
 }
+
+/** Formats indexed document and image counts without assuming every image is a screenshot. */
+fun formatSearchableInventorySummary(
+  searchableDocumentCount: Int,
+  searchableImageCount: Int,
+): String = buildList {
+  if (searchableDocumentCount > 0) {
+    val noun = if (searchableDocumentCount == 1) "PDF or doc" else "PDFs & docs"
+    add("$searchableDocumentCount $noun")
+  }
+  if (searchableImageCount > 0) {
+    val noun = if (searchableImageCount == 1) "image" else "images"
+    add("$searchableImageCount $noun")
+  }
+}.joinToString(" and ")

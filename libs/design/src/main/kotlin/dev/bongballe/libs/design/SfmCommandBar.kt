@@ -2,7 +2,6 @@ package dev.bongballe.libs.design
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -61,22 +60,19 @@ fun SfmCommandBar(
 ) {
   val motion = MaterialTheme.motionScheme
   val showExpanded = expanded || collapsedContent == null
-  val animatedContainerColor by animateColorAsState(
+  val animatedContainerColor by rememberLazyAnimatedColor(
     targetValue = containerColor,
     animationSpec = motion.fastEffectsSpec(),
-    label = "commandBarContainerColor",
   )
-  val animatedContentColor by animateColorAsState(
+  val animatedContentColor by rememberLazyAnimatedColor(
     targetValue = contentColor,
     animationSpec = motion.fastEffectsSpec(),
-    label = "commandBarContentColor",
   )
   val borderColor = (border.brush as? SolidColor)?.value
   val animatedBorder = if (borderColor != null) {
-    val resolvedBorderColor by animateColorAsState(
+    val resolvedBorderColor by rememberLazyAnimatedColor(
       targetValue = borderColor,
       animationSpec = motion.fastEffectsSpec(),
-      label = "commandBarBorderColor",
     )
     BorderStroke(border.width, resolvedBorderColor)
   } else {
@@ -216,7 +212,7 @@ object SfmCommandBarDefaults {
       Icon(
         painter = painterResource(id = R.drawable.ic_design_search),
         contentDescription = null,
-        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        tint = LocalContentColor.current,
         modifier = Modifier
           .size(22.dp)
           .align(AbsoluteAlignment.BottomLeft),

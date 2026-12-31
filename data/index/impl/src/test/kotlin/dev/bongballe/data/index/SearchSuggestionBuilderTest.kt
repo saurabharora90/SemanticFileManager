@@ -62,17 +62,21 @@ class SearchSuggestionBuilderTest {
 
   @Test
   fun build_interleavesCollectionAndOcrAndDocumentSuggestions() {
-    val pdf = doc("Documents/lease.pdf", DocumentType.PDF, modifiedAt = 5_000L)
-    val img = doc("DCIM/Screenshots/router.jpg", DocumentType.IMAGE, modifiedAt = 6_000L)
-    val docs = listOf(pdf, img)
+    val pdfA = doc("Documents/lease.pdf", DocumentType.PDF, modifiedAt = 5_000L)
+    val pdfB = doc("Documents/addendum.pdf", DocumentType.PDF, modifiedAt = 5_500L)
+    val imgA = doc("DCIM/Screenshots/router.jpg", DocumentType.IMAGE, modifiedAt = 6_000L)
+    val imgB = doc("DCIM/Screenshots/modem.jpg", DocumentType.IMAGE, modifiedAt = 6_500L)
+    val docs = listOf(pdfA, pdfB, imgA, imgB)
     val dossiers = listOf(
-      dossier("d1", "Documents", listOf("Documents/lease.pdf")),
-      dossier("d2", "Apartment Lease", listOf("Documents/lease.pdf"), pinned = true),
-      dossier("d3", "Japan Trip", listOf("Documents/lease.pdf", "DCIM/Screenshots/router.jpg")),
+      dossier("d1", "Documents", listOf(pdfA.id.relativePath)),
+      dossier("d2", "Apartment Lease", listOf(pdfA.id.relativePath), pinned = true),
+      dossier("d3", "Japan Trip", listOf(pdfA.id.relativePath, imgA.id.relativePath)),
     )
     val chunks = mapOf(
-      img.id to listOf("Router label cedarhome wifi password ready"),
-      pdf.id to listOf("Agreement renewable warranty deposit clauses"),
+      imgA.id to listOf("Router label cedarhome wifi ready"),
+      imgB.id to listOf("Guest cedarhome network setup"),
+      pdfA.id to listOf("Agreement renewable warranty deposit clauses"),
+      pdfB.id to listOf("Extended warranty renewal addendum"),
     )
 
     val snapshot = SearchSuggestionBuilder.build(
@@ -82,9 +86,9 @@ class SearchSuggestionBuilderTest {
       maxSuggestions = 4,
     )
 
-    assertThat(snapshot.searchableDocumentCount).isEqualTo(1)
-    assertThat(snapshot.searchableImageCount).isEqualTo(1)
-    assertThat(snapshot.totalSearchableCount).isEqualTo(2)
+    assertThat(snapshot.searchableDocumentCount).isEqualTo(2)
+    assertThat(snapshot.searchableImageCount).isEqualTo(2)
+    assertThat(snapshot.totalSearchableCount).isEqualTo(4)
     assertThat(snapshot.suggestions.map { it.source }).containsExactly(
       SearchSuggestionSource.COLLECTION,
       SearchSuggestionSource.OCR_IMAGE,
@@ -94,31 +98,44 @@ class SearchSuggestionBuilderTest {
     assertThat(snapshot.suggestions[0]).isEqualTo(
       SearchSuggestion("Apartment Lease", SearchSuggestionSource.COLLECTION),
     )
+    assertThat(snapshot.suggestions[1]).isEqualTo(
+      SearchSuggestion("cedarhome", SearchSuggestionSource.OCR_IMAGE),
+    )
     assertThat(snapshot.suggestions[2]).isEqualTo(
       SearchSuggestion("Japan Trip", SearchSuggestionSource.COLLECTION),
+    )
+    assertThat(snapshot.suggestions[3]).isEqualTo(
+      SearchSuggestion("warranty", SearchSuggestionSource.DOCUMENT),
     )
   }
 
   @Test
-  fun build_filtersGenericCollectionsThreeDigitCodesAndDuplicates() {
-    val img = doc("Screenshots/receipt.jpg", DocumentType.IMAGE, modifiedAt = 1_000L)
-    val pdf = doc("Documents/warranty.pdf", DocumentType.PDF, modifiedAt = 2_000L)
+  fun build_filtersZeroTextImagesStopwordsSecretsAndUnreinforcedSingleDocTokens() {
+    val blankImg = doc("DCIM/Camera/IMG_1001.jpg", DocumentType.IMAGE, modifiedAt = 9_000L)
+    val singleSecretImg = doc("Screenshots/IMG_1002.jpg", DocumentType.IMAGE, modifiedAt = 8_000L)
+    val receiptImg = doc("Screenshots/espresso.jpg", DocumentType.IMAGE, modifiedAt = 7_000L)
+    val pdfA = doc("Documents/boiler_manual.pdf", DocumentType.PDF, modifiedAt = 6_000L)
+    val pdfB = doc("Documents/service_guide.pdf", DocumentType.PDF, modifiedAt = 5_000L)
     val dossiers = listOf(
-      dossier("generic", "Photos", listOf(img.id.relativePath)),
-      dossier("dup", "Warranty", listOf(pdf.id.relativePath)),
+      dossier("generic", "Photos", listOf(receiptImg.id.relativePath)),
+      dossier("dup", "Warranty", listOf(pdfA.id.relativePath)),
     )
     val chunks = mapOf(
-      img.id to listOf("acct123456 98765 pin4829 espresso"),
-      pdf.id to listOf("warranty boiler"),
+      singleSecretImg.id to listOf("acct123456 abcdsecret alphaonly about before please there which would"),
+      receiptImg.id to listOf("espresso order receipt"),
+      pdfA.id to listOf("about after before please there their which would between because warranty boiler"),
+      pdfB.id to listOf("about after before please there their which would boiler maintenance"),
     )
 
     val snapshot = SearchSuggestionBuilder.build(
-      documents = listOf(img, pdf),
+      documents = listOf(blankImg, singleSecretImg, receiptImg, pdfA, pdfB),
       dossiers = dossiers,
       leadingChunks = chunks,
       maxSuggestions = 4,
+      imageIdsWithText = setOf(singleSecretImg.id, receiptImg.id),
     )
 
+    assertThat(snapshot.searchableImageCount).isEqualTo(2)
     assertThat(snapshot.suggestions).containsExactly(
       SearchSuggestion("Warranty", SearchSuggestionSource.COLLECTION),
       SearchSuggestion("espresso", SearchSuggestionSource.OCR_IMAGE),
@@ -127,20 +144,47 @@ class SearchSuggestionBuilderTest {
   }
 
   @Test
+  fun build_backfillsMoreThanTwoCollectionsWhenNoChunkCandidatesExist() {
+    val pdf = doc("Documents/a.pdf", DocumentType.PDF)
+    val dossiers = listOf(
+      dossier("d1", "Apartment Lease", listOf(pdf.id.relativePath), pinned = true),
+      dossier("d2", "Japan Trip", listOf(pdf.id.relativePath)),
+      dossier("d3", "Car Maintenance", listOf(pdf.id.relativePath)),
+      dossier("d4", "Home Insurance", listOf(pdf.id.relativePath)),
+    )
+
+    val snapshot = SearchSuggestionBuilder.build(
+      documents = listOf(pdf),
+      dossiers = dossiers,
+      leadingChunks = emptyMap(),
+      maxSuggestions = 4,
+    )
+
+    assertThat(snapshot.suggestions).containsExactly(
+      SearchSuggestion("Apartment Lease", SearchSuggestionSource.COLLECTION),
+      SearchSuggestion("Car Maintenance", SearchSuggestionSource.COLLECTION),
+      SearchSuggestion("Home Insurance", SearchSuggestionSource.COLLECTION),
+      SearchSuggestion("Japan Trip", SearchSuggestionSource.COLLECTION),
+    ).inOrder()
+  }
+
+  @Test
   fun build_respectsMaxSuggestionsCap() {
-    val img = doc("Screenshots/a.jpg", DocumentType.IMAGE)
+    val imgA = doc("Screenshots/router_a.jpg", DocumentType.IMAGE)
+    val imgB = doc("Screenshots/router_b.jpg", DocumentType.IMAGE)
     val pdf = doc("Documents/b.pdf", DocumentType.PDF)
     val dossiers = listOf(
       dossier("d1", "Apartment Lease", listOf(pdf.id.relativePath), pinned = true),
       dossier("d2", "Japan Trip", listOf(pdf.id.relativePath)),
     )
     val chunks = mapOf(
-      img.id to listOf("cedarhome wifi password"),
+      imgA.id to listOf("cedarhome wifi"),
+      imgB.id to listOf("cedarhome guest"),
       pdf.id to listOf("insurance deductible policy"),
     )
 
     val snapshot = SearchSuggestionBuilder.build(
-      documents = listOf(img, pdf),
+      documents = listOf(imgA, imgB, pdf),
       dossiers = dossiers,
       leadingChunks = chunks,
       maxSuggestions = 2,

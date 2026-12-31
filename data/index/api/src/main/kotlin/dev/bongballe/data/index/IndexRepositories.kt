@@ -15,13 +15,18 @@ import kotlinx.coroutines.flow.flowOf
 
 interface SearchRepository {
   /** Sub-10ms filename, path, and dossier-name search without invoking the embedding model. */
-  suspend fun instantSearch(query: String, limit: Int = DEFAULT_LIMIT): List<DocumentMetadata>
+  suspend fun instantSearch(
+    query: String,
+    limit: Int = DEFAULT_LIMIT,
+    dossierId: String? = null,
+  ): List<DocumentMetadata>
 
   /** Hybrid HNSW cosine + BM25 search with per-document deduplication. */
   suspend fun search(
     query: String,
     limit: Int = DEFAULT_LIMIT,
     minScore: Float = DEFAULT_MIN_SCORE,
+    dossierId: String? = null,
   ): List<SearchHit>
 
   /** Reactive searchable inventory counts and personalized on-device query suggestions. */

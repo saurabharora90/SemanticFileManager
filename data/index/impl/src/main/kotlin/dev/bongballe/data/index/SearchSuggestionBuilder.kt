@@ -16,22 +16,42 @@ import dev.bongballe.libs.model.SearchSuggestionSource
 internal object SearchSuggestionBuilder {
 
   private const val MIN_TOKEN_LENGTH = 4
-  private const val MAX_COLLECTION_CANDIDATES = 2
+  private const val MAX_TOKEN_LENGTH = 20
   private const val MAX_OCR_CANDIDATES = 2
   private const val MAX_OCR_DOC_FREQUENCY = 3
   private const val MAX_TEXT_DOC_FREQUENCY = 4
-  private val DIGIT_RUN_REGEX = Regex("\\d{3,}")
+
+  private val PROSE_STOPWORDS = setOf(
+    "about", "above", "account", "across", "after", "again", "against", "almost", "along", "already",
+    "also", "always", "among", "another", "back", "because", "been", "before", "being", "below",
+    "between", "both", "button", "cancel", "change", "check", "click", "close", "come", "could",
+    "delete", "does", "done", "down", "during", "each", "email", "enter", "even", "every", "first",
+    "found", "full", "getting", "give", "going", "good", "great", "help", "here", "home", "however",
+    "info", "into", "just", "keep", "know", "last", "later", "learn", "left", "less", "like", "line",
+    "link", "list", "loading", "login", "logout", "long", "look", "made", "make", "many", "menu",
+    "message", "might", "more", "most", "much", "must", "need", "never", "next", "none", "nothing",
+    "number", "once", "only", "open", "option", "options", "other", "others", "over", "page", "part",
+    "please", "press", "privacy", "read", "right", "same", "save", "saved", "screen", "scroll",
+    "search", "second", "select", "send", "sending", "sent", "settings", "shall", "should", "show",
+    "sign", "since", "size", "some", "start", "state", "still", "stop", "such", "support", "sure",
+    "system", "take", "tap", "terms", "thank", "thanks", "that", "their", "them", "then", "there",
+    "these", "they", "thing", "things", "think", "this", "those", "though", "through", "time", "today",
+    "total", "under", "until", "update", "updated", "user", "using", "value", "very", "view", "want",
+    "well", "were", "what", "when", "where", "which", "while", "will", "with", "within", "without",
+    "word", "work", "would", "year", "years", "your",
+  )
 
   fun build(
     documents: List<DocumentMetadata>,
     dossiers: List<Dossier>,
     leadingChunks: Map<DocumentId, List<String>>,
     maxSuggestions: Int,
+    imageIdsWithText: Set<DocumentId> = leadingChunks.filterValues { it.isNotEmpty() }.keys,
   ): SearchDiscoverySnapshot {
     val indexedDocs = documents.filter {
       !it.isTrashed && it.extractionStatus == ExtractionStatus.INDEXED
     }
-    val imageDocs = indexedDocs.filter { it.type == DocumentType.IMAGE }
+    val imageDocs = indexedDocs.filter { it.type == DocumentType.IMAGE && it.id in imageIdsWithText }
     val textDocs = indexedDocs.filter {
       it.type == DocumentType.PDF ||
         it.type == DocumentType.DOCX ||
@@ -98,7 +118,6 @@ internal object SearchSuggestionBuilder {
           .thenByDescending { it.documentIds.size }
           .thenBy { it.name.lowercase() },
       )
-      .take(MAX_COLLECTION_CANDIDATES)
       .map { SearchSuggestion(query = it.name.trim(), source = SearchSuggestionSource.COLLECTION) }
       .toList()
 
@@ -114,22 +133,31 @@ internal object SearchSuggestionBuilder {
     for (doc in docs) {
       val chunks = leadingChunks[doc.id].orEmpty()
       if (chunks.isEmpty()) continue
-      val docTokens = chunks
-        .asSequence()
-        .flatMap { chunk -> DossierNamingRules.tokenizeMeaningful(chunk).asSequence() }
-        .filter(::isSafeSuggestionToken)
-        .toSet()
-      for (token in docTokens) {
+      val filenameTokens = DossierNamingRules.meaningfulFilenameTokens(doc.displayName).toSet()
+      val countsInDoc = HashMap<String, Int>()
+      for (chunk in chunks) {
+        for (token in DossierNamingRules.tokenizeMeaningful(chunk)) {
+          if (isSafeSuggestionToken(token)) {
+            countsInDoc[token] = (countsInDoc[token] ?: 0) + 1
+          }
+        }
+      }
+      for ((token, docCount) in countsInDoc) {
+        val corroborated = token in filenameTokens
         val current = statsByToken[token]
         if (current == null) {
           statsByToken[token] = TokenStat(
             token = token,
             docFreq = 1,
+            totalCount = docCount,
+            inFilename = corroborated,
             latestModifiedMillis = doc.lastModifiedEpochMillis,
           )
         } else {
           statsByToken[token] = current.copy(
             docFreq = current.docFreq + 1,
+            totalCount = current.totalCount + docCount,
+            inFilename = current.inFilename || corroborated,
             latestModifiedMillis = maxOf(current.latestModifiedMillis, doc.lastModifiedEpochMillis),
           )
         }
@@ -137,25 +165,31 @@ internal object SearchSuggestionBuilder {
     }
 
     return statsByToken.values
+      .asSequence()
+      .filter { it.docFreq >= 2 || it.totalCount >= 2 || it.inFilename }
       .sortedWith(
-        compareByDescending<TokenStat> { it.docFreq in 1..preferredMaxDocFreq }
-          .thenByDescending {
-            if (source == SearchSuggestionSource.DOCUMENT && it.docFreq in 1..preferredMaxDocFreq) {
-              it.docFreq
-            } else {
-              0
-            }
-          }
-          .thenBy { if (source == SearchSuggestionSource.OCR_IMAGE) it.docFreq else 0 }
+        compareByDescending<TokenStat> { it.docFreq in 2..preferredMaxDocFreq }
+          .thenByDescending { if (it.docFreq in 2..preferredMaxDocFreq) it.docFreq else 0 }
+          .thenByDescending { it.inFilename }
+          .thenByDescending { it.totalCount }
           .thenByDescending { it.latestModifiedMillis }
           .thenBy { it.token },
       )
       .take(limit)
       .map { SearchSuggestion(query = it.token, source = source) }
+      .toList()
   }
 
   private fun isSafeSuggestionToken(token: String): Boolean =
-    token.length >= MIN_TOKEN_LENGTH && !DIGIT_RUN_REGEX.containsMatchIn(token)
+    token.length in MIN_TOKEN_LENGTH..MAX_TOKEN_LENGTH &&
+      token.all(Char::isLetter) &&
+      token !in PROSE_STOPWORDS
 
-  private data class TokenStat(val token: String, val docFreq: Int, val latestModifiedMillis: Long)
+  private data class TokenStat(
+    val token: String,
+    val docFreq: Int,
+    val totalCount: Int,
+    val inFilename: Boolean,
+    val latestModifiedMillis: Long,
+  )
 }
