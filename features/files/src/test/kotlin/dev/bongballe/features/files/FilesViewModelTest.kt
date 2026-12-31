@@ -43,6 +43,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
@@ -57,6 +58,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -800,6 +802,205 @@ class FilesViewModelTest {
       assertThat(purgeVm.uiState.value.dossiers).isEmpty()
     } finally {
       allowPurge.countDown()
+      appScope.cancel()
+    }
+  }
+
+  @Test
+  fun confirmEmptyTrash_doesNotFlashItemsBackInWhenLiveTrashWatcherFiresMidPurge() {
+    File(storageRoot, "Download/Tax Returns/nested.txt").writeText("nested")
+    val seedVm = createViewModel()
+    seedVm.navigateToDirectory(File(storageRoot, "Download"))
+    settle()
+    seedVm.trashItem(seedVm.uiState.value.folders.first { it.name == "Tax Returns" })
+    seedVm.trashItem(seedVm.uiState.value.files.first { it.name == "Lease_2027.pdf" })
+    seedVm.trashItem(seedVm.uiState.value.files.first { it.name == "Notes.txt" })
+    settle()
+
+    val firstEntryPurged = CountDownLatch(1)
+    val allowRest = CountDownLatch(1)
+    val purgeFinished = CountDownLatch(1)
+    fakeStorage.onAfterPurgeEntry = {
+      if (firstEntryPurged.count == 1L) {
+        firstEntryPurged.countDown()
+        check(allowRest.await(5, TimeUnit.SECONDS)) { "Timed out waiting to finish purge" }
+      }
+    }
+    fakeStorage.onAfterPurge = { purgeFinished.countDown() }
+
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val vm = createViewModel(appScope = appScope)
+    vm.selectLens(FilesLens.TRASH)
+    settle()
+    val recorded = java.util.Collections.synchronizedList(mutableListOf<List<String>>())
+    val sub = testAppScope.launch {
+      vm.uiState.collect { state ->
+        recorded.add(state.trashedItems.map { it.document.displayName })
+      }
+    }
+    try {
+      settle()
+      assertThat(vm.uiState.value.trashedItems).hasSize(3)
+      recorded.clear()
+
+      vm.confirmEmptyTrash()
+      assertThat(firstEntryPurged.await(5, TimeUnit.SECONDS)).isTrue()
+      settle()
+
+      fakeStorageObserver.emitDirectoryChange(trashDir)
+      vm.refresh()
+      vm.selectLens(FilesLens.TRASH)
+      settle()
+      assertThat(recorded.all { it.isEmpty() }).isTrue()
+
+      allowRest.countDown()
+      assertThat(purgeFinished.await(5, TimeUnit.SECONDS)).isTrue()
+      awaitUntil { vm.uiState.value.snackbarEvent is FilesSnackbarEvent.Message }
+      fakeStorageObserver.emitDirectoryChange(trashDir)
+      settle()
+
+      assertThat(recorded.all { it.isEmpty() }).isTrue()
+      assertThat((vm.uiState.value.snackbarEvent as FilesSnackbarEvent.Message).text)
+        .isEqualTo("Deleted 3 items")
+    } finally {
+      allowRest.countDown()
+      sub.cancel()
+      appScope.cancel()
+    }
+  }
+
+  @Test
+  fun confirmEmptyTrash_discardsStaleLoadTrashStartedBeforeEmptyAndRearmsWatcherAfter() {
+    val seedVm = createViewModel()
+    seedVm.navigateToDirectory(File(storageRoot, "Download"))
+    settle()
+    seedVm.trashItem(seedVm.uiState.value.files.first { it.name == "Lease_2027.pdf" })
+    settle()
+
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val vm = createViewModel(appScope = appScope)
+    vm.selectLens(FilesLens.TRASH)
+    settle()
+    val recorded = java.util.Collections.synchronizedList(mutableListOf<List<String>>())
+    val sub = testAppScope.launch {
+      vm.uiState.collect { state ->
+        recorded.add(state.trashedItems.map { it.document.displayName })
+      }
+    }
+    val releaseStaleRead = CompletableDeferred<Unit>()
+    try {
+      settle()
+      assertThat(vm.uiState.value.trashedItems.map { it.document.displayName })
+        .containsExactly("Lease_2027.pdf")
+
+      val staleReadCaptured = CountDownLatch(1)
+      fakeStorage.onAfterListTrash = {
+        staleReadCaptured.countDown()
+        withContext(NonCancellable) { releaseStaleRead.await() }
+      }
+      vm.selectLens(FilesLens.TRASH)
+      settle()
+      assertThat(staleReadCaptured.count).isEqualTo(0L)
+
+      recorded.clear()
+      fakeStorage.onAfterListTrash = null
+      val startsBefore = fakeStorageObserver.watchStartCount(trashDir)
+      fakeStorage.onAfterPurge = {
+        fakeStorageObserver.emitDirectoryChangeAndClose(trashDir)
+      }
+
+      vm.confirmEmptyTrash()
+      awaitUntil { vm.uiState.value.snackbarEvent is FilesSnackbarEvent.Message }
+      releaseStaleRead.complete(Unit)
+      settle()
+
+      assertThat(recorded.all { it.isEmpty() }).isTrue()
+      assertThat(fakeStorageObserver.watchStartCount(trashDir)).isGreaterThan(startsBefore)
+      assertThat(fakeStorageObserver.activeWatchedDirectories).containsExactly(trashDir.canonicalFile)
+
+      fakeStorage.injectExternalTrashEntry(
+        TrashedDocument(
+          id = DocumentId("Download/AfterEmpty.pdf"),
+          displayName = "AfterEmpty.pdf",
+          originalPath = "Download/AfterEmpty.pdf",
+          trashedAtEpochMillis = nowMillis,
+          sizeBytes = 64L,
+        ),
+      )
+      fakeStorageObserver.emitDirectoryChange(trashDir)
+      settle()
+      assertThat(vm.uiState.value.trashedItems.map { it.document.displayName })
+        .containsExactly("AfterEmpty.pdf")
+    } finally {
+      releaseStaleRead.complete(Unit)
+      sub.cancel()
+      appScope.cancel()
+    }
+  }
+
+  @Test
+  fun confirmEmptyTrash_deduplicatesDoubleConfirmAndPreservesItemTrashedConcurrently() {
+    val seedVm = createViewModel()
+    seedVm.navigateToDirectory(File(storageRoot, "Download"))
+    settle()
+    seedVm.trashItem(seedVm.uiState.value.files.first { it.name == "Lease_2027.pdf" })
+    settle()
+
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val vm = createViewModel(appScope = appScope)
+    vm.navigateToDirectory(File(storageRoot, "Download"))
+    settle()
+    val notes = vm.uiState.value.files.first { it.name == "Notes.txt" }
+    vm.selectLens(FilesLens.TRASH)
+    settle()
+
+    val recorded = java.util.Collections.synchronizedList(mutableListOf<List<String>>())
+    val sub = testAppScope.launch {
+      vm.uiState.collect { state ->
+        recorded.add(state.trashedItems.map { it.document.displayName })
+      }
+    }
+    val firstPurged = CountDownLatch(1)
+    val allowPurge = CountDownLatch(1)
+    val purgeFinished = CountDownLatch(1)
+    val notesTrashed = CountDownLatch(1)
+    try {
+      settle()
+      assertThat(vm.uiState.value.trashedItems.map { it.document.displayName })
+        .containsExactly("Lease_2027.pdf")
+      recorded.clear()
+
+      fakeStorage.onAfterPurgeEntry = {
+        firstPurged.countDown()
+        check(allowPurge.await(5, TimeUnit.SECONDS)) { "Timed out waiting for purge" }
+      }
+      fakeStorage.onAfterPurge = { purgeFinished.countDown() }
+      fakeStorage.onAfterTrash = { id ->
+        if (id.relativePath == "Download/Notes.txt") notesTrashed.countDown()
+      }
+
+      vm.confirmEmptyTrash()
+      assertThat(firstPurged.await(5, TimeUnit.SECONDS)).isTrue()
+      vm.confirmEmptyTrash()
+      assertThat(fakeStorage.emptyTrashCount).isEqualTo(1)
+
+      vm.trashItem(notes)
+      assertThat(notesTrashed.await(5, TimeUnit.SECONDS)).isTrue()
+      settle()
+
+      allowPurge.countDown()
+      assertThat(purgeFinished.await(5, TimeUnit.SECONDS)).isTrue()
+      awaitUntil { vm.uiState.value.snackbarEvent is FilesSnackbarEvent.Message }
+      fakeStorageObserver.emitDirectoryChange(trashDir)
+      settle()
+
+      assertThat(fakeStorage.emptyTrashCount).isEqualTo(1)
+      assertThat(recorded.none { "Lease_2027.pdf" in it }).isTrue()
+      assertThat(vm.uiState.value.trashedItems.map { it.document.displayName })
+        .containsExactly("Notes.txt")
+    } finally {
+      allowPurge.countDown()
+      sub.cancel()
       appScope.cancel()
     }
   }
@@ -2867,19 +3068,31 @@ class FilesViewModelTest {
 
   private class TempDirFileStorageRepository(private val root: File, private val trashDir: File) :
     FileStorageRepository {
+    private val trashLock = Any()
     private val trashed = LinkedHashMap<DocumentId, Pair<TrashedDocument, File>>()
     private var cachedSnapshot: List<DocumentMetadata>? = null
     var useSnapshotCaching: Boolean = false
+
+    @Volatile
     var scanCount: Int = 0
       private set
+
+    @Volatile
     var listDirectoryCount: Int = 0
       private set
+
+    @Volatile
     var listTrashCount: Int = 0
+      private set
+
+    @Volatile
+    var emptyTrashCount: Int = 0
       private set
     var snapshotVersion: Long = 0L
     var onBeforeScan: (suspend () -> Unit)? = null
     var onBeforeListDirectory: (suspend (File) -> Unit)? = null
     var onBeforeListTrash: (suspend () -> Unit)? = null
+    var onAfterListTrash: (suspend () -> Unit)? = null
     var onBeforeMove: ((File) -> Unit)? = null
     var onResolveFile: ((DocumentId) -> Unit)? = null
     var onBeforeTrash: ((DocumentId) -> Unit)? = null
@@ -2887,6 +3100,7 @@ class FilesViewModelTest {
     var onBeforeRestore: ((DocumentId) -> Unit)? = null
     var onAfterRestore: ((DocumentId) -> Unit)? = null
     var onBeforePurge: (() -> Unit)? = null
+    var onAfterPurgeEntry: ((TrashedDocument) -> Unit)? = null
     var onAfterPurge: (() -> Unit)? = null
 
     fun injectExternalTrashEntry(document: TrashedDocument) {
@@ -2894,7 +3108,9 @@ class FilesViewModelTest {
         parentFile?.mkdirs()
         writeText("trashed")
       }
-      trashed[document.id] = document to payload
+      synchronized(trashLock) {
+        trashed[document.id] = document to payload
+      }
     }
 
     override val scannedDocumentsVersion: Long
@@ -2980,14 +3196,16 @@ class FilesViewModelTest {
       }
       source.renameTo(payload)
       val doc = TrashedDocument(id, source.name, id.relativePath, nowEpochMillis, size, isDirectory = isDirectory)
-      trashed[id] = doc to payload
+      synchronized(trashLock) {
+        trashed[id] = doc to payload
+      }
       onAfterTrash?.invoke(id)
       return doc
     }
 
     override suspend fun restoreDocument(id: DocumentId): Boolean {
       onBeforeRestore?.invoke(id)
-      val entry = trashed.remove(id) ?: return false
+      val entry = synchronized(trashLock) { trashed.remove(id) } ?: return false
       val target = resolveFile(id)
       target.parentFile?.mkdirs()
       val restored = entry.second.renameTo(target)
@@ -2998,16 +3216,38 @@ class FilesViewModelTest {
     override suspend fun listTrashedDocuments(): List<TrashedDocument> {
       listTrashCount += 1
       onBeforeListTrash?.invoke()
-      return trashed.values.map { it.first }
+      val snapshot = synchronized(trashLock) { trashed.values.map { it.first } }
+      onAfterListTrash?.invoke()
+      return snapshot
+    }
+
+    override suspend fun emptyTrash(): Int {
+      emptyTrashCount += 1
+      onBeforePurge?.invoke()
+      val entries = synchronized(trashLock) { trashed.entries.map { it.key to it.value } }
+      for ((id, pair) in entries) {
+        pair.second.deleteRecursively()
+        synchronized(trashLock) { trashed.remove(id) }
+        onAfterPurgeEntry?.invoke(pair.first)
+      }
+      onAfterPurge?.invoke()
+      return entries.size
     }
 
     override suspend fun purgeExpiredTrash(nowEpochMillis: Long, retentionMillis: Long): Int {
       onBeforePurge?.invoke()
-      val count = trashed.size
-      trashed.values.forEach { it.second.deleteRecursively() }
-      trashed.clear()
+      val entries = synchronized(trashLock) {
+        trashed.entries
+          .filter { nowEpochMillis - it.value.first.trashedAtEpochMillis >= retentionMillis }
+          .map { it.key to it.value }
+      }
+      for ((id, pair) in entries) {
+        pair.second.deleteRecursively()
+        synchronized(trashLock) { trashed.remove(id) }
+        onAfterPurgeEntry?.invoke(pair.first)
+      }
       onAfterPurge?.invoke()
-      return count
+      return entries.size
     }
 
     private fun uniqueFile(dir: File, name: String): File {

@@ -53,6 +53,8 @@ interface FileStorageRepository {
 
   suspend fun listTrashedDocuments(): List<TrashedDocument>
 
+  suspend fun emptyTrash(): Int = purgeExpiredTrash(retentionMillis = 0L)
+
   suspend fun purgeExpiredTrash(
     nowEpochMillis: Long = System.currentTimeMillis(),
     retentionMillis: Long = DEFAULT_TRASH_RETENTION_MILLIS,
