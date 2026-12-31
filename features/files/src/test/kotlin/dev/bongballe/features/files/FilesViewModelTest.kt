@@ -13,6 +13,7 @@ import com.google.common.truth.Truth.assertThat
 import dev.bongballe.data.files.DocumentTypeResolver
 import dev.bongballe.data.files.FileStorageRepository
 import dev.bongballe.data.files.ImageFingerprint
+import dev.bongballe.data.files.StorageChangeObserver
 import dev.bongballe.data.files.StorageRootProvider
 import dev.bongballe.data.index.CleanupRepository
 import dev.bongballe.data.index.DocumentIndexer
@@ -34,6 +35,7 @@ import dev.bongballe.libs.model.TrashedDocument
 import dev.bongballe.libs.model.UserPreferences
 import java.io.File
 import java.nio.file.Files
+import java.time.Duration
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -44,9 +46,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.onCompletion
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -63,6 +73,7 @@ class FilesViewModelTest {
   private lateinit var storageRoot: File
   private lateinit var trashDir: File
   private lateinit var fakeStorage: TempDirFileStorageRepository
+  private lateinit var fakeStorageObserver: FakeStorageChangeObserver
   private lateinit var fakeInsights: FakeInsightRepository
   private lateinit var fakeDossiers: FakeDossierRepository
   private lateinit var fakeIndexer: FakeDocumentIndexer
@@ -87,6 +98,7 @@ class FilesViewModelTest {
     File(storageRoot, "Pictures/Screenshots/Ticket.png").writeText("png bytes")
 
     fakeStorage = TempDirFileStorageRepository(storageRoot, trashDir)
+    fakeStorageObserver = FakeStorageChangeObserver()
     fakeInsights = FakeInsightRepository()
     fakeDossiers = FakeDossierRepository()
     fakeIndexer = FakeDocumentIndexer()
@@ -107,6 +119,10 @@ class FilesViewModelTest {
     documentIndexer: DocumentIndexer = fakeIndexer,
     defaultDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
     clockMillis: () -> Long = { nowMillis },
+    storageChangeObserver: StorageChangeObserver = fakeStorageObserver,
+    liveDirectoryRefreshDelayMillis: Long = 0L,
+    liveScanRefreshDelayMillis: Long = 0L,
+    liveSubscriptionStopTimeoutMillis: Long = 0L,
   ): FilesViewModel = FilesViewModel(
     fileStorage = fileStorage,
     storageRootProvider = object : StorageRootProvider {
@@ -132,6 +148,10 @@ class FilesViewModelTest {
     },
     documentIndexer = documentIndexer,
     defaultDispatcher = defaultDispatcher,
+    storageChangeObserver = storageChangeObserver,
+    liveDirectoryRefreshDelayMillis = liveDirectoryRefreshDelayMillis,
+    liveScanRefreshDelayMillis = liveScanRefreshDelayMillis,
+    liveSubscriptionStopTimeoutMillis = liveSubscriptionStopTimeoutMillis,
   )
 
   private fun settle() {
@@ -1854,6 +1874,638 @@ class FilesViewModelTest {
     }
   }
 
+  private fun subscribeToUiState(vm: FilesViewModel): kotlinx.coroutines.Job =
+    testAppScope.launch { vm.uiState.collect {} }
+
+  @Test
+  fun liveUpdates_newScreenshotUpdatesFilesAndTypeSummariesFromMediaStoreAndDirectoryEvents() {
+    val vm = createViewModel()
+    val screenshotsDir = File(storageRoot, "Pictures/Screenshots")
+    vm.navigateToDirectory(screenshotsDir)
+    settle()
+
+    val sub = subscribeToUiState(vm)
+    try {
+      settle()
+      val initialImageCount = vm.uiState.value.typeSummaries.first { it.bucket == FileTypeCategory.IMAGES }.fileCount
+
+      // MediaStore notification (e.g. screenshot written behind FUSE).
+      val shot1 = File(screenshotsDir, "Screenshot_001.png").apply { writeText("screenshot 1") }
+      fakeStorageObserver.emitExternalStorageChange()
+      settle()
+      assertThat(vm.uiState.value.files.map { it.name }).contains(shot1.name)
+      assertThat(vm.uiState.value.typeSummaries.first { it.bucket == FileTypeCategory.IMAGES }.fileCount)
+        .isEqualTo(initialImageCount + 1)
+
+      // Direct directory FileObserver notification.
+      val shot2 = File(screenshotsDir, "Screenshot_002.png").apply { writeText("screenshot 2 bytes") }
+      fakeStorageObserver.emitDirectoryChange(screenshotsDir)
+      settle()
+      assertThat(vm.uiState.value.files.map { it.name }).containsAtLeast(shot1.name, shot2.name)
+      assertThat(vm.uiState.value.typeSummaries.first { it.bucket == FileTypeCategory.IMAGES }.fileCount)
+        .isEqualTo(initialImageCount + 2)
+    } finally {
+      sub.cancel()
+    }
+  }
+
+  @Test
+  fun liveUpdates_screenshotInChildFolderUpdatesParentFolderCountAndSize() {
+    val vm = createViewModel()
+    val picturesDir = File(storageRoot, "Pictures")
+    val screenshotsDir = File(picturesDir, "Screenshots")
+    vm.navigateToDirectory(picturesDir)
+    settle()
+
+    val initialFolder = vm.uiState.value.folders.first { it.name == "Screenshots" }
+    val sub = subscribeToUiState(vm)
+    try {
+      settle()
+      val addedPayload = "new screenshot payload bytes"
+      File(screenshotsDir, "Screenshot_Nested.png").writeText(addedPayload)
+      fakeStorageObserver.emitExternalStorageChange()
+      settle()
+
+      val updatedFolder = vm.uiState.value.folders.first { it.name == "Screenshots" }
+      assertThat(updatedFolder.childCount).isEqualTo((initialFolder.childCount ?: 0) + 1)
+      assertThat(updatedFolder.sizeBytes).isEqualTo((initialFolder.sizeBytes ?: 0L) + addedPayload.length)
+
+      // Adding a second file increments childCount and size as well.
+      File(screenshotsDir, "Screenshot_Nested_2.png").writeText("second")
+      fakeStorageObserver.emitExternalStorageChange()
+      settle()
+      val updatedAgain = vm.uiState.value.folders.first { it.name == "Screenshots" }
+      assertThat(updatedAgain.childCount).isEqualTo((updatedFolder.childCount ?: 0) + 1)
+      assertThat(updatedAgain.sizeBytes).isEqualTo((updatedFolder.sizeBytes ?: 0L) + "second".length)
+    } finally {
+      sub.cancel()
+    }
+  }
+
+  @Test
+  fun liveUpdates_newScreenshotUpdatesTypesLensImagesListAndSummaries() {
+    val vm = createViewModel()
+    vm.selectLens(FilesLens.TYPES)
+    settle()
+    vm.selectType(FileTypeCategory.IMAGES)
+    settle()
+
+    val sub = subscribeToUiState(vm)
+    try {
+      settle()
+      val initialCount = vm.uiState.value.typeFiles.size
+      File(storageRoot, "Pictures/Screenshots/Screenshot_Types.png").writeText("types shot")
+      fakeStorageObserver.emitExternalStorageChange()
+      settle()
+
+      assertThat(vm.uiState.value.typeFiles.map { it.name }).contains("Screenshot_Types.png")
+      assertThat(vm.uiState.value.typeSummaries.first { it.bucket == FileTypeCategory.IMAGES }.fileCount)
+        .isEqualTo(initialCount + 1)
+    } finally {
+      sub.cancel()
+    }
+  }
+
+  @Test
+  fun liveUpdates_tracksWatchedDirectoryAcrossNavigationAndStopsWhenUnsubscribed() {
+    val vm = createViewModel()
+    val downloadDir = File(storageRoot, "Download").canonicalFile
+    val screenshotsDir = File(storageRoot, "Pictures/Screenshots").canonicalFile
+    val sub = subscribeToUiState(vm)
+    settle()
+
+    assertThat(fakeStorageObserver.isExternalObserved).isTrue()
+    assertThat(fakeStorageObserver.activeWatchedDirectories).containsExactly(storageRoot.canonicalFile)
+
+    vm.navigateToDirectory(downloadDir)
+    settle()
+    assertThat(fakeStorageObserver.activeWatchedDirectories).containsExactly(downloadDir)
+
+    vm.navigateToDirectory(screenshotsDir)
+    settle()
+    assertThat(fakeStorageObserver.activeWatchedDirectories).containsExactly(screenshotsDir)
+
+    vm.selectLens(FilesLens.TRASH)
+    settle()
+    assertThat(fakeStorageObserver.activeWatchedDirectories).containsExactly(trashDir)
+
+    sub.cancel()
+    settle()
+    assertThat(fakeStorageObserver.isExternalObserved).isFalse()
+    assertThat(fakeStorageObserver.activeWatchedDirectories).isEmpty()
+  }
+
+  @Test
+  fun liveUpdates_reconcilesChangesAddedWhileUnsubscribedOnResubscribe() {
+    val vm = createViewModel()
+    val screenshotsDir = File(storageRoot, "Pictures/Screenshots")
+    vm.navigateToDirectory(screenshotsDir)
+    settle()
+
+    val firstSub = subscribeToUiState(vm)
+    settle()
+    firstSub.cancel()
+    settle()
+
+    // File arrives while backgrounded / on another tab.
+    File(screenshotsDir, "Screenshot_WhileAway.png").writeText("away shot")
+    assertThat(vm.uiState.value.files.map { it.name }).doesNotContain("Screenshot_WhileAway.png")
+
+    val secondSub = subscribeToUiState(vm)
+    try {
+      settle()
+      assertThat(vm.uiState.value.files.map { it.name }).contains("Screenshot_WhileAway.png")
+    } finally {
+      secondSub.cancel()
+    }
+  }
+
+  @Test
+  fun liveUpdates_invalidatesCachedScanSnapshotOnExternalChangeAndResubscribe() {
+    fakeStorage.useSnapshotCaching = true
+    val vm = createViewModel()
+    val screenshotsDir = File(storageRoot, "Pictures/Screenshots")
+    vm.navigateToDirectory(screenshotsDir)
+    settle()
+    val initialScans = fakeStorage.scanCount
+    val initialImageCount = vm.uiState.value.typeSummaries.first { it.bucket == FileTypeCategory.IMAGES }.fileCount
+
+    val firstSub = subscribeToUiState(vm)
+    try {
+      settle()
+      File(screenshotsDir, "Screenshot_Cached_1.png").writeText("cached 1")
+      fakeStorageObserver.emitExternalStorageChange()
+      settle()
+
+      assertThat(fakeStorage.scanCount).isEqualTo(initialScans + 1)
+      assertThat(vm.uiState.value.files.map { it.name }).contains("Screenshot_Cached_1.png")
+      assertThat(vm.uiState.value.typeSummaries.first { it.bucket == FileTypeCategory.IMAGES }.fileCount)
+        .isEqualTo(initialImageCount + 1)
+    } finally {
+      firstSub.cancel()
+      settle()
+    }
+
+    File(screenshotsDir, "Screenshot_Cached_2.png").writeText("cached 2")
+    val secondSub = subscribeToUiState(vm)
+    try {
+      settle()
+      assertThat(fakeStorage.scanCount).isEqualTo(initialScans + 2)
+      assertThat(vm.uiState.value.files.map { it.name })
+        .containsAtLeast("Screenshot_Cached_1.png", "Screenshot_Cached_2.png")
+      assertThat(vm.uiState.value.typeSummaries.first { it.bucket == FileTypeCategory.IMAGES }.fileCount)
+        .isEqualTo(initialImageCount + 2)
+    } finally {
+      secondSub.cancel()
+    }
+  }
+
+  @Test
+  fun liveUpdates_externalDeletionOfCurrentDirectoryFallsBackToParentAndReTargetsWatcher() {
+    val vm = createViewModel()
+    val picturesDir = File(storageRoot, "Pictures").canonicalFile
+    val screenshotsDir = File(picturesDir, "Screenshots").canonicalFile
+    vm.navigateToDirectory(screenshotsDir)
+    settle()
+
+    val sub = subscribeToUiState(vm)
+    try {
+      settle()
+      assertThat(fakeStorageObserver.activeWatchedDirectories).containsExactly(screenshotsDir)
+
+      screenshotsDir.deleteRecursively()
+      fakeStorageObserver.emitDirectoryChange(screenshotsDir)
+      settle()
+
+      assertThat(vm.uiState.value.currentDirectory).isEqualTo(picturesDir)
+      assertThat(fakeStorageObserver.activeWatchedDirectories).containsExactly(picturesDir)
+    } finally {
+      sub.cancel()
+    }
+  }
+
+  @Test
+  fun liveUpdates_coalescesBurstEventsWithinDebounceWindows() {
+    val vm = createViewModel(
+      liveDirectoryRefreshDelayMillis = 200L,
+      liveScanRefreshDelayMillis = 500L,
+    )
+    val screenshotsDir = File(storageRoot, "Pictures/Screenshots")
+    vm.navigateToDirectory(screenshotsDir)
+    settle()
+
+    val sub = subscribeToUiState(vm)
+    try {
+      settle()
+      val baselineListCalls = fakeStorage.listDirectoryCount
+      val baselineScanCalls = fakeStorage.scanCount
+
+      repeat(5) { idx ->
+        File(screenshotsDir, "Burst_$idx.png").writeText("burst $idx")
+        fakeStorageObserver.emitDirectoryChange(screenshotsDir)
+        fakeStorageObserver.emitExternalStorageChange()
+      }
+      ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(100L))
+      assertThat(fakeStorage.listDirectoryCount).isEqualTo(baselineListCalls)
+      assertThat(fakeStorage.scanCount).isEqualTo(baselineScanCalls)
+
+      ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(150L))
+      settle()
+      assertThat(fakeStorage.listDirectoryCount).isEqualTo(baselineListCalls + 1)
+      assertThat(fakeStorage.scanCount).isEqualTo(baselineScanCalls)
+      assertThat(vm.uiState.value.files.map { it.name }).contains("Burst_4.png")
+
+      ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(350L))
+      settle()
+      assertThat(fakeStorage.scanCount).isEqualTo(baselineScanCalls + 1)
+    } finally {
+      sub.cancel()
+    }
+  }
+
+  @Test
+  fun liveUpdates_externalDeletionPrunesSelectionAndExitsSelectionMode() {
+    val vm = createViewModel()
+    val screenshotsDir = File(storageRoot, "Pictures/Screenshots")
+    vm.navigateToDirectory(screenshotsDir)
+    settle()
+
+    val ticket = vm.uiState.value.files.first { it.name == "Ticket.png" }
+    vm.startSelection(ticket)
+    assertThat(vm.uiState.value.isSelectionMode).isTrue()
+
+    val sub = subscribeToUiState(vm)
+    try {
+      settle()
+      File(screenshotsDir, "Ticket.png").delete()
+      fakeStorageObserver.emitDirectoryChange(screenshotsDir)
+      settle()
+
+      assertThat(vm.uiState.value.selectedPaths).isEmpty()
+      assertThat(vm.uiState.value.isSelectionMode).isFalse()
+    } finally {
+      sub.cancel()
+    }
+  }
+
+  @Test
+  fun liveUpdates_externalTrashMutationUpdatesTrashLens() {
+    val vm = createViewModel()
+    vm.selectLens(FilesLens.TRASH)
+    settle()
+    assertThat(vm.uiState.value.trashedItems).isEmpty()
+
+    val sub = subscribeToUiState(vm)
+    try {
+      settle()
+      fakeStorage.injectExternalTrashEntry(
+        TrashedDocument(
+          id = DocumentId("Download/External_Trashed.pdf"),
+          displayName = "External_Trashed.pdf",
+          originalPath = "Download/External_Trashed.pdf",
+          trashedAtEpochMillis = nowMillis,
+          sizeBytes = 512L,
+        ),
+      )
+      fakeStorageObserver.emitDirectoryChange(trashDir)
+      settle()
+
+      assertThat(vm.uiState.value.trashedItems.map { it.document.displayName })
+        .containsExactly("External_Trashed.pdf")
+      assertThat(vm.uiState.value.totalTrashBytes).isEqualTo(512L)
+    } finally {
+      sub.cancel()
+    }
+  }
+
+  @Test
+  fun liveUpdates_noOpExternalChangeDoesNotChurnUiStateOrNowEpochMillis() {
+    var clockValue = nowMillis
+    val vm = createViewModel(clockMillis = { ++clockValue })
+    val screenshotsDir = File(storageRoot, "Pictures/Screenshots")
+    vm.navigateToDirectory(screenshotsDir)
+    settle()
+
+    val sub = subscribeToUiState(vm)
+    try {
+      settle()
+      val stateBefore = vm.uiState.value
+      val emissions = mutableListOf<FilesUiState>()
+      val collector = testAppScope.launch { vm.uiState.collect { emissions.add(it) } }
+      try {
+        emissions.clear()
+        fakeStorageObserver.emitExternalStorageChange()
+        settle()
+
+        assertThat(vm.uiState.value).isSameInstanceAs(stateBefore)
+        assertThat(vm.uiState.value.nowEpochMillis).isEqualTo(stateBefore.nowEpochMillis)
+        assertThat(emissions).isEmpty()
+      } finally {
+        collector.cancel()
+      }
+    } finally {
+      sub.cancel()
+    }
+  }
+
+  @Test
+  fun liveUpdates_rearmsDirectoryWatcherAfterDeleteAndRecreateAtSamePath() {
+    val vm = createViewModel()
+    val screenshotsDir = File(storageRoot, "Pictures/Screenshots").canonicalFile
+    vm.navigateToDirectory(screenshotsDir)
+    settle()
+
+    val sub = subscribeToUiState(vm)
+    try {
+      settle()
+      val initialStarts = fakeStorageObserver.watchStartCount(screenshotsDir)
+      assertThat(initialStarts).isEqualTo(1)
+
+      screenshotsDir.deleteRecursively()
+      screenshotsDir.mkdirs()
+      File(screenshotsDir, "Recreated.png").writeText("recreated")
+      fakeStorageObserver.emitDirectoryChangeAndClose(screenshotsDir)
+      settle()
+
+      assertThat(vm.uiState.value.currentDirectory).isEqualTo(screenshotsDir)
+      assertThat(fakeStorageObserver.watchStartCount(screenshotsDir)).isEqualTo(initialStarts + 1)
+      assertThat(fakeStorageObserver.activeWatchedDirectories).containsExactly(screenshotsDir)
+      assertThat(vm.uiState.value.files.map { it.name }).contains("Recreated.png")
+
+      File(screenshotsDir, "AfterRearm.png").writeText("after rearm")
+      fakeStorageObserver.emitDirectoryChange(screenshotsDir)
+      settle()
+      assertThat(vm.uiState.value.files.map { it.name }).containsAtLeast("Recreated.png", "AfterRearm.png")
+    } finally {
+      sub.cancel()
+    }
+  }
+
+  @Test
+  fun liveUpdates_rearmsTrashWatcherWhenTrashDirectoryIsCreatedLater() {
+    trashDir.deleteRecursively()
+    val vm = createViewModel()
+    vm.selectLens(FilesLens.TRASH)
+    settle()
+
+    val sub = subscribeToUiState(vm)
+    try {
+      settle()
+      assertThat(fakeStorageObserver.watchStartCount(trashDir)).isEqualTo(0)
+      assertThat(fakeStorageObserver.activeWatchedDirectories).isEmpty()
+
+      fakeStorage.injectExternalTrashEntry(
+        TrashedDocument(
+          id = DocumentId("Download/First_Trashed.pdf"),
+          displayName = "First_Trashed.pdf",
+          originalPath = "Download/First_Trashed.pdf",
+          trashedAtEpochMillis = nowMillis,
+          sizeBytes = 128L,
+        ),
+      )
+      vm.refresh()
+      settle()
+
+      assertThat(fakeStorageObserver.watchStartCount(trashDir)).isEqualTo(1)
+      assertThat(fakeStorageObserver.activeWatchedDirectories).containsExactly(trashDir.canonicalFile)
+
+      fakeStorage.injectExternalTrashEntry(
+        TrashedDocument(
+          id = DocumentId("Download/Second_Trashed.pdf"),
+          displayName = "Second_Trashed.pdf",
+          originalPath = "Download/Second_Trashed.pdf",
+          trashedAtEpochMillis = nowMillis,
+          sizeBytes = 256L,
+        ),
+      )
+      fakeStorageObserver.emitDirectoryChange(trashDir)
+      settle()
+
+      assertThat(vm.uiState.value.trashedItems.map { it.document.displayName })
+        .containsExactly("First_Trashed.pdf", "Second_Trashed.pdf")
+    } finally {
+      sub.cancel()
+    }
+  }
+
+  @Test
+  fun liveUpdates_trashLensIgnoresMediaStoreEventsUntilSwitchingBack() {
+    fakeStorage.useSnapshotCaching = true
+    val vm = createViewModel()
+    vm.selectLens(FilesLens.TRASH)
+    settle()
+
+    val sub = subscribeToUiState(vm)
+    try {
+      settle()
+      val baselineScans = fakeStorage.scanCount
+      val baselineTrashLoads = fakeStorage.listTrashCount
+
+      File(storageRoot, "Pictures/Screenshots/MediaWhileOnTrash.png").writeText("media shot")
+      fakeStorageObserver.emitExternalStorageChange()
+      settle()
+
+      assertThat(fakeStorage.scanCount).isEqualTo(baselineScans)
+      assertThat(fakeStorage.listTrashCount).isEqualTo(baselineTrashLoads)
+
+      vm.selectLens(FilesLens.TYPES)
+      settle()
+      assertThat(fakeStorage.scanCount).isEqualTo(baselineScans + 1)
+      assertThat(vm.uiState.value.typeSummaries.first { it.bucket == FileTypeCategory.IMAGES }.fileCount)
+        .isEqualTo(2)
+    } finally {
+      sub.cancel()
+    }
+  }
+
+  @Test
+  fun liveUpdates_unsubscribeGracePeriodAvoidsChurnOnBriefRotationAndReconcilesAfterTimeout() {
+    fakeStorage.useSnapshotCaching = true
+    val vm = createViewModel(liveSubscriptionStopTimeoutMillis = 5_000L)
+    val screenshotsDir = File(storageRoot, "Pictures/Screenshots").canonicalFile
+    vm.navigateToDirectory(screenshotsDir)
+    settle()
+
+    val firstSub = subscribeToUiState(vm)
+    settle()
+    val baselineScans = fakeStorage.scanCount
+    val baselineStarts = fakeStorageObserver.watchStartCount(screenshotsDir)
+
+    firstSub.cancel()
+    ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(2_000L))
+    assertThat(fakeStorageObserver.isExternalObserved).isTrue()
+    assertThat(fakeStorageObserver.activeWatchedDirectories).containsExactly(screenshotsDir)
+
+    val secondSub = subscribeToUiState(vm)
+    settle()
+    assertThat(fakeStorage.scanCount).isEqualTo(baselineScans)
+    assertThat(fakeStorageObserver.watchStartCount(screenshotsDir)).isEqualTo(baselineStarts)
+
+    secondSub.cancel()
+    ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(5_000L))
+    settle()
+    assertThat(fakeStorageObserver.isExternalObserved).isFalse()
+    assertThat(fakeStorageObserver.activeWatchedDirectories).isEmpty()
+
+    File(screenshotsDir, "Screenshot_AfterTimeout.png").writeText("after timeout")
+    val thirdSub = subscribeToUiState(vm)
+    try {
+      settle()
+      assertThat(fakeStorage.scanCount).isEqualTo(baselineScans + 1)
+      assertThat(vm.uiState.value.files.map { it.name }).contains("Screenshot_AfterTimeout.png")
+    } finally {
+      thirdSub.cancel()
+    }
+  }
+
+  @Test
+  fun liveUpdates_folderPickerWatchesTargetDirectoryGuardedAgainstStaleOverwriteAndRefreshesOnResubscribe() {
+    val vm = createViewModel()
+    val downloadDir = File(storageRoot, "Download").canonicalFile
+    val screenshotsDir = File(storageRoot, "Pictures/Screenshots").canonicalFile
+    vm.navigateToDirectory(downloadDir)
+    settle()
+    val lease = vm.uiState.value.files.first { it.name == "Lease_2027.pdf" }
+    val notes = vm.uiState.value.files.first { it.name == "Notes.txt" }
+    vm.navigateToDirectory(screenshotsDir)
+    settle()
+
+    val firstSub = subscribeToUiState(vm)
+    settle()
+    vm.openFolderPicker(lease, FolderPickerMode.MOVE)
+    settle()
+    assertThat(fakeStorageObserver.activeWatchedDirectories).containsAtLeast(screenshotsDir, downloadDir)
+
+    File(downloadDir, "NewTargetDir").mkdirs()
+    fakeStorageObserver.emitDirectoryChange(downloadDir)
+    settle()
+    assertThat(vm.uiState.value.folderPicker?.subdirectories?.map { it.name }).contains("NewTargetDir")
+
+    // Stale overwrite guard: suspend in-flight picker refresh for lease, replace picker with notes, then resume.
+    val gate = CompletableDeferred<Unit>()
+    var gated = false
+    fakeStorage.onBeforeListDirectory = { dir ->
+      if (!gated && dir.canonicalFile == downloadDir) {
+        gated = true
+        gate.await()
+      }
+    }
+    fakeStorageObserver.emitDirectoryChange(downloadDir)
+    settle()
+    assertThat(gated).isTrue()
+
+    vm.dismissFolderPicker()
+    vm.openFolderPicker(notes, FolderPickerMode.MOVE)
+    settle()
+    assertThat(vm.uiState.value.folderPicker?.sources?.map { it.name }).containsExactly("Notes.txt")
+
+    gate.complete(Unit)
+    settle()
+    assertThat(vm.uiState.value.folderPicker?.sources?.map { it.name }).containsExactly("Notes.txt")
+
+    // Resubscribe refreshes open folder picker.
+    firstSub.cancel()
+    settle()
+    File(downloadDir, "AddedWhileAway").mkdirs()
+    val secondSub = subscribeToUiState(vm)
+    try {
+      settle()
+      assertThat(vm.uiState.value.folderPicker?.subdirectories?.map { it.name }).contains("AddedWhileAway")
+    } finally {
+      secondSub.cancel()
+    }
+  }
+
+  @Test
+  fun liveUpdates_externalRemovalInDossierDetailPrunesSelectionAndExitsSelectionMode() {
+    val ticketId = DocumentId("Pictures/Screenshots/Ticket.png")
+    val leaseId = DocumentId("Download/Lease_2027.pdf")
+    val dossier = Dossier(id = "dos-shots", name = "Screenshots", documentIds = listOf(ticketId, leaseId))
+    fakeDossiers.dossiersFlow.value = listOf(dossier)
+
+    val vm = createViewModel()
+    vm.selectLens(FilesLens.DOSSIERS)
+    settle()
+    vm.openDossier(dossier.id)
+    settle()
+
+    val ticketItem = vm.uiState.value.activeDossier!!.files.first { it.name == "Ticket.png" }
+    vm.startSelection(ticketItem)
+    assertThat(vm.uiState.value.isSelectionMode).isTrue()
+
+    // Removing the selected file from the dossier exits selection mode cleanly.
+    fakeDossiers.dossiersFlow.value = listOf(dossier.copy(documentIds = listOf(leaseId)))
+    settle()
+    assertThat(vm.uiState.value.selectedPaths).isEmpty()
+    assertThat(vm.uiState.value.isSelectionMode).isFalse()
+
+    // Removing the active dossier while a file is selected also clears selection and exits selection mode.
+    val leaseItem = vm.uiState.value.activeDossier!!.files.first { it.name == "Lease_2027.pdf" }
+    vm.startSelection(leaseItem)
+    assertThat(vm.uiState.value.isSelectionMode).isTrue()
+    fakeDossiers.dossiersFlow.value = emptyList()
+    settle()
+    assertThat(vm.uiState.value.activeDossierId).isNull()
+    assertThat(vm.uiState.value.selectedPaths).isEmpty()
+    assertThat(vm.uiState.value.isSelectionMode).isFalse()
+  }
+
+  private class FakeStorageChangeObserver : StorageChangeObserver {
+    private val activeDirectoryChannels = HashMap<File, MutableList<Channel<Unit>>>()
+    private val watchStartCounts = HashMap<File, Int>()
+    private val externalFlow = MutableSharedFlow<Unit>(
+      extraBufferCapacity = 16,
+      onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    val activeWatchedDirectories: Set<File>
+      get() = activeDirectoryChannels.filterValues { it.isNotEmpty() }.keys.toSet()
+    var isExternalObserved = false
+      private set
+
+    fun watchStartCount(directory: File): Int = watchStartCounts[directory.canonicalFile] ?: 0
+
+    override fun observeDirectoryChanges(directory: File): Flow<Unit> = flow {
+      val canonical = directory.canonicalFile
+      if (!canonical.isDirectory) return@flow
+      val channel = Channel<Unit>(Channel.UNLIMITED)
+      watchStartCounts[canonical] = (watchStartCounts[canonical] ?: 0) + 1
+      activeDirectoryChannels.getOrPut(canonical) { mutableListOf() }.add(channel)
+      try {
+        for (event in channel) {
+          emit(event)
+        }
+      } finally {
+        activeDirectoryChannels[canonical]?.let { channels ->
+          channels.remove(channel)
+          if (channels.isEmpty()) {
+            activeDirectoryChannels.remove(canonical)
+          }
+        }
+        channel.close()
+      }
+    }
+
+    override fun observeExternalStorageChanges(): Flow<Unit> =
+      externalFlow.asSharedFlow()
+        .onStart { isExternalObserved = true }
+        .onCompletion { isExternalObserved = false }
+
+    fun emitDirectoryChange(directory: File) {
+      activeDirectoryChannels[directory.canonicalFile]?.toList()?.forEach { it.trySend(Unit) }
+    }
+
+    fun emitDirectoryChangeAndClose(directory: File) {
+      activeDirectoryChannels[directory.canonicalFile]?.toList()?.forEach { channel ->
+        channel.trySend(Unit)
+        channel.close()
+      }
+    }
+
+    fun emitExternalStorageChange() {
+      externalFlow.tryEmit(Unit)
+    }
+  }
+
   private class FakeDocumentIndexer : DocumentIndexer {
     private val _progress = MutableStateFlow<IndexProgress>(IndexProgress.Idle)
     override val progress: StateFlow<IndexProgress> = _progress
@@ -1885,8 +2537,13 @@ class FilesViewModelTest {
     var useSnapshotCaching: Boolean = false
     var scanCount: Int = 0
       private set
+    var listDirectoryCount: Int = 0
+      private set
+    var listTrashCount: Int = 0
+      private set
     var snapshotVersion: Long = 0L
     var onBeforeScan: (suspend () -> Unit)? = null
+    var onBeforeListDirectory: (suspend (File) -> Unit)? = null
     var onBeforeListTrash: (suspend () -> Unit)? = null
     var onBeforeMove: ((File) -> Unit)? = null
     var onResolveFile: ((DocumentId) -> Unit)? = null
@@ -1896,6 +2553,14 @@ class FilesViewModelTest {
     var onAfterRestore: ((DocumentId) -> Unit)? = null
     var onBeforePurge: (() -> Unit)? = null
     var onAfterPurge: (() -> Unit)? = null
+
+    fun injectExternalTrashEntry(document: TrashedDocument) {
+      val payload = File(trashDir, document.displayName).apply {
+        parentFile?.mkdirs()
+        writeText("trashed")
+      }
+      trashed[document.id] = document to payload
+    }
 
     override val scannedDocumentsVersion: Long
       get() = snapshotVersion
@@ -1940,9 +2605,12 @@ class FilesViewModelTest {
     }
     override suspend fun computeSha256(id: DocumentId): String = "0"
     override suspend fun computeImageFingerprint(id: DocumentId): ImageFingerprint? = null
-    override suspend fun listDirectory(directory: File): List<File> =
-      directory.listFiles()?.toList().orEmpty()
+    override suspend fun listDirectory(directory: File): List<File> {
+      listDirectoryCount += 1
+      onBeforeListDirectory?.invoke(directory)
+      return directory.listFiles()?.toList().orEmpty()
         .sortedWith(compareByDescending<File> { it.isDirectory }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+    }
 
     override suspend fun renameFile(file: File, newName: String): File? {
       val target = File(file.parentFile ?: return null, newName.trim())
@@ -1993,6 +2661,7 @@ class FilesViewModelTest {
     }
 
     override suspend fun listTrashedDocuments(): List<TrashedDocument> {
+      listTrashCount += 1
       onBeforeListTrash?.invoke()
       return trashed.values.map { it.first }
     }

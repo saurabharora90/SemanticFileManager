@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.bongballe.data.files.DocumentTypeResolver
 import dev.bongballe.data.files.FileStorageRepository
+import dev.bongballe.data.files.StorageChangeObserver
 import dev.bongballe.data.files.StorageRootProvider
 import dev.bongballe.data.index.CleanupRepository
 import dev.bongballe.data.index.DocumentIndexer
@@ -29,6 +30,7 @@ import dev.zacsweers.metrox.viewmodel.ViewModelKey
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.CoroutineContext
 import kotlin.time.TimeSource
@@ -37,11 +39,17 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -64,6 +72,10 @@ class FilesViewModel internal constructor(
   private val indexSyncTrigger: IndexSyncTrigger = NoOpIndexSyncTrigger,
   private val documentIndexer: DocumentIndexer = IdleDocumentIndexer,
   private val defaultDispatcher: CoroutineDispatcher = ioDispatcher,
+  private val storageChangeObserver: StorageChangeObserver = NoOpStorageChangeObserver,
+  private val liveDirectoryRefreshDelayMillis: Long = DEFAULT_LIVE_DIRECTORY_REFRESH_DELAY_MILLIS,
+  private val liveScanRefreshDelayMillis: Long = DEFAULT_LIVE_SCAN_REFRESH_DELAY_MILLIS,
+  private val liveSubscriptionStopTimeoutMillis: Long = DEFAULT_LIVE_SUBSCRIPTION_STOP_TIMEOUT_MILLIS,
 ) : ViewModel() {
 
   @Inject
@@ -75,6 +87,7 @@ class FilesViewModel internal constructor(
     cleanupRepository: CleanupRepository,
     indexSyncTrigger: IndexSyncTrigger,
     documentIndexer: DocumentIndexer,
+    storageChangeObserver: StorageChangeObserver,
     @WithDispatcherType(DispatcherType.IO) ioDispatcher: CoroutineDispatcher,
     @WithDispatcherType(DispatcherType.DEFAULT) defaultDispatcher: CoroutineDispatcher,
     @WithScope(AppScope::class) appScope: CoroutineScope,
@@ -104,6 +117,7 @@ class FilesViewModel internal constructor(
     indexSyncTrigger = indexSyncTrigger,
     documentIndexer = documentIndexer,
     defaultDispatcher = defaultDispatcher,
+    storageChangeObserver = storageChangeObserver,
   )
 
   internal val ioContext: CoroutineContext
@@ -112,6 +126,7 @@ class FilesViewModel internal constructor(
   private val snackbarIds = AtomicLong(1L)
   private val mutationOpIds = AtomicLong(1L)
   private val scanRequestIds = AtomicLong(1L)
+  private val watchGenerations = AtomicLong(0L)
   private val storageRoot: File
     get() = storageRootProvider.externalStorageRoot
 
@@ -125,6 +140,11 @@ class FilesViewModel internal constructor(
     FilesUiState(currentDirectory = storageRoot, nowEpochMillis = sources.value.nowEpochMillis),
   )
   val uiState: StateFlow<FilesUiState> = _uiState.asStateFlow()
+  private val watchedDirectory = MutableStateFlow<DirectoryWatchTarget?>(null)
+  private val directoryWatchActive = AtomicBoolean(false)
+  private val watchedFolderPickerDirectory = MutableStateFlow<DirectoryWatchTarget?>(null)
+  private val folderPickerWatchActive = AtomicBoolean(false)
+  private val pendingScanRefreshOnLensExit = AtomicBoolean(false)
 
   private var lastIndexProgress: IndexProgress = IndexProgress.Idle
   private var currentDirectoryJob: Job? = null
@@ -132,11 +152,13 @@ class FilesViewModel internal constructor(
   private var hydrationJob: Job? = null
   private var trashJob: Job? = null
   private var reclaimableJob: Job? = null
+  private var folderPickerJob: Job? = null
 
   init {
     // Subscribe the single projector before any source updates or repository collections start.
     startProjectionLoop()
     observeSemanticMetadata()
+    observeLiveStorageChanges()
     loadCurrentDirectory()
     loadScannedBuckets(forceRefresh = false)
     loadTrash()
@@ -168,8 +190,19 @@ class FilesViewModel internal constructor(
         projection.dossiers.firstOrNull { it.id == id }
       }
       val nextActiveDossierId = if (hadActiveDossier && activeDossier == null) null else state.activeDossierId
+      val nextActiveDossierFilter = normalizeDossierFilter(state.activeDossierFilter, activeDossier)
       val typeMatches = state.selectedType == projection.selectedType
-      state.copy(
+      val nextTypeFiles = if (typeMatches) projection.typeFiles else state.typeFiles
+      val nextIsLoadingTypeFiles = if (typeMatches) projection.isLoadingTypeFiles else state.isLoadingTypeFiles
+      val nextActionSheetItem = state.actionSheetItem?.withFolderSize(
+        projection.folderSizes,
+        projection.hasLoadedFromDisk,
+      )
+      val nextDetailsTarget = state.detailsTarget?.withFolderSize(
+        projection.folderSizes,
+        projection.hasLoadedFromDisk,
+      )
+      val candidate = state.copy(
         currentDirectory = projection.directory,
         isAtStorageRoot = projection.isAtStorageRoot,
         breadcrumbs = projection.breadcrumbs,
@@ -177,25 +210,50 @@ class FilesViewModel internal constructor(
         folders = projection.folders,
         files = projection.files,
         isLoading = !projection.isDirectoryLoaded,
-        actionSheetItem = state.actionSheetItem?.withFolderSize(
-          projection.folderSizes,
-          projection.hasLoadedFromDisk,
-        ),
-        detailsTarget = state.detailsTarget?.withFolderSize(
-          projection.folderSizes,
-          projection.hasLoadedFromDisk,
-        ),
+        actionSheetItem = nextActionSheetItem,
+        detailsTarget = nextDetailsTarget,
         typeSummaries = projection.typeSummaries,
-        typeFiles = if (typeMatches) projection.typeFiles else state.typeFiles,
-        isLoadingTypeFiles = if (typeMatches) projection.isLoadingTypeFiles else state.isLoadingTypeFiles,
+        typeFiles = nextTypeFiles,
+        isLoadingTypeFiles = nextIsLoadingTypeFiles,
         trashedItems = projection.trashedItems,
         totalTrashBytes = projection.totalTrashBytes,
         dossiers = projection.dossiers,
         activeDossierId = nextActiveDossierId,
-        activeDossierFilter = normalizeDossierFilter(state.activeDossierFilter, activeDossier),
-        nowEpochMillis = projection.nowEpochMillis,
+        activeDossierFilter = nextActiveDossierFilter,
       )
+      val nextSelectedPaths = pruneSelectedPaths(
+        candidate = candidate,
+        projection = projection,
+        typeMatches = typeMatches,
+      )
+      val unchanged = candidate == state && nextSelectedPaths == state.selectedPaths
+      if (unchanged) {
+        state
+      } else {
+        candidate.copy(
+          selectedPaths = nextSelectedPaths,
+          nowEpochMillis = projection.nowEpochMillis,
+        )
+      }
     }
+  }
+
+  private fun pruneSelectedPaths(
+    candidate: FilesUiState,
+    projection: FilesProjectionResult,
+    typeMatches: Boolean,
+  ): Set<String> {
+    if (candidate.selectedPaths.isEmpty()) return candidate.selectedPaths
+    val canPrune = when {
+      candidate.activeDossierId != null -> true
+      candidate.activeLens == FilesLens.FOLDERS -> projection.isDirectoryLoaded
+      candidate.activeLens == FilesLens.TYPES && candidate.selectedType != null ->
+        typeMatches && !candidate.isLoadingTypeFiles && projection.hasLoadedFromDisk
+      else -> true
+    }
+    if (!canPrune) return candidate.selectedPaths
+    val surviving = candidate.visibleSelectableItems.mapTo(HashSet()) { it.relativePath }
+    return candidate.selectedPaths.intersect(surviving)
   }
 
   private fun observeSemanticMetadata() {
@@ -253,11 +311,218 @@ class FilesViewModel internal constructor(
         lastIndexProgress = progress
         _uiState.update { it.copy(indexProgress = progress) }
         if (finishedPass) {
+          loadCurrentDirectory()
           loadScannedBuckets(forceRefresh = !fileStorage.hasFreshScanSnapshot)
           loadReclaimableBytes()
         }
       }
     }
+  }
+
+  private fun observeLiveStorageChanges() {
+    viewModelScope.launch {
+      var hasObservedSubscribers = false
+      var activeObserverJob: Job? = null
+      var stopGraceJob: Job? = null
+      _uiState.subscriptionCount
+        .map { it > 0 }
+        .distinctUntilChanged()
+        .collect { hasSubscribers ->
+          if (hasSubscribers) {
+            stopGraceJob?.cancel()
+            stopGraceJob = null
+            if (activeObserverJob == null) {
+              if (hasObservedSubscribers) {
+                refresh()
+              }
+              hasObservedSubscribers = true
+              activeObserverJob = launch { collectLiveStorageChanges() }
+            }
+          } else if (activeObserverJob != null) {
+            stopGraceJob?.cancel()
+            stopGraceJob = if (liveSubscriptionStopTimeoutMillis > 0L) {
+              launch {
+                delay(liveSubscriptionStopTimeoutMillis)
+                activeObserverJob?.cancel()
+                activeObserverJob = null
+                stopGraceJob = null
+              }
+            } else {
+              activeObserverJob?.cancel()
+              activeObserverJob = null
+              null
+            }
+          }
+        }
+    }
+  }
+
+  private fun syncWatchedDirectory(rearmIfInactive: Boolean = false) {
+    val desired = when {
+      _uiState.value.activeLens == FilesLens.TRASH -> storageRootProvider.trashDirectory
+      sources.value.directory.isLoaded -> sources.value.directory.directory
+      else -> null
+    }
+    val current = watchedDirectory.value
+    when {
+      desired == null && current != null -> watchedDirectory.value = null
+      desired != null && (
+        current == null || current.directory != desired ||
+          (rearmIfInactive && !directoryWatchActive.get())
+        ) -> {
+        watchedDirectory.value = DirectoryWatchTarget(
+          directory = desired,
+          generation = watchGenerations.incrementAndGet(),
+        )
+      }
+    }
+    syncWatchedFolderPickerDirectory()
+  }
+
+  private fun syncWatchedFolderPickerDirectory(rearmIfInactive: Boolean = false) {
+    val mainDir = watchedDirectory.value?.directory
+    val pickerDir = _uiState.value.folderPicker?.currentDirectory?.takeIf { it != mainDir }
+    val current = watchedFolderPickerDirectory.value
+    when {
+      pickerDir == null && current != null -> watchedFolderPickerDirectory.value = null
+      pickerDir != null && (
+        current == null || current.directory != pickerDir ||
+          (rearmIfInactive && !folderPickerWatchActive.get())
+        ) -> {
+        watchedFolderPickerDirectory.value = DirectoryWatchTarget(
+          directory = pickerDir,
+          generation = watchGenerations.incrementAndGet(),
+        )
+      }
+    }
+  }
+
+  private suspend fun collectLiveStorageChanges() = coroutineScope {
+    val fastRefreshSignals = Channel<Unit>(Channel.CONFLATED)
+    val scanRefreshSignals = Channel<Unit>(Channel.CONFLATED)
+
+    launch {
+      watchedDirectory.collectLatest { target ->
+        if (target == null) {
+          directoryWatchActive.set(false)
+          return@collectLatest
+        }
+        var sawEvent = false
+        directoryWatchActive.set(true)
+        try {
+          storageChangeObserver.observeDirectoryChanges(target.directory).collect {
+            sawEvent = true
+            fastRefreshSignals.trySend(Unit)
+            if (_uiState.value.activeLens != FilesLens.TRASH) {
+              scanRefreshSignals.trySend(Unit)
+            }
+          }
+        } finally {
+          if (watchedDirectory.value == target) {
+            directoryWatchActive.set(false)
+          }
+        }
+        if (sawEvent) {
+          fastRefreshSignals.trySend(Unit)
+        }
+      }
+    }
+
+    launch {
+      watchedFolderPickerDirectory.collectLatest { target ->
+        if (target == null) {
+          folderPickerWatchActive.set(false)
+          return@collectLatest
+        }
+        var sawEvent = false
+        folderPickerWatchActive.set(true)
+        try {
+          storageChangeObserver.observeDirectoryChanges(target.directory).collect {
+            sawEvent = true
+            fastRefreshSignals.trySend(Unit)
+            if (_uiState.value.activeLens != FilesLens.TRASH) {
+              scanRefreshSignals.trySend(Unit)
+            }
+          }
+        } finally {
+          if (watchedFolderPickerDirectory.value == target) {
+            folderPickerWatchActive.set(false)
+          }
+        }
+        if (sawEvent) {
+          fastRefreshSignals.trySend(Unit)
+        }
+      }
+    }
+
+    launch {
+      storageChangeObserver.observeExternalStorageChanges().collect {
+        if (_uiState.value.activeLens == FilesLens.TRASH) {
+          pendingScanRefreshOnLensExit.set(true)
+        } else {
+          fastRefreshSignals.trySend(Unit)
+          scanRefreshSignals.trySend(Unit)
+        }
+      }
+    }
+
+    launch {
+      while (true) {
+        fastRefreshSignals.receive()
+        if (liveDirectoryRefreshDelayMillis > 0L) {
+          delay(liveDirectoryRefreshDelayMillis)
+        }
+        fastRefreshSignals.tryReceive()
+        reloadActiveSurfaceForLiveChange()
+      }
+    }
+
+    launch {
+      while (true) {
+        scanRefreshSignals.receive()
+        if (liveScanRefreshDelayMillis > 0L) {
+          delay(liveScanRefreshDelayMillis)
+        }
+        scanRefreshSignals.tryReceive()
+        loadScannedBuckets(forceRefresh = true)?.join()
+      }
+    }
+  }
+
+  private suspend fun reloadActiveSurfaceForLiveChange() {
+    when (_uiState.value.activeLens) {
+      FilesLens.FOLDERS -> loadCurrentDirectory().join()
+      FilesLens.TRASH -> loadTrash().join()
+      FilesLens.DOSSIERS,
+      FilesLens.TYPES,
+      -> Unit
+    }
+    val activePicker = _uiState.value.folderPicker
+    if (activePicker != null) {
+      refreshActiveFolderPicker(activePicker)
+    }
+  }
+
+  private suspend fun refreshActiveFolderPicker(activePicker: FolderPickerState) {
+    val refreshed = buildFolderPickerState(
+      items = activePicker.sources,
+      mode = activePicker.mode,
+      directory = activePicker.currentDirectory,
+    )
+    _uiState.update { state ->
+      val current = state.folderPicker
+      if (current != null &&
+        current.mode == activePicker.mode &&
+        current.sources == activePicker.sources &&
+        current.currentDirectory == activePicker.currentDirectory &&
+        current != refreshed
+      ) {
+        state.copy(folderPicker = refreshed)
+      } else {
+        state
+      }
+    }
+    syncWatchedFolderPickerDirectory(rearmIfInactive = true)
   }
 
   fun selectLens(lens: FilesLens) {
@@ -269,11 +534,22 @@ class FilesViewModel internal constructor(
         activeDossierId = if (lens == FilesLens.DOSSIERS) it.activeDossierId else null,
       )
     }
+    syncWatchedDirectory()
+    if (lens == FilesLens.TRASH) {
+      loadTrash()
+      return
+    }
+    val needsForcedScan = pendingScanRefreshOnLensExit.getAndSet(false)
     when (lens) {
-      FilesLens.FOLDERS -> loadCurrentDirectory()
-      FilesLens.DOSSIERS -> loadReclaimableAndScanned(forceRefresh = false)
-      FilesLens.TYPES -> loadScannedBuckets(forceRefresh = false)
-      FilesLens.TRASH -> loadTrash()
+      FilesLens.FOLDERS -> {
+        loadCurrentDirectory()
+        if (needsForcedScan) {
+          loadScannedBuckets(forceRefresh = true)
+        }
+      }
+      FilesLens.DOSSIERS -> loadReclaimableAndScanned(forceRefresh = needsForcedScan)
+      FilesLens.TYPES -> loadScannedBuckets(forceRefresh = needsForcedScan)
+      FilesLens.TRASH -> Unit
     }
   }
 
@@ -515,6 +791,13 @@ class FilesViewModel internal constructor(
     loadScannedBuckets(forceRefresh = true)
     loadTrash()
     loadReclaimableBytes()
+    val activePicker = _uiState.value.folderPicker
+    if (activePicker != null) {
+      folderPickerJob?.cancel()
+      folderPickerJob = viewModelScope.launch {
+        refreshActiveFolderPicker(activePicker)
+      }
+    }
   }
 
   fun openActionSheet(item: FileEntryItem) {
@@ -581,7 +864,8 @@ class FilesViewModel internal constructor(
   }
 
   private fun openFolderPickerFor(items: List<FileEntryItem>, mode: FolderPickerMode) {
-    viewModelScope.launch {
+    folderPickerJob?.cancel()
+    folderPickerJob = viewModelScope.launch {
       val startDir = withContext(ioDispatcher) {
         items.first().file.parentFile?.takeIf { it.isDirectory } ?: storageRoot
       }
@@ -591,7 +875,8 @@ class FilesViewModel internal constructor(
 
   fun navigateFolderPicker(directory: File) {
     val picker = _uiState.value.folderPicker ?: return
-    viewModelScope.launch {
+    folderPickerJob?.cancel()
+    folderPickerJob = viewModelScope.launch {
       loadFolderPickerDirectory(items = picker.sources, mode = picker.mode, directory = directory)
     }
   }
@@ -603,7 +888,9 @@ class FilesViewModel internal constructor(
   }
 
   fun dismissFolderPicker() {
+    folderPickerJob?.cancel()
     _uiState.update { it.copy(folderPicker = null) }
+    syncWatchedFolderPickerDirectory()
   }
 
   fun confirmFolderPicker() {
@@ -631,7 +918,9 @@ class FilesViewModel internal constructor(
     } else {
       null
     }
+    folderPickerJob?.cancel()
     _uiState.update { it.copy(folderPicker = null, selectedPaths = emptySet()) }
+    syncWatchedFolderPickerDirectory()
     val targetLabel = picker.currentDirectory.name.ifBlank { "Internal storage" }
     viewModelScope.launch {
       val outcome = appScope.async { executeFolderPickerOperation(picker, targetLabel) }.await()
@@ -1058,21 +1347,21 @@ class FilesViewModel internal constructor(
     }
   }
 
-  private fun loadCurrentDirectory() {
-    val currentDir = _uiState.value.currentDirectory ?: storageRoot
-    loadDirectory(targetDirectory = currentDir, updateNavigationState = false)
+  private fun loadCurrentDirectory(): Job {
+    val currentDir = sources.value.directory.directory
+    return loadDirectory(targetDirectory = currentDir, updateNavigationState = false)
   }
 
   private fun loadDirectory(
     targetDirectory: File,
     updateNavigationState: Boolean,
     clearSelectedType: Boolean = false,
-  ) {
+  ): Job {
     currentDirectoryJob?.cancel()
     if (clearSelectedType) {
       selectType(null)
     }
-    currentDirectoryJob = viewModelScope.launch {
+    val job = viewModelScope.launch {
       val startMark = TimeSource.Monotonic.markNow()
       val loaded = withContext(ioDispatcher) {
         val rootCanonical = storageRoot.canonicalFile
@@ -1089,7 +1378,7 @@ class FilesViewModel internal constructor(
           }
           rawTarget
         } else {
-          rawTarget.takeIf { isAllowed && it.isDirectory } ?: rootCanonical
+          resolveNearestExistingDirectory(rawTarget, rootCanonical)
         }
         val dirRelative = if (dirCanonical == rootCanonical) {
           ""
@@ -1128,14 +1417,24 @@ class FilesViewModel internal constructor(
             selectedPaths = emptySet(),
           )
         }
+        if (pendingScanRefreshOnLensExit.getAndSet(false)) {
+          loadScannedBuckets(forceRefresh = true)
+        }
       }
       sources.update { src ->
-        src.copy(
-          directory = dirState,
-          nowEpochMillis = now,
-        )
+        if (dirState == src.directory) {
+          if (now == src.nowEpochMillis) src else src.copy(nowEpochMillis = now)
+        } else {
+          src.copy(
+            directory = dirState,
+            nowEpochMillis = now,
+          )
+        }
       }
+      syncWatchedDirectory(rearmIfInactive = true)
     }
+    currentDirectoryJob = job
+    return job
   }
 
   private fun loadReclaimableAndScanned(forceRefresh: Boolean = false) {
@@ -1159,7 +1458,10 @@ class FilesViewModel internal constructor(
     }
   }
 
-  private fun loadScannedBuckets(forceRefresh: Boolean = false) {
+  private fun loadScannedBuckets(forceRefresh: Boolean = false): Job? {
+    if (forceRefresh) {
+      pendingScanRefreshOnLensExit.set(false)
+    }
     val currentScanned = sources.value.scanned
     if (!forceRefresh) {
       val alreadyAppliedFresh = currentScanned.hasLoadedFromDisk &&
@@ -1167,7 +1469,7 @@ class FilesViewModel internal constructor(
         fileStorage.scannedDocumentsVersion == currentScanned.snapshotVersion
       val inFlightScan = scannedBucketsJob?.isActive == true && !fileStorage.hasFreshScanSnapshot
       if (alreadyAppliedFresh || inFlightScan) {
-        return
+        return scannedBucketsJob
       }
     }
     scannedBucketsJob?.cancel()
@@ -1199,7 +1501,7 @@ class FilesViewModel internal constructor(
         }
       }
     }
-    scannedBucketsJob = viewModelScope.launch {
+    val job = viewModelScope.launch {
       try {
         val startMark = TimeSource.Monotonic.markNow()
         val rawDocs = fileStorage.getScannedDocuments(forceRefresh = forceRefresh)
@@ -1217,9 +1519,10 @@ class FilesViewModel internal constructor(
           } else {
             src.mutations.purgedDocIds - diskIds
           }
+          val effectiveDocs = if (rawDocs == src.scanned.rawDocs) src.scanned.rawDocs else rawDocs
           src.copy(
             scanned = ScannedCorpusState(
-              rawDocs = rawDocs,
+              rawDocs = effectiveDocs,
               hasLoadedFromDisk = true,
               snapshotVersion = snapshotVersion,
               isScanInFlight = false,
@@ -1244,26 +1547,38 @@ class FilesViewModel internal constructor(
         throw ce
       }
     }
+    scannedBucketsJob = job
+    return job
   }
 
-  private fun loadTrash() {
+  private fun loadTrash(): Job {
     trashJob?.cancel()
-    trashJob = viewModelScope.launch {
+    val job = viewModelScope.launch {
       val startMark = TimeSource.Monotonic.markNow()
-      val rawTrashed = withContext(ioDispatcher) {
-        fileStorage.listTrashedDocuments()
+      val (rawTrashed, trashDirExists) = withContext(ioDispatcher) {
+        fileStorage.listTrashedDocuments() to storageRootProvider.trashDirectory.isDirectory
       }
       val now = clockMillis()
       logcat(LogPriority.DEBUG) {
         "Loaded trash: items=${rawTrashed.size}, elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
       }
       sources.update { src ->
+        val effectiveTrashed = if (rawTrashed == src.mutations.diskTrashed) {
+          src.mutations.diskTrashed
+        } else {
+          rawTrashed
+        }
         src.copy(
-          mutations = src.mutations.copy(diskTrashed = rawTrashed),
+          mutations = src.mutations.copy(diskTrashed = effectiveTrashed),
           nowEpochMillis = now,
         )
       }
+      if (_uiState.value.activeLens == FilesLens.TRASH && trashDirExists) {
+        syncWatchedDirectory(rearmIfInactive = true)
+      }
     }
+    trashJob = job
+    return job
   }
 
   private suspend fun loadFolderPickerDirectory(
@@ -1271,33 +1586,48 @@ class FilesViewModel internal constructor(
     mode: FolderPickerMode,
     directory: File,
   ) {
-    val state = withContext(ioDispatcher) {
-      val rootCanonical = storageRoot.canonicalFile
-      val rawTarget = directory.canonicalFile
-      val target = if (rawTarget == rootCanonical || rawTarget.path.startsWith(rootCanonical.path + File.separator)) {
-        rawTarget
-      } else {
-        rootCanonical
-      }
-      val excludedDirs = items.filter { it.isDirectory }.map { it.file.canonicalFile }
-      val subdirs = fileStorage.listDirectory(target).filter { child ->
-        if (!child.isDirectory || child.name.startsWith(".")) return@filter false
-        val childCanon = child.canonicalFile
-        excludedDirs.none { excluded ->
-          childCanon == excluded || childCanon.path.startsWith(excluded.path + File.separator)
-        }
-      }
-      val canConfirmHere = mode == FolderPickerMode.COPY || items.any { it.file.canonicalFile.parentFile != target }
-      FolderPickerState(
-        mode = mode,
-        sources = items,
-        currentDirectory = target,
-        breadcrumbs = buildBreadcrumbs(rootCanonical, target),
-        subdirectories = subdirs,
-        canConfirmHere = canConfirmHere,
-      )
-    }
+    val state = buildFolderPickerState(items = items, mode = mode, directory = directory)
     _uiState.update { it.copy(folderPicker = state) }
+    syncWatchedFolderPickerDirectory()
+  }
+
+  private suspend fun buildFolderPickerState(
+    items: List<FileEntryItem>,
+    mode: FolderPickerMode,
+    directory: File,
+  ): FolderPickerState = withContext(ioDispatcher) {
+    val rootCanonical = storageRoot.canonicalFile
+    val target = resolveNearestExistingDirectory(directory, rootCanonical)
+    val excludedDirs = items.filter { it.isDirectory }.map { it.file.canonicalFile }
+    val subdirs = fileStorage.listDirectory(target).filter { child ->
+      if (!child.isDirectory || child.name.startsWith(".")) return@filter false
+      val childCanon = child.canonicalFile
+      excludedDirs.none { excluded ->
+        childCanon == excluded || childCanon.path.startsWith(excluded.path + File.separator)
+      }
+    }
+    val canConfirmHere = mode == FolderPickerMode.COPY || items.any { it.file.canonicalFile.parentFile != target }
+    FolderPickerState(
+      mode = mode,
+      sources = items,
+      currentDirectory = target,
+      breadcrumbs = buildBreadcrumbs(rootCanonical, target),
+      subdirectories = subdirs,
+      canConfirmHere = canConfirmHere,
+    )
+  }
+
+  private fun resolveNearestExistingDirectory(target: File, rootCanonical: File): File {
+    val rootPrefix = rootCanonical.path + File.separator
+    var candidate: File? = target.canonicalFile
+    while (candidate != null) {
+      val inBounds = candidate == rootCanonical || candidate.path.startsWith(rootPrefix)
+      if (!inBounds) return rootCanonical
+      if (candidate.isDirectory) return candidate
+      if (candidate == rootCanonical) return rootCanonical
+      candidate = candidate.parentFile?.canonicalFile
+    }
+    return rootCanonical
   }
 
   private fun buildRawEntryItem(
@@ -1372,6 +1702,8 @@ class FilesViewModel internal constructor(
     val movedDirPrefixes: Set<String>,
   )
 
+  private data class DirectoryWatchTarget(val directory: File, val generation: Long)
+
   private object IdleDocumentIndexer : DocumentIndexer {
     override val progress: StateFlow<IndexProgress> = MutableStateFlow(IndexProgress.Idle)
 
@@ -1390,8 +1722,15 @@ class FilesViewModel internal constructor(
 
   private companion object {
     const val LOG_TAG = "FilesViewModel"
+    const val DEFAULT_LIVE_DIRECTORY_REFRESH_DELAY_MILLIS = 200L
+    const val DEFAULT_LIVE_SCAN_REFRESH_DELAY_MILLIS = 500L
+    const val DEFAULT_LIVE_SUBSCRIPTION_STOP_TIMEOUT_MILLIS = 5_000L
     val NoOpIndexSyncTrigger = object : IndexSyncTrigger {
       override fun requestImmediateSync() = Unit
+    }
+    val NoOpStorageChangeObserver = object : StorageChangeObserver {
+      override fun observeDirectoryChanges(directory: File) = emptyFlow<Unit>()
+      override fun observeExternalStorageChanges() = emptyFlow<Unit>()
     }
   }
 }
