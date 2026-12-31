@@ -15,7 +15,7 @@ import logcat.logcat
 private const val BYTES_PER_KB = 1_024.0
 private const val BYTES_PER_MB = BYTES_PER_KB * 1_024.0
 private const val BYTES_PER_GB = BYTES_PER_MB * 1_024.0
-private const val TRASH_RETENTION_DAYS = 30
+internal const val TRASH_RETENTION_DAYS = 30
 private const val DEADLINE_WINDOW_DAYS = 60L
 private val MONTH_DAY_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d", Locale.US)
 
@@ -66,13 +66,17 @@ fun formatDeadlineBadge(
   nowEpochMillis: Long,
   zoneId: ZoneId = ZoneId.systemDefault(),
 ): String? {
+  val today = Instant.ofEpochMilli(nowEpochMillis).atZone(zoneId).toLocalDate()
+  return formatDeadlineBadgeForDate(dueDateIso = dueDateIso, today = today)
+}
+
+internal fun formatDeadlineBadgeForDate(dueDateIso: String, today: LocalDate): String? {
   val dueDate = try {
     LocalDate.parse(dueDateIso)
   } catch (e: DateTimeParseException) {
     logcat("FilesFormatters", LogPriority.WARN) { "Invalid deadline ISO date '$dueDateIso': ${e.asLog()}" }
     return null
   }
-  val today = Instant.ofEpochMilli(nowEpochMillis).atZone(zoneId).toLocalDate()
   val daysUntil = ChronoUnit.DAYS.between(today, dueDate)
   return when {
     daysUntil < 0L -> "Overdue"

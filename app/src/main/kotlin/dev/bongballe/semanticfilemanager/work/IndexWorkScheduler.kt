@@ -147,12 +147,6 @@ class IndexWorkScheduler(
    * Re-arms the MediaStore observer after an observer-triggered [IndexWorker] run completes.
    * Call only from inside [IndexWorker] to avoid chaining duplicate observers.
    */
-  fun rescheduleMediaStoreObserver() {
-    appScope.launch(ioContext) {
-      enqueueRescheduleMediaStoreObserver()
-    }
-  }
-
   internal suspend fun rescheduleMediaStoreObserverNow() = withContext(ioContext) {
     enqueueRescheduleMediaStoreObserver()
   }

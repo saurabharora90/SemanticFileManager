@@ -44,6 +44,7 @@ internal constructor(
   private val directoryDeleter: (File) -> Boolean = { it.deleteRecursively() },
   private val fileRenamer: (File, File) -> Boolean = { src, dst -> src.renameTo(dst) },
   private val onBeforeWalk: (suspend () -> Unit)? = null,
+  private val onAfterWalk: (suspend () -> Unit)? = null,
 ) : FileStorageRepository {
 
   @Inject
@@ -72,7 +73,10 @@ internal constructor(
     }
 
   override val hasFreshScanSnapshot: Boolean
-    get() = (snapshotState.get() as? SnapshotState.Ready)?.snapshot?.isFresh == true
+    get() {
+      val ready = snapshotState.get() as? SnapshotState.Ready ?: return false
+      return ready.snapshot.generation == mutationGeneration.get()
+    }
 
   override suspend fun getScannedDocuments(forceRefresh: Boolean): List<DocumentMetadata> =
     withContext(ioContext) {
@@ -81,7 +85,7 @@ internal constructor(
         coroutineContext.ensureActive()
         when (val current = checkNotNull(snapshotState.get())) {
           is SnapshotState.Ready -> {
-            if (current.snapshot.isFresh && current.snapshot.generation >= minGen) {
+            if (current.snapshot.generation >= maxOf(minGen, mutationGeneration.get())) {
               return@withContext current.snapshot.documents
             }
             val loading = SnapshotState.Loading(
@@ -137,13 +141,12 @@ internal constructor(
     var completed = false
     return try {
       val docs = walkPrimaryStorage(DEFAULT_NORMALIZED_EXCLUSIONS)
-      val stillFresh = mutationGeneration.get() == loading.startGen
+      onAfterWalk?.invoke()
       val version = snapshotVersions.incrementAndGet()
       val next = SnapshotState.Ready(
         CachedSnapshot(
           documents = docs,
           version = version,
-          isFresh = stillFresh,
           generation = loading.startGen,
         ),
       )
@@ -165,20 +168,11 @@ internal constructor(
   }
 
   private fun restoreAfterAbortedScan(loading: SnapshotState.Loading, previous: CachedSnapshot?) {
-    val fallback = previous?.let { SnapshotState.Ready(it.copy(isFresh = false)) } ?: SnapshotState.Empty
+    val fallback = previous?.let(SnapshotState::Ready) ?: SnapshotState.Empty
     snapshotState.compareAndSet(loading, fallback)
   }
 
-  private fun invalidateSnapshot(): Long {
-    val nextGen = mutationGeneration.incrementAndGet()
-    while (true) {
-      val current = snapshotState.get()
-      if (current !is SnapshotState.Ready || !current.snapshot.isFresh) return nextGen
-      if (snapshotState.compareAndSet(current, SnapshotState.Ready(current.snapshot.copy(isFresh = false)))) {
-        return nextGen
-      }
-    }
-  }
+  private fun invalidateSnapshot(): Long = mutationGeneration.incrementAndGet()
 
   private suspend fun walkPrimaryStorage(normalizedExclusions: Set<String>): List<DocumentMetadata> {
     val startMark = TimeSource.Monotonic.markNow()
@@ -639,12 +633,7 @@ internal constructor(
     data object Retry : ScanOutcome
   }
 
-  private data class CachedSnapshot(
-    val documents: List<DocumentMetadata>,
-    val version: Long,
-    val isFresh: Boolean,
-    val generation: Long,
-  )
+  private data class CachedSnapshot(val documents: List<DocumentMetadata>, val version: Long, val generation: Long)
 
   private data class TrashEntry(val metaFile: File, val payloadFile: File, val document: TrashedDocument)
 

@@ -106,6 +106,7 @@ class FilesViewModelTest {
     appScope: CoroutineScope = testAppScope,
     documentIndexer: DocumentIndexer = fakeIndexer,
     defaultDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
+    clockMillis: () -> Long = { nowMillis },
   ): FilesViewModel = FilesViewModel(
     fileStorage = fileStorage,
     storageRootProvider = object : StorageRootProvider {
@@ -117,7 +118,7 @@ class FilesViewModelTest {
     cleanupRepository = fakeCleanup,
     ioDispatcher = Dispatchers.Unconfined,
     appScope = appScope,
-    clockMillis = { nowMillis },
+    clockMillis = clockMillis,
     storageSummaryProvider = {
       StorageSummary(
         freeBytes = 42L * 1_024L * 1_024L * 1_024L,
@@ -1621,6 +1622,227 @@ class FilesViewModelTest {
     assertThat(vm.uiState.value.typeSummaries).isNotEmpty()
   }
 
+  @Test
+  fun projectionCache_preservesTypeFilesAndDossiersAcrossSameDayClockTicksAndUpdatesOnNextDay() {
+    var currentClock = nowMillis
+    val localToday = java.time.Instant.ofEpochMilli(nowMillis)
+      .atZone(java.time.ZoneId.systemDefault())
+      .toLocalDate()
+    val leaseFile = File(storageRoot, "Download/Lease_2027.pdf")
+    val origFile = File(storageRoot, "Documents/Policy_Original.pdf")
+    val copyFile = File(storageRoot, "Download/Policy_Copy.pdf")
+    val leaseMeta = DocumentMetadata(
+      id = DocumentId("Download/Lease_2027.pdf"),
+      displayName = "Lease_2027.pdf",
+      type = DocumentType.PDF,
+      sizeBytes = leaseFile.length(),
+      lastModifiedEpochMillis = leaseFile.lastModified(),
+    )
+    val origMeta = DocumentMetadata(
+      id = DocumentId("Documents/Policy_Original.pdf"),
+      displayName = "Policy_Original.pdf",
+      type = DocumentType.PDF,
+      sizeBytes = origFile.length(),
+      lastModifiedEpochMillis = origFile.lastModified(),
+    )
+    val copyMeta = DocumentMetadata(
+      id = DocumentId("Download/Policy_Copy.pdf"),
+      displayName = "Policy_Copy.pdf",
+      type = DocumentType.PDF,
+      sizeBytes = copyFile.length(),
+      lastModifiedEpochMillis = copyFile.lastModified(),
+    )
+    fakeInsights.insightsFlow.value = listOf(
+      Insight.Deadline(
+        id = InsightId("dl-cache"),
+        status = InsightStatus.NEW,
+        documentIds = listOf(leaseMeta.id),
+        createdAtEpochMillis = nowMillis,
+        title = "Lease renewal",
+        dueDateIso = localToday.plusDays(12).toString(),
+        contextSnippet = "Renews in 12 days",
+      ),
+      Insight.Duplicate(
+        id = InsightId("dup-cache"),
+        status = InsightStatus.NEW,
+        createdAtEpochMillis = nowMillis,
+        group = DuplicateGroup(
+          kind = DuplicateKind.EXACT,
+          suggestedKeepId = origMeta.id,
+          members = listOf(origMeta, copyMeta),
+        ),
+      ),
+    )
+    fakeDossiers.dossiersFlow.value = listOf(
+      Dossier(id = "dos-lease", name = "Lease", documentIds = listOf(leaseMeta.id)),
+    )
+
+    var resolveCount = 0
+    val vm = createViewModel(
+      clockMillis = {
+        currentClock += 100L
+        currentClock
+      },
+    )
+    settle()
+
+    vm.selectLens(FilesLens.TYPES)
+    vm.selectType(FileTypeCategory.PDFS)
+    settle()
+    val initialTypeFiles = vm.uiState.value.typeFiles
+    val initialDossiers = vm.uiState.value.dossiers
+    assertThat(initialTypeFiles).isNotEmpty()
+    assertThat(initialDossiers.single().deadline?.badgeLabel).isEqualTo("Due in 12d")
+
+    fakeStorage.onResolveFile = { resolveCount++ }
+    vm.selectLens(FilesLens.TRASH)
+    settle()
+    vm.selectLens(FilesLens.FOLDERS)
+    settle()
+
+    assertThat(resolveCount).isEqualTo(0)
+    assertThat(vm.uiState.value.typeFiles).isSameInstanceAs(initialTypeFiles)
+    assertThat(vm.uiState.value.dossiers).isSameInstanceAs(initialDossiers)
+
+    currentClock += TimeUnit.DAYS.toMillis(1L)
+    vm.selectLens(FilesLens.TRASH)
+    settle()
+
+    assertThat(vm.uiState.value.dossiers.single().deadline?.badgeLabel).isEqualTo("Due in 11d")
+  }
+
+  @Test
+  fun selectType_rapidDeselectAndReselectWithConstantClockRepopulatesTypeFiles() {
+    val workerExecutor = Executors.newSingleThreadExecutor { runnable ->
+      Thread(runnable, "sfm-select-type-seq-test")
+    }
+    val workerDispatcher = workerExecutor.asCoroutineDispatcher()
+    try {
+      val vm = createViewModel(defaultDispatcher = workerDispatcher)
+      awaitUntil { vm.uiState.value.typeSummaries.isNotEmpty() }
+
+      vm.selectLens(FilesLens.TYPES)
+      vm.selectType(FileTypeCategory.PDFS)
+      awaitUntil { !vm.uiState.value.isLoadingTypeFiles && vm.uiState.value.typeFiles.isNotEmpty() }
+
+      // Rapid A -> null -> A with constant clockMillis must still emit and repopulate typeFiles.
+      vm.selectType(null)
+      vm.selectType(FileTypeCategory.PDFS)
+
+      awaitUntil { !vm.uiState.value.isLoadingTypeFiles && vm.uiState.value.typeFiles.isNotEmpty() }
+      assertThat(vm.uiState.value.selectedType).isEqualTo(FileTypeCategory.PDFS)
+      assertThat(vm.uiState.value.typeFiles.map { it.name })
+        .containsExactly("Lease_2027.pdf", "Policy_Copy.pdf", "Policy_Original.pdf")
+    } finally {
+      workerDispatcher.close()
+      workerExecutor.shutdownNow()
+    }
+  }
+
+  @Test
+  fun selectLens_duringColdStartWalkJoinsInFlightScanWithoutRestarting() {
+    val scanGate = CompletableDeferred<Unit>()
+    fakeStorage.onBeforeScan = { scanGate.await() }
+
+    val vm = createViewModel()
+    settle()
+    assertThat(fakeStorage.scanCount).isEqualTo(1)
+
+    vm.selectLens(FilesLens.TYPES)
+    settle()
+    vm.selectLens(FilesLens.DOSSIERS)
+    settle()
+    assertThat(fakeStorage.scanCount).isEqualTo(1)
+
+    scanGate.complete(Unit)
+    settle()
+
+    assertThat(fakeStorage.scanCount).isEqualTo(1)
+    assertThat(vm.uiState.value.typeSummaries).isNotEmpty()
+  }
+
+  @Test
+  fun trashDirectory_staysHiddenInDossiersAfterTrashCommitsAndReappearsOnRestore() {
+    val receiptsDir = File(storageRoot, "Download/Receipts").apply { mkdirs() }
+    File(receiptsDir, "Receipt_2026.pdf").writeText("receipt bytes")
+    val receiptId = DocumentId("Download/Receipts/Receipt_2026.pdf")
+    fakeDossiers.dossiersFlow.value = listOf(
+      Dossier(id = "dos-receipts", name = "Receipts", documentIds = listOf(receiptId)),
+    )
+
+    val vm = createViewModel()
+    vm.navigateToDirectory(File(storageRoot, "Download"))
+    settle()
+    assertThat(vm.uiState.value.dossiers).hasSize(1)
+
+    val receiptsFolder = vm.uiState.value.folders.first { it.name == "Receipts" }
+    vm.trashItem(receiptsFolder)
+    settle()
+
+    // While dossierRepository still emits the pre-sync dossier, the trashed directory stays hidden.
+    assertThat(vm.uiState.value.dossiers).isEmpty()
+    assertThat(vm.uiState.value.trashedItems).hasSize(1)
+
+    vm.restoreTrashedDocument(vm.uiState.value.trashedItems.single())
+    settle()
+
+    assertThat(vm.uiState.value.dossiers).hasSize(1)
+    assertThat(vm.uiState.value.dossiers.single().id).isEqualTo("dos-receipts")
+  }
+
+  @Test
+  fun confirmFolderPicker_moveOverlaySurvivesNavigationWhileInFlightAndClearsOnCommit() {
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val moveStarted = CountDownLatch(1)
+    val allowMoveToFinish = CountDownLatch(1)
+    fakeStorage.onBeforeMove = { file ->
+      if (file.name == "Lease_2027.pdf") {
+        moveStarted.countDown()
+        check(allowMoveToFinish.await(5, TimeUnit.SECONDS)) { "Timed out waiting for move gate" }
+      }
+    }
+    try {
+      val vm = createViewModel(appScope = appScope)
+      val downloadDir = File(storageRoot, "Download")
+      val documentsDir = File(storageRoot, "Documents")
+      vm.navigateToDirectory(downloadDir)
+      awaitUntil {
+        vm.uiState.value.files.any { it.name == "Lease_2027.pdf" } &&
+          vm.uiState.value.typeSummaries.isNotEmpty()
+      }
+      val initialPdfCount = vm.uiState.value.typeSummaries.first { it.bucket == FileTypeCategory.PDFS }.fileCount
+      val lease = vm.uiState.value.files.first { it.name == "Lease_2027.pdf" }
+
+      vm.openFolderPicker(lease, FolderPickerMode.MOVE)
+      awaitUntil { vm.uiState.value.folderPicker != null }
+      vm.navigateFolderPicker(documentsDir)
+      awaitUntil { vm.uiState.value.folderPicker?.currentDirectory == documentsDir.canonicalFile }
+      vm.confirmFolderPicker()
+
+      awaitUntil { moveStarted.count == 0L }
+      assertThat(vm.uiState.value.files.map { it.name }).doesNotContain("Lease_2027.pdf")
+      assertThat(vm.uiState.value.typeSummaries.first { it.bucket == FileTypeCategory.PDFS }.fileCount)
+        .isEqualTo(initialPdfCount - 1)
+
+      // Navigating away and back while the move is still in flight must not clear the pending move overlay.
+      vm.navigateToDirectory(documentsDir)
+      awaitUntil { vm.uiState.value.currentDirectory == documentsDir.canonicalFile }
+      vm.navigateToDirectory(downloadDir)
+      awaitUntil { vm.uiState.value.currentDirectory == downloadDir.canonicalFile }
+      assertThat(vm.uiState.value.files.map { it.name }).doesNotContain("Lease_2027.pdf")
+
+      allowMoveToFinish.countDown()
+      awaitUntil { File(documentsDir, "Lease_2027.pdf").isFile }
+      awaitUntil {
+        vm.uiState.value.typeSummaries.first { it.bucket == FileTypeCategory.PDFS }.fileCount == initialPdfCount
+      }
+      assertThat(vm.uiState.value.files.map { it.name }).doesNotContain("Lease_2027.pdf")
+    } finally {
+      allowMoveToFinish.countDown()
+      appScope.cancel()
+    }
+  }
+
   private fun awaitUntil(timeoutMs: Long = 5_000L, condition: () -> Boolean) {
     val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
     while (!condition()) {
@@ -1666,6 +1888,7 @@ class FilesViewModelTest {
     var snapshotVersion: Long = 0L
     var onBeforeScan: (suspend () -> Unit)? = null
     var onBeforeListTrash: (suspend () -> Unit)? = null
+    var onBeforeMove: ((File) -> Unit)? = null
     var onResolveFile: ((DocumentId) -> Unit)? = null
     var onBeforeTrash: ((DocumentId) -> Unit)? = null
     var onAfterTrash: ((DocumentId) -> Unit)? = null
@@ -1727,6 +1950,7 @@ class FilesViewModelTest {
     }
 
     override suspend fun moveFile(file: File, targetDirectory: File): File? {
+      onBeforeMove?.invoke(file)
       val target = uniqueFile(targetDirectory, file.name)
       return if (file.renameTo(target)) target else null
     }

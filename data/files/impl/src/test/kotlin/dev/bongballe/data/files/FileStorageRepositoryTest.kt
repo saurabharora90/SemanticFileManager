@@ -375,4 +375,36 @@ class FileStorageRepositoryTest {
       assertThat(ioRepo.hasFreshScanSnapshot).isTrue()
     }
   }
+
+  @Test
+  fun getScannedDocuments_mutationRightBeforeSnapshotCommitLeavesHasFreshFalseAndForcesRescan(): Unit = runBlocking {
+    val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
+    val first = File(docsDir, "first.pdf").apply { writeText("one") }
+    val walkCount = java.util.concurrent.atomic.AtomicInteger(0)
+    lateinit var ioRepo: DefaultFileStorageRepository
+    ioRepo = DefaultFileStorageRepository(
+      rootProvider = object : StorageRootProvider {
+        override val externalStorageRoot: File = storageRoot
+        override val trashDirectory: File = trashDir
+      },
+      fileHasher = FileHasher(),
+      imageFingerprinter = object : ImageFingerprinter {
+        override fun fingerprint(file: File): ImageFingerprint? = null
+      },
+      ioContext = Dispatchers.IO,
+      onAfterWalk = {
+        if (walkCount.incrementAndGet() == 1) {
+          assertThat(ioRepo.renameFile(first, "renamed.pdf")).isNotNull()
+        }
+      },
+    )
+
+    ioRepo.getScannedDocuments(forceRefresh = false)
+    assertThat(ioRepo.hasFreshScanSnapshot).isFalse()
+
+    val rescanned = ioRepo.getScannedDocuments(forceRefresh = false)
+    assertThat(rescanned.map { it.id.relativePath }).containsExactly("Documents/renamed.pdf")
+    assertThat(ioRepo.hasFreshScanSnapshot).isTrue()
+    assertThat(walkCount.get()).isEqualTo(2)
+  }
 }

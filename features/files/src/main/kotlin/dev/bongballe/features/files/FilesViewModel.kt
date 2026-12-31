@@ -327,10 +327,13 @@ class FilesViewModel internal constructor(
   fun selectType(bucket: FileTypeCategory?) {
     logcat(LogPriority.DEBUG) { "Selected Files type bucket: $bucket" }
     if (bucket == null) {
+      val wasSelected = sources.value.selectedType != null || _uiState.value.selectedType != null
       _uiState.update {
         it.copy(selectedType = null, typeFiles = emptyList(), isLoadingTypeFiles = false, selectedPaths = emptySet())
       }
-      sources.update { it.copy(selectedType = null) }
+      if (wasSelected) {
+        sources.update { it.copy(selectedType = null, typeSelectionSeq = it.typeSelectionSeq + 1L) }
+      }
       return
     }
     if (bucket == sources.value.selectedType) {
@@ -341,7 +344,13 @@ class FilesViewModel internal constructor(
     _uiState.update {
       it.copy(selectedType = bucket, typeFiles = emptyList(), isLoadingTypeFiles = true, selectedPaths = emptySet())
     }
-    sources.update { it.copy(selectedType = bucket, nowEpochMillis = now) }
+    sources.update {
+      it.copy(
+        selectedType = bucket,
+        typeSelectionSeq = it.typeSelectionSeq + 1L,
+        nowEpochMillis = now,
+      )
+    }
   }
 
   fun startSelection(item: FileEntryItem) {
@@ -602,76 +611,116 @@ class FilesViewModel internal constructor(
     if (!picker.canConfirmHere) return
     val currentDir = _uiState.value.currentDirectory
     val movingOutOfCurrentDir = picker.mode == FolderPickerMode.MOVE && picker.currentDirectory != currentDir
-    val movedPaths = if (movingOutOfCurrentDir) picker.sources.map { it.relativePath }.toSet() else emptySet()
-    if (movingOutOfCurrentDir) {
+    val moveOpId = if (movingOutOfCurrentDir) {
+      val opId = mutationOpIds.getAndIncrement()
+      val movedPaths = picker.sources.mapTo(HashSet()) { it.relativePath }
+      val movedDirPrefixes = picker.sources
+        .filter { it.isDirectory }
+        .mapTo(HashSet()) { "${it.relativePath}/" }
       currentDirectoryJob?.cancel()
       scannedBucketsJob?.cancel()
+      val pendingMove = PendingMoveOp(opId = opId, paths = movedPaths, dirPrefixes = movedDirPrefixes)
       sources.update { src ->
         src.copy(
           mutations = src.mutations.copy(
-            inFlightMovedDirPaths = src.mutations.inFlightMovedDirPaths + movedPaths,
-            inFlightMovedScanPaths = src.mutations.inFlightMovedScanPaths + movedPaths,
+            pendingMoveOps = src.mutations.pendingMoveOps + (opId to pendingMove),
           ),
         )
       }
+      opId
+    } else {
+      null
     }
     _uiState.update { it.copy(folderPicker = null, selectedPaths = emptySet()) }
     val targetLabel = picker.currentDirectory.name.ifBlank { "Internal storage" }
     viewModelScope.launch {
-      val succeeded = appScope.async {
-        withContext(ioDispatcher) {
-          var count = 0
-          for (source in picker.sources) {
-            val result = try {
-              when (picker.mode) {
-                FolderPickerMode.MOVE -> fileStorage.moveFile(source.file, picker.currentDirectory)
-                FolderPickerMode.COPY -> fileStorage.copyFile(source.file, picker.currentDirectory)
-              }
-            } catch (e: CancellationException) {
-              throw e
-            } catch (e: IllegalArgumentException) {
-              logcat(LogPriority.WARN) {
-                "Folder picker ${picker.mode} rejected for ${source.relativePath}: ${e.asLog()}"
-              }
-              null
-            }
-            if (result != null) {
-              count++
-            } else {
-              logcat(LogPriority.WARN) {
-                "Folder picker ${picker.mode} failed: ${source.relativePath} -> $targetLabel"
-              }
-            }
-          }
-          logcat(LogPriority.INFO) {
-            "Folder picker ${picker.mode} committed: requested=${picker.sources.size}, " +
-              "succeeded=$count, target=$targetLabel"
-          }
-          count
-        }
-      }.await()
-      if (movingOutOfCurrentDir && succeeded == 0) {
+      val outcome = appScope.async { executeFolderPickerOperation(picker, targetLabel) }.await()
+      if (moveOpId != null) {
+        val commitNow = clockMillis()
         sources.update { src ->
-          src.copy(
-            mutations = src.mutations.copy(
-              inFlightMovedDirPaths = src.mutations.inFlightMovedDirPaths - movedPaths,
-              inFlightMovedScanPaths = src.mutations.inFlightMovedScanPaths - movedPaths,
-            ),
-          )
+          val remainingMoves = src.mutations.pendingMoveOps - moveOpId
+          if (outcome.movedPaths.isEmpty()) {
+            src.copy(
+              mutations = src.mutations.copy(pendingMoveOps = remainingMoves),
+              nowEpochMillis = commitNow,
+            )
+          } else {
+            val nextDocs = src.scanned.rawDocs.filterNot { doc ->
+              isRemovedByMove(doc.id.relativePath, outcome.movedPaths, outcome.movedDirPrefixes)
+            }
+            val nextFolders = src.directory.rawFolders.filterNot { item ->
+              isRemovedByMove(item.relativePath, outcome.movedPaths, outcome.movedDirPrefixes)
+            }
+            val nextFiles = src.directory.rawFiles.filterNot { item ->
+              isRemovedByMove(item.relativePath, outcome.movedPaths, outcome.movedDirPrefixes)
+            }
+            src.copy(
+              directory = src.directory.copy(rawFolders = nextFolders, rawFiles = nextFiles),
+              scanned = src.scanned.copy(rawDocs = nextDocs),
+              mutations = src.mutations.copy(pendingMoveOps = remainingMoves),
+              nowEpochMillis = commitNow,
+            )
+          }
         }
       }
       val verb = if (picker.mode == FolderPickerMode.MOVE) "Moved" else "Copied"
       val message = when {
-        succeeded == 0 -> "Could not ${verb.lowercase()} selected items"
+        outcome.succeededCount == 0 -> "Could not ${verb.lowercase()} selected items"
         picker.sources.size == 1 -> "$verb ${picker.sources.first().name} to $targetLabel"
-        else -> "$verb $succeeded items to $targetLabel"
+        else -> "$verb ${outcome.succeededCount} items to $targetLabel"
       }
       showMessage(message)
-      if (succeeded > 0) {
+      if (outcome.succeededCount > 0) {
         indexSyncTrigger.requestImmediateSync()
       }
       refresh()
     }
+  }
+
+  private suspend fun executeFolderPickerOperation(
+    picker: FolderPickerState,
+    targetLabel: String,
+  ): FolderPickerOutcome = withContext(ioDispatcher) {
+    var count = 0
+    val movedPaths = HashSet<String>()
+    val movedDirPrefixes = HashSet<String>()
+    for (source in picker.sources) {
+      val result = try {
+        when (picker.mode) {
+          FolderPickerMode.MOVE -> fileStorage.moveFile(source.file, picker.currentDirectory)
+          FolderPickerMode.COPY -> fileStorage.copyFile(source.file, picker.currentDirectory)
+        }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: IllegalArgumentException) {
+        logcat(LogPriority.WARN) {
+          "Folder picker ${picker.mode} rejected for ${source.relativePath}: ${e.asLog()}"
+        }
+        null
+      }
+      if (result != null) {
+        count++
+        if (picker.mode == FolderPickerMode.MOVE) {
+          movedPaths.add(source.relativePath)
+          if (source.isDirectory) {
+            movedDirPrefixes.add("${source.relativePath}/")
+          }
+        }
+      } else {
+        logcat(LogPriority.WARN) {
+          "Folder picker ${picker.mode} failed: ${source.relativePath} -> $targetLabel"
+        }
+      }
+    }
+    logcat(LogPriority.INFO) {
+      "Folder picker ${picker.mode} committed: requested=${picker.sources.size}, " +
+        "succeeded=$count, target=$targetLabel"
+    }
+    FolderPickerOutcome(
+      succeededCount = count,
+      movedPaths = movedPaths,
+      movedDirPrefixes = movedDirPrefixes,
+    )
   }
 
   fun trashItem(item: FileEntryItem) {
@@ -845,6 +894,9 @@ class FilesViewModel internal constructor(
       .mapTo(HashSet()) { "${it.document.id.relativePath}/" }
     val now = clockMillis()
 
+    val hadInFlightScan = scannedBucketsJob?.isActive == true
+    scannedBucketsJob?.cancel()
+    hydrationJob?.cancel()
     trashJob?.cancel()
     sources.update { src ->
       val nextPurgedIds = src.mutations.purgedDocIds.filterNotTo(HashSet()) { id ->
@@ -939,8 +991,9 @@ class FilesViewModel internal constructor(
       loadCurrentDirectory()
       loadTrash()
       loadReclaimableBytes()
-      if (!sources.value.scanned.hasLoadedFromDisk || restoredDirectory || restoredIds.size < items.size) {
-        loadScannedBuckets(forceRefresh = false)
+      val needsDirectoryOrPartialRescan = restoredDirectory || restoredIds.size < items.size
+      if (hadInFlightScan || !sources.value.scanned.hasLoadedFromDisk || needsDirectoryOrPartialRescan) {
+        loadScannedBuckets(forceRefresh = needsDirectoryOrPartialRescan)
       }
     }
   }
@@ -1079,7 +1132,6 @@ class FilesViewModel internal constructor(
       sources.update { src ->
         src.copy(
           directory = dirState,
-          mutations = src.mutations.copy(inFlightMovedDirPaths = emptySet()),
           nowEpochMillis = now,
         )
       }
@@ -1109,13 +1161,14 @@ class FilesViewModel internal constructor(
 
   private fun loadScannedBuckets(forceRefresh: Boolean = false) {
     val currentScanned = sources.value.scanned
-    if (
-      !forceRefresh &&
-      currentScanned.hasLoadedFromDisk &&
-      fileStorage.hasFreshScanSnapshot &&
-      fileStorage.scannedDocumentsVersion == currentScanned.snapshotVersion
-    ) {
-      return
+    if (!forceRefresh) {
+      val alreadyAppliedFresh = currentScanned.hasLoadedFromDisk &&
+        fileStorage.hasFreshScanSnapshot &&
+        fileStorage.scannedDocumentsVersion == currentScanned.snapshotVersion
+      val inFlightScan = scannedBucketsJob?.isActive == true && !fileStorage.hasFreshScanSnapshot
+      if (alreadyAppliedFresh || inFlightScan) {
+        return
+      }
     }
     scannedBucketsJob?.cancel()
     hydrationJob?.cancel()
@@ -1172,10 +1225,7 @@ class FilesViewModel internal constructor(
               isScanInFlight = false,
               scanRequestId = reqId,
             ),
-            mutations = src.mutations.copy(
-              purgedDocIds = nextPurged,
-              inFlightMovedScanPaths = emptySet(),
-            ),
+            mutations = src.mutations.copy(purgedDocIds = nextPurged),
             nowEpochMillis = now,
           )
         }
@@ -1296,6 +1346,12 @@ class FilesViewModel internal constructor(
     item.relativePath in succeededPaths ||
     succeededDirPrefixes.any { prefix -> item.relativePath.startsWith(prefix) }
 
+  private fun isRemovedByMove(
+    relativePath: String,
+    movedPaths: Set<String>,
+    movedDirPrefixes: Set<String>,
+  ): Boolean = relativePath in movedPaths || movedDirPrefixes.any { prefix -> relativePath.startsWith(prefix) }
+
   private fun buildBreadcrumbs(rootCanonical: File, currentCanonical: File): List<BreadcrumbSegment> {
     val segments = mutableListOf(BreadcrumbSegment(label = "Internal storage", directory = rootCanonical))
     if (currentCanonical == rootCanonical) return segments
@@ -1309,6 +1365,12 @@ class FilesViewModel internal constructor(
   }
 
   private data class TrashBatchOutcome(val trashedDocs: List<TrashedDocument>, val failedIds: Set<DocumentId>)
+
+  private data class FolderPickerOutcome(
+    val succeededCount: Int,
+    val movedPaths: Set<String>,
+    val movedDirPrefixes: Set<String>,
+  )
 
   private object IdleDocumentIndexer : DocumentIndexer {
     override val progress: StateFlow<IndexProgress> = MutableStateFlow(IndexProgress.Idle)

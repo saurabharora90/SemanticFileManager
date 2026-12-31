@@ -9,7 +9,11 @@ import dev.bongballe.libs.model.Dossier
 import dev.bongballe.libs.model.Insight
 import dev.bongballe.libs.model.TrashedDocument
 import java.io.File
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.ensureActive
 
@@ -46,14 +50,15 @@ internal data class PendingTrashOp(
 
 internal data class PendingRestoreOp(val opId: Long, val targetIds: Set<DocumentId>)
 
+internal data class PendingMoveOp(val opId: Long, val paths: Set<String>, val dirPrefixes: Set<String>)
+
 internal data class MutationOverlayState(
   val diskTrashed: List<TrashedDocument> = emptyList(),
   val pendingTrashOps: Map<Long, PendingTrashOp> = emptyMap(),
   val pendingRestoreOps: Map<Long, PendingRestoreOp> = emptyMap(),
+  val pendingMoveOps: Map<Long, PendingMoveOp> = emptyMap(),
   val purgedDocIds: Set<DocumentId> = emptySet(),
   val purgedDirPrefixes: Set<String> = emptySet(),
-  val inFlightMovedDirPaths: Set<String> = emptySet(),
-  val inFlightMovedScanPaths: Set<String> = emptySet(),
 )
 
 internal data class FilesSourceState(
@@ -63,6 +68,7 @@ internal data class FilesSourceState(
   val mutations: MutationOverlayState = MutationOverlayState(),
   val sortOrder: FilesSortOrder = FilesSortOrder.NAME,
   val selectedType: FileTypeCategory? = null,
+  val typeSelectionSeq: Long = 0L,
   val nowEpochMillis: Long,
 )
 
@@ -105,7 +111,8 @@ internal data class CorpusCache(
   val rawDocs: List<DocumentMetadata>,
   val inFlightTrashIds: Set<DocumentId>,
   val inFlightTrashPrefixes: Set<String>,
-  val inFlightMovedScanPaths: Set<String>,
+  val inFlightMovePaths: Set<String>,
+  val inFlightMovePrefixes: Set<String>,
   val visibleDocs: List<DocumentMetadata>,
   val folderSizes: Map<String, Long>,
   val docsByCategory: Map<FileTypeCategory, List<DocumentMetadata>>,
@@ -115,7 +122,8 @@ internal data class CorpusCache(
 
 internal data class SemanticsCache(
   val insights: List<Insight>,
-  val badgesNowEpochMillis: Long,
+  val badgesDay: LocalDate,
+  val hasDeadlines: Boolean,
   val badges: Map<DocumentId, FileBadge>,
   val dossiers: List<Dossier>,
   val dossierNames: Map<DocumentId, String>,
@@ -125,10 +133,12 @@ internal data class TrashCache(
   val diskTrashed: List<TrashedDocument>,
   val pendingTrashOps: Map<Long, PendingTrashOp>,
   val pendingRestoreOps: Map<Long, PendingRestoreOp>,
-  val trashNowEpochMillis: Long,
+  val validFromEpochMillis: Long,
+  val validUntilExclusiveMillis: Long,
   val merged: List<TrashedEntryItem>,
   val totalTrashBytes: Long,
   val trashedDocIds: Set<DocumentId>,
+  val trashedDirPrefixes: Set<String>,
 )
 
 internal data class DossiersCache(
@@ -140,7 +150,7 @@ internal data class DossiersCache(
   val hiddenIds: Set<DocumentId>,
   val hiddenPrefixes: Set<String>,
   val inFlightRestoreIds: Set<DocumentId>,
-  val dossiersNowEpochMillis: Long,
+  val dossiersDay: LocalDate,
   val cards: List<DossierCardUiModel>,
 )
 
@@ -153,7 +163,8 @@ internal data class DirectoryCache(
   val inFlightTrashIds: Set<DocumentId>,
   val inFlightTrashPaths: Set<String>,
   val inFlightTrashPrefixes: Set<String>,
-  val inFlightMovedDirPaths: Set<String>,
+  val inFlightMovePaths: Set<String>,
+  val inFlightMovePrefixes: Set<String>,
   val sortOrder: FilesSortOrder,
   val folders: List<FileEntryItem>,
   val files: List<FileEntryItem>,
@@ -173,6 +184,8 @@ private data class OverlaySets(
   val inFlightTrashPaths: Set<String>,
   val inFlightTrashPrefixes: Set<String>,
   val inFlightRestoreIds: Set<DocumentId>,
+  val inFlightMovePaths: Set<String>,
+  val inFlightMovePrefixes: Set<String>,
 )
 
 /**
@@ -182,17 +195,20 @@ private data class OverlaySets(
  */
 internal object FilesStateProjector {
   private const val CANCELLATION_CHECK_INTERVAL = 256
+  private val MILLIS_PER_DAY = TimeUnit.DAYS.toMillis(1L)
 
   suspend fun project(
     sources: FilesSourceState,
     cache: FilesProjectionCache,
     fileResolver: (DocumentId) -> File,
+    zoneId: ZoneId = ZoneId.systemDefault(),
   ): ProjectionOutput {
     coroutineContext.ensureActive()
+    val today = Instant.ofEpochMilli(sources.nowEpochMillis).atZone(zoneId).toLocalDate()
     val overlay = buildOverlaySets(sources.mutations)
     val corpus = projectCorpus(sources, overlay, cache.corpus)
     coroutineContext.ensureActive()
-    val semantics = projectSemantics(sources.semantic, sources.nowEpochMillis, cache.semantics)
+    val semantics = projectSemantics(sources.semantic, today, cache.semantics)
     val trash = projectTrash(sources.mutations, overlay, sources.nowEpochMillis, cache.trash)
     val dossiers = projectDossiers(
       sources = sources,
@@ -200,6 +216,7 @@ internal object FilesStateProjector {
       semantics = semantics,
       trash = trash,
       overlay = overlay,
+      today = today,
       prev = cache.dossiers,
       fileResolver = fileResolver,
     )
@@ -255,7 +272,11 @@ internal object FilesStateProjector {
   }
 
   private fun buildOverlaySets(mutations: MutationOverlayState): OverlaySets {
-    if (mutations.pendingTrashOps.isEmpty() && mutations.pendingRestoreOps.isEmpty()) {
+    if (
+      mutations.pendingTrashOps.isEmpty() &&
+      mutations.pendingRestoreOps.isEmpty() &&
+      mutations.pendingMoveOps.isEmpty()
+    ) {
       return EMPTY_OVERLAY_SETS
     }
     val trashIds = HashSet<DocumentId>()
@@ -270,11 +291,19 @@ internal object FilesStateProjector {
     for (op in mutations.pendingRestoreOps.values) {
       restoreIds.addAll(op.targetIds)
     }
+    val movePaths = HashSet<String>()
+    val movePrefixes = HashSet<String>()
+    for (op in mutations.pendingMoveOps.values) {
+      movePaths.addAll(op.paths)
+      movePrefixes.addAll(op.dirPrefixes)
+    }
     return OverlaySets(
       inFlightTrashIds = trashIds,
       inFlightTrashPaths = trashPaths,
       inFlightTrashPrefixes = trashPrefixes,
       inFlightRestoreIds = restoreIds,
+      inFlightMovePaths = movePaths,
+      inFlightMovePrefixes = movePrefixes,
     )
   }
 
@@ -284,19 +313,20 @@ internal object FilesStateProjector {
     prev: CorpusCache?,
   ): CorpusCache {
     val rawDocs = sources.scanned.rawDocs
-    val movedScanPaths = sources.mutations.inFlightMovedScanPaths
     if (
       prev != null &&
       rawDocs === prev.rawDocs &&
       overlay.inFlightTrashIds == prev.inFlightTrashIds &&
       overlay.inFlightTrashPrefixes == prev.inFlightTrashPrefixes &&
-      movedScanPaths == prev.inFlightMovedScanPaths
+      overlay.inFlightMovePaths == prev.inFlightMovePaths &&
+      overlay.inFlightMovePrefixes == prev.inFlightMovePrefixes
     ) {
       return prev
     }
     val hasFilters = overlay.inFlightTrashIds.isNotEmpty() ||
       overlay.inFlightTrashPrefixes.isNotEmpty() ||
-      movedScanPaths.isNotEmpty()
+      overlay.inFlightMovePaths.isNotEmpty() ||
+      overlay.inFlightMovePrefixes.isNotEmpty()
     val visibleDocs = if (!hasFilters) {
       rawDocs
     } else {
@@ -305,8 +335,9 @@ internal object FilesStateProjector {
         if (index % CANCELLATION_CHECK_INTERVAL == 0) coroutineContext.ensureActive()
         val rel = doc.id.relativePath
         val hidden = doc.id in overlay.inFlightTrashIds ||
-          rel in movedScanPaths ||
-          overlay.inFlightTrashPrefixes.any { prefix -> rel.startsWith(prefix) }
+          rel in overlay.inFlightMovePaths ||
+          overlay.inFlightTrashPrefixes.any { prefix -> rel.startsWith(prefix) } ||
+          overlay.inFlightMovePrefixes.any { prefix -> rel.startsWith(prefix) }
         if (!hidden) filtered.add(doc)
       }
       filtered
@@ -319,7 +350,8 @@ internal object FilesStateProjector {
       rawDocs = rawDocs,
       inFlightTrashIds = overlay.inFlightTrashIds,
       inFlightTrashPrefixes = overlay.inFlightTrashPrefixes,
-      inFlightMovedScanPaths = movedScanPaths,
+      inFlightMovePaths = overlay.inFlightMovePaths,
+      inFlightMovePrefixes = overlay.inFlightMovePrefixes,
       visibleDocs = visibleDocs,
       folderSizes = folderSizes,
       docsByCategory = docsByCategory,
@@ -330,26 +362,39 @@ internal object FilesStateProjector {
 
   private fun projectSemantics(
     semantic: SemanticSourceState,
-    nowEpochMillis: Long,
+    today: LocalDate,
     prev: SemanticsCache?,
   ): SemanticsCache {
-    val badges = if (
-      prev != null &&
-      semantic.insights === prev.insights &&
-      (semantic.insights.isEmpty() || nowEpochMillis == prev.badgesNowEpochMillis)
-    ) {
-      prev.badges
-    } else {
-      buildBadgesMap(semantic.insights, nowEpochMillis)
+    val badgesStale = prev == null ||
+      semantic.insights !== prev.insights ||
+      (prev.hasDeadlines && today != prev.badgesDay)
+    val dossiersStale = prev == null || semantic.dossiers !== prev.dossiers
+    if (!badgesStale && !dossiersStale) {
+      return prev
     }
-    val dossierNames = if (prev != null && semantic.dossiers === prev.dossiers) {
+    val hasDeadlines: Boolean
+    val badgesDay: LocalDate
+    val badges: Map<DocumentId, FileBadge>
+    if (!badgesStale) {
+      hasDeadlines = prev.hasDeadlines
+      badgesDay = prev.badgesDay
+      badges = prev.badges
+    } else {
+      hasDeadlines = semantic.insights.any { it is Insight.Deadline }
+      badgesDay = today
+      val computed = buildBadgesMap(semantic.insights, today)
+      badges = if (prev != null && computed == prev.badges) prev.badges else computed
+    }
+    val dossierNames = if (!dossiersStale) {
       prev.dossierNames
     } else {
-      buildDossierNameMap(semantic.dossiers)
+      val computed = buildDossierNameMap(semantic.dossiers)
+      if (prev != null && computed == prev.dossierNames) prev.dossierNames else computed
     }
     return SemanticsCache(
       insights = semantic.insights,
-      badgesNowEpochMillis = nowEpochMillis,
+      badgesDay = badgesDay,
+      hasDeadlines = hasDeadlines,
       badges = badges,
       dossiers = semantic.dossiers,
       dossierNames = dossierNames,
@@ -367,17 +412,36 @@ internal object FilesStateProjector {
       mutations.diskTrashed === prev.diskTrashed &&
       mutations.pendingTrashOps == prev.pendingTrashOps &&
       mutations.pendingRestoreOps == prev.pendingRestoreOps &&
-      (mutations.diskTrashed.isEmpty() || nowEpochMillis == prev.trashNowEpochMillis)
+      (
+        mutations.diskTrashed.isEmpty() ||
+          (nowEpochMillis >= prev.validFromEpochMillis && nowEpochMillis < prev.validUntilExclusiveMillis)
+        )
     ) {
       return prev
     }
+    var validFrom = Long.MIN_VALUE
+    var validUntilExclusive = Long.MAX_VALUE
     val diskItems = mutations.diskTrashed
       .filterNot { it.id in overlay.inFlightRestoreIds }
       .map { doc ->
+        val trashedAt = doc.trashedAtEpochMillis
+        val elapsedDays = (nowEpochMillis - trashedAt).coerceAtLeast(0L) / MILLIS_PER_DAY
+        val itemFrom = when {
+          elapsedDays <= 0L -> Long.MIN_VALUE
+          elapsedDays >= TRASH_RETENTION_DAYS -> trashedAt + TRASH_RETENTION_DAYS * MILLIS_PER_DAY
+          else -> trashedAt + elapsedDays * MILLIS_PER_DAY
+        }
+        val itemUntil = if (elapsedDays < TRASH_RETENTION_DAYS) {
+          trashedAt + (elapsedDays + 1L) * MILLIS_PER_DAY
+        } else {
+          Long.MAX_VALUE
+        }
+        validFrom = maxOf(validFrom, itemFrom)
+        validUntilExclusive = minOf(validUntilExclusive, itemUntil)
         TrashedEntryItem(
           document = doc,
           documentType = if (doc.isDirectory) DocumentType.OTHER else DocumentTypeResolver.resolve(doc.displayName),
-          daysRemaining = computeTrashDaysRemaining(doc.trashedAtEpochMillis, nowEpochMillis),
+          daysRemaining = computeTrashDaysRemaining(trashedAt, nowEpochMillis),
         )
       }
     val diskIds = diskItems.mapTo(HashSet()) { it.document.id }
@@ -395,14 +459,19 @@ internal object FilesStateProjector {
     val merged = pendingOptimistic + diskItems
     val totalTrashBytes = merged.sumOf { it.document.sizeBytes }
     val trashedDocIds = merged.mapTo(HashSet()) { it.document.id }
+    val trashedDirPrefixes = merged
+      .filter { it.document.isDirectory }
+      .mapTo(HashSet()) { "${it.document.id.relativePath}/" }
     return TrashCache(
       diskTrashed = mutations.diskTrashed,
       pendingTrashOps = mutations.pendingTrashOps,
       pendingRestoreOps = mutations.pendingRestoreOps,
-      trashNowEpochMillis = nowEpochMillis,
+      validFromEpochMillis = validFrom,
+      validUntilExclusiveMillis = validUntilExclusive,
       merged = merged,
       totalTrashBytes = totalTrashBytes,
       trashedDocIds = trashedDocIds,
+      trashedDirPrefixes = trashedDirPrefixes,
     )
   }
 
@@ -412,12 +481,13 @@ internal object FilesStateProjector {
     semantics: SemanticsCache,
     trash: TrashCache,
     overlay: OverlaySets,
+    today: LocalDate,
     prev: DossiersCache?,
     fileResolver: (DocumentId) -> File,
   ): DossiersCache {
     val hiddenIds = (overlay.inFlightTrashIds + trash.trashedDocIds + sources.mutations.purgedDocIds) -
       overlay.inFlightRestoreIds
-    val hiddenPrefixes = overlay.inFlightTrashPrefixes + sources.mutations.purgedDirPrefixes
+    val hiddenPrefixes = overlay.inFlightTrashPrefixes + trash.trashedDirPrefixes + sources.mutations.purgedDirPrefixes
     if (
       prev != null &&
       corpus.metadataById === prev.metadataById &&
@@ -428,7 +498,7 @@ internal object FilesStateProjector {
       hiddenIds == prev.hiddenIds &&
       hiddenPrefixes == prev.hiddenPrefixes &&
       overlay.inFlightRestoreIds == prev.inFlightRestoreIds &&
-      (sources.semantic.dossiers.isEmpty() || sources.nowEpochMillis == prev.dossiersNowEpochMillis)
+      (sources.semantic.dossiers.isEmpty() || !semantics.hasDeadlines || today == prev.dossiersDay)
     ) {
       return prev
     }
@@ -452,7 +522,7 @@ internal object FilesStateProjector {
         val folders = entries.map { it.parentLabel }.filter { it.isNotBlank() }.distinct()
         val deadline = visibleIds.firstNotNullOfOrNull { docId ->
           deadlinesByDoc[docId]?.let { dl ->
-            formatDeadlineBadge(dl.dueDateIso, sources.nowEpochMillis)?.let { badge ->
+            formatDeadlineBadgeForDate(dl.dueDateIso, today)?.let { badge ->
               DossierDeadlineUi(title = dl.title, dueDateIso = dl.dueDateIso, badgeLabel = badge)
             }
           }
@@ -478,7 +548,7 @@ internal object FilesStateProjector {
       hiddenIds = hiddenIds,
       hiddenPrefixes = hiddenPrefixes,
       inFlightRestoreIds = overlay.inFlightRestoreIds,
-      dossiersNowEpochMillis = sources.nowEpochMillis,
+      dossiersDay = today,
       cards = cards,
     )
   }
@@ -491,7 +561,6 @@ internal object FilesStateProjector {
     prev: DirectoryCache?,
   ): DirectoryCache {
     val dir = sources.directory
-    val movedDirPaths = sources.mutations.inFlightMovedDirPaths
     val hasLoaded = sources.scanned.hasLoadedFromDisk
     if (
       prev != null &&
@@ -503,20 +572,21 @@ internal object FilesStateProjector {
       overlay.inFlightTrashIds == prev.inFlightTrashIds &&
       overlay.inFlightTrashPaths == prev.inFlightTrashPaths &&
       overlay.inFlightTrashPrefixes == prev.inFlightTrashPrefixes &&
-      movedDirPaths == prev.inFlightMovedDirPaths &&
+      overlay.inFlightMovePaths == prev.inFlightMovePaths &&
+      overlay.inFlightMovePrefixes == prev.inFlightMovePrefixes &&
       sources.sortOrder == prev.sortOrder
     ) {
       return prev
     }
     val folders = sortEntries(
       dir.rawFolders
-        .filterNot { item -> isHiddenDirectoryEntry(item, overlay, movedDirPaths) }
+        .filterNot { item -> isHiddenDirectoryEntry(item, overlay) }
         .map { it.withFolderSize(corpus.folderSizes, hasLoaded) },
       sources.sortOrder,
     )
     val files = sortEntries(
       dir.rawFiles
-        .filterNot { item -> isHiddenDirectoryEntry(item, overlay, movedDirPaths) }
+        .filterNot { item -> isHiddenDirectoryEntry(item, overlay) }
         .map { it.withSemantics(semantics.badges, semantics.dossierNames) },
       sources.sortOrder,
     )
@@ -529,7 +599,8 @@ internal object FilesStateProjector {
       inFlightTrashIds = overlay.inFlightTrashIds,
       inFlightTrashPaths = overlay.inFlightTrashPaths,
       inFlightTrashPrefixes = overlay.inFlightTrashPrefixes,
-      inFlightMovedDirPaths = movedDirPaths,
+      inFlightMovePaths = overlay.inFlightMovePaths,
+      inFlightMovePrefixes = overlay.inFlightMovePrefixes,
       sortOrder = sources.sortOrder,
       folders = folders,
       files = files,
@@ -578,13 +649,13 @@ internal object FilesStateProjector {
   private fun isHiddenDirectoryEntry(
     item: FileEntryItem,
     overlay: OverlaySets,
-    movedDirPaths: Set<String>,
   ): Boolean {
     val rel = item.relativePath
     return item.documentId in overlay.inFlightTrashIds ||
       rel in overlay.inFlightTrashPaths ||
-      rel in movedDirPaths ||
-      overlay.inFlightTrashPrefixes.any { prefix -> rel.startsWith(prefix) }
+      rel in overlay.inFlightMovePaths ||
+      overlay.inFlightTrashPrefixes.any { prefix -> rel.startsWith(prefix) } ||
+      overlay.inFlightMovePrefixes.any { prefix -> rel.startsWith(prefix) }
   }
 
   private fun buildTypeSummaries(
@@ -605,12 +676,12 @@ internal object FilesStateProjector {
           .thenBy { it.bucket.label },
       )
 
-  private fun buildBadgesMap(insights: List<Insight>, nowEpochMillis: Long): Map<DocumentId, FileBadge> {
+  private fun buildBadgesMap(insights: List<Insight>, today: LocalDate): Map<DocumentId, FileBadge> {
     val result = HashMap<DocumentId, FileBadge>()
     for (insight in insights) {
       when (insight) {
         is Insight.Deadline -> {
-          val label = formatDeadlineBadge(insight.dueDateIso, nowEpochMillis) ?: continue
+          val label = formatDeadlineBadgeForDate(insight.dueDateIso, today) ?: continue
           for (docId in insight.documentIds) {
             result[docId] = FileBadge(label = label, kind = FileBadgeKind.DEADLINE)
           }
@@ -728,6 +799,8 @@ internal object FilesStateProjector {
     inFlightTrashPaths = emptySet(),
     inFlightTrashPrefixes = emptySet(),
     inFlightRestoreIds = emptySet(),
+    inFlightMovePaths = emptySet(),
+    inFlightMovePrefixes = emptySet(),
   )
 }
 
