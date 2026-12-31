@@ -1256,10 +1256,6 @@ internal fun FileListRow(
     targetValue = if (isSelected) colors.onPrimaryContainer.copy(alpha = 0.8f) else colors.onSurfaceVariant,
     animationSpec = motion.fastEffectsSpec(),
   )
-  val extraEndPadding = rememberLazyAnimatedDp(
-    targetValue = if (isSelectionMode) 12.dp else 0.dp,
-    animationSpec = motion.fastSpatialSpec(),
-  )
 
   SfmListItemCard(
     modifier = modifier,
@@ -1358,12 +1354,6 @@ internal fun FileListRow(
             }
           }
         }
-        Spacer(
-          modifier = Modifier.layout { _, constraints ->
-            val extraEndPx = extraEndPadding.value.roundToPx().coerceAtLeast(0)
-            layout(constraints.constrainWidth(extraEndPx), 0) {}
-          },
-        )
       }
     },
   )

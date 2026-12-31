@@ -43,8 +43,6 @@ import dev.zacsweers.metrox.viewmodel.metroViewModel
 import kotlinx.coroutines.launch
 import dev.bongballe.libs.design.R as DesignR
 
-private class FocusRequestIdHolder(var id: Long? = null)
-
 @Composable
 fun NowScreen(
   onOpenSettings: () -> Unit,
@@ -65,20 +63,15 @@ fun NowScreen(
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val snackbarHostState = remember { SnackbarHostState() }
   val latestOnConsumeFocusRequest by rememberUpdatedState(onConsumeFocusRequest)
-  val lastHandledFocusId = remember { FocusRequestIdHolder() }
 
   LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
     viewModel.refreshCurrentDate()
   }
 
-  SideEffect {
-    val requestId = focusRequest?.id
-    if (requestId != lastHandledFocusId.id) {
-      lastHandledFocusId.id = requestId
-      if (focusRequest != null) {
-        viewModel.setFocusInsightId(focusRequest.insightId)
-        latestOnConsumeFocusRequest()
-      }
+  if (focusRequest != null) {
+    SideEffect(focusRequest.id) {
+      viewModel.setFocusInsightId(focusRequest.insightId)
+      latestOnConsumeFocusRequest()
     }
   }
 

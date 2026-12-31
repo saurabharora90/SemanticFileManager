@@ -65,7 +65,7 @@ fun SfmNestedScaffold(
   }
   val keyHolder = remember { InsetsKeyHolder(contentWindowInsets, upstreamContentPadding) }
 
-  SideEffect {
+  SideEffect(contentWindowInsets, upstreamContentPadding) {
     if (keyHolder.contentWindowInsets != contentWindowInsets ||
       keyHolder.upstreamContentPadding != upstreamContentPadding
     ) {

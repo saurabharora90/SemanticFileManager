@@ -68,8 +68,6 @@ import dev.bongballe.libs.design.SfmPrimaryButton
 import dev.bongballe.libs.model.IndexProgress
 import dev.bongballe.semanticfilemanager.R
 
-private class OnboardingSyncKeyHolder(var hasAllFilesAccess: Boolean, var showNotificationStep: Boolean)
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OnboardingScreen(
@@ -92,24 +90,11 @@ fun OnboardingScreen(
   var step by rememberSaveable { mutableStateOf(initialStep) }
   var showPermissionsSheet by remember { mutableStateOf(false) }
 
-  val lastSyncKey = remember {
-    OnboardingSyncKeyHolder(
-      hasAllFilesAccess = !hasAllFilesAccess,
-      showNotificationStep = !showNotificationStep,
-    )
-  }
-  SideEffect {
-    if (
-      lastSyncKey.hasAllFilesAccess != hasAllFilesAccess ||
-      lastSyncKey.showNotificationStep != showNotificationStep
-    ) {
-      lastSyncKey.hasAllFilesAccess = hasAllFilesAccess
-      lastSyncKey.showNotificationStep = showNotificationStep
-      if (hasAllFilesAccess && showNotificationStep) {
-        step = OnboardingStep.Notifications
-      } else if (!hasAllFilesAccess && step == OnboardingStep.Notifications) {
-        step = OnboardingStep.StorageAccess
-      }
+  SideEffect(hasAllFilesAccess, showNotificationStep) {
+    if (hasAllFilesAccess && showNotificationStep) {
+      step = OnboardingStep.Notifications
+    } else if (!hasAllFilesAccess && step == OnboardingStep.Notifications) {
+      step = OnboardingStep.StorageAccess
     }
   }
 

@@ -9,6 +9,7 @@ import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -23,7 +24,6 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.gestures.ScrollableState
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,7 +40,8 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -80,6 +81,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.bongballe.libs.base.formatTrashUndoMessage
 import dev.bongballe.libs.base.openAddToCalendar
+import dev.bongballe.libs.design.SfmChipRow
 import dev.bongballe.libs.design.SfmFilterChip
 import dev.bongballe.libs.design.SfmFilterChipDefaults
 import dev.bongballe.libs.design.SfmModalBottomSheet
@@ -122,37 +124,31 @@ fun FilesScreen(
   val latestOnSuppressBottomChromeChange by rememberUpdatedState(onSuppressBottomChromeChange)
   val latestOnConsumePendingNavigation by rememberUpdatedState(onConsumePendingNavigation)
   val lastReselectTick = remember { IntHolder(reselectTick) }
-  val lastPendingNavigation = remember { RefHolder<PendingFilesNavigation?>(null) }
-  val lastSuppressBottomChrome = remember { RefHolder<Boolean?>(null) }
 
   LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
     viewModel.refreshCurrentDate()
   }
 
-  SideEffect {
+  SideEffect(reselectTick) {
     if (reselectTick != lastReselectTick.value) {
       lastReselectTick.value = reselectTick
       viewModel.navigateToStorageRoot()
     }
-    if (pendingNavigation != lastPendingNavigation.value) {
-      lastPendingNavigation.value = pendingNavigation
+  }
+
+  if (pendingNavigation != null) {
+    SideEffect(pendingNavigation) {
       when (pendingNavigation) {
-        is PendingFilesNavigation.OpenDossier -> {
-          viewModel.openDossierFromExternal(pendingNavigation.dossierId)
-          latestOnConsumePendingNavigation()
-        }
-        PendingFilesNavigation.OpenDossiersLens -> {
-          viewModel.openDossiersLens()
-          latestOnConsumePendingNavigation()
-        }
-        null -> Unit
+        is PendingFilesNavigation.OpenDossier -> viewModel.openDossierFromExternal(pendingNavigation.dossierId)
+        PendingFilesNavigation.OpenDossiersLens -> viewModel.openDossiersLens()
       }
+      latestOnConsumePendingNavigation()
     }
-    val suppress = uiState.shouldSuppressBottomChrome
-    if (suppress != lastSuppressBottomChrome.value) {
-      lastSuppressBottomChrome.value = suppress
-      latestOnSuppressBottomChromeChange(suppress)
-    }
+  }
+
+  val suppressBottomChrome = uiState.shouldSuppressBottomChrome
+  SideEffect(suppressBottomChrome) {
+    latestOnSuppressBottomChromeChange(suppressBottomChrome)
   }
 
   DisposableEffect(Unit) {
@@ -421,12 +417,14 @@ internal fun FilesContent(
 
   Box(modifier = modifier.fillMaxSize()) {
     SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
-      AnimatedContent(
+      val dossierTransition = updateTransition(
         targetState = activeDossier?.id,
+        label = "dossierDetailTransition",
+      )
+      dossierTransition.AnimatedContent(
         transitionSpec = {
           fadeIn(motion.defaultEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec())
         },
-        label = "dossierDetailTransition",
       ) { targetDossierId ->
         if (targetDossierId != null) {
           val liveDossier = activeDossier?.takeIf { it.id == targetDossierId }
@@ -462,6 +460,11 @@ internal fun FilesContent(
             )
           }
         } else {
+          val returningDossierId = if (dossierTransition.targetState == null) {
+            dossierTransition.currentState
+          } else {
+            null
+          }
           FilesMainColumn(
             state = state,
             allVisibleSelected = allVisibleSelected,
@@ -494,6 +497,7 @@ internal fun FilesContent(
             onRestoreTrash = onRestoreTrash,
             sharedTransitionScope = this@SharedTransitionLayout,
             animatedVisibilityScope = this@AnimatedContent,
+            returningDossierId = returningDossierId,
           )
         }
       }
@@ -583,8 +587,6 @@ private class FolderPageSnapshotHolder(var folders: List<FileEntryItem>, var fil
 private class DossierSnapshotHolder(var dossier: DossierCardUiModel?)
 
 private class IntHolder(var value: Int)
-
-private class RefHolder<T>(var value: T)
 
 private class HeaderResetKeyHolder(
   var isSelectionMode: Boolean,
@@ -690,6 +692,7 @@ private fun FilesMainColumn(
   onBadgeClick: (FileEntryItem) -> Unit = {},
   sharedTransitionScope: SharedTransitionScope? = null,
   animatedVisibilityScope: AnimatedVisibilityScope? = null,
+  returningDossierId: String? = null,
 ) {
   val motion = MaterialTheme.motionScheme
   val listBottomPadding = if (state.isSelectionMode) {
@@ -943,6 +946,7 @@ private fun FilesMainColumn(
             indexProgress = state.indexProgress,
             sharedTransitionScope = sharedTransitionScope,
             animatedVisibilityScope = animatedVisibilityScope,
+            returningDossierId = returningDossierId,
             modifier = Modifier.fillMaxSize(),
           )
         }
@@ -1275,16 +1279,20 @@ private fun LensChipRow(
   activeLens: FilesLens,
   onLensSelect: (FilesLens) -> Unit,
 ) {
-  Row(
-    modifier = Modifier
-      .fillMaxWidth()
-      .horizontalScroll(rememberScrollState())
-      .padding(horizontal = 16.dp),
-    horizontalArrangement = Arrangement.spacedBy(6.dp),
-  ) {
+  val requesters = remember { FilesLens.entries.map { BringIntoViewRequester() } }
+
+  LaunchedEffect(activeLens) {
+    requesters[activeLens.ordinal].bringIntoView()
+  }
+
+  SfmChipRow(modifier = Modifier.fillMaxWidth()) {
     FilesLens.entries.forEach { lens ->
       val selected = lens == activeLens
-      SfmFilterChip(selected = selected, onClick = { onLensSelect(lens) }) {
+      SfmFilterChip(
+        selected = selected,
+        onClick = { onLensSelect(lens) },
+        modifier = Modifier.bringIntoViewRequester(requesters[lens.ordinal]),
+      ) {
         SfmFilterChipDefaults.Label(text = lens.label, selected = selected)
       }
     }

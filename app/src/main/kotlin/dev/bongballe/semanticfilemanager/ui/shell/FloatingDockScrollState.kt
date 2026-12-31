@@ -155,8 +155,8 @@ fun rememberFloatingDockScrollState(
     }
   }
 
-  SideEffect {
-    if (touchExplorationEnabled) {
+  if (touchExplorationEnabled) {
+    SideEffect(state) {
       state.expand()
     }
   }

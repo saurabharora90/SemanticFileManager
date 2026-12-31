@@ -5,10 +5,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -19,7 +17,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
@@ -31,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -48,6 +46,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.bongballe.libs.base.formatByteSize
 import dev.bongballe.libs.base.formatTrashUndoMessage
 import dev.bongballe.libs.base.openFileNatively
+import dev.bongballe.libs.design.SfmChipRow
 import dev.bongballe.libs.design.SfmEmptyStateCard
 import dev.bongballe.libs.design.SfmFilterChip
 import dev.bongballe.libs.design.SfmFilterChipDefaults
@@ -65,8 +64,6 @@ import dev.zacsweers.metrox.viewmodel.metroViewModel
 import kotlinx.coroutines.launch
 import dev.bongballe.libs.design.R as DesignR
 
-private class FocusIdHolder(var value: String? = null)
-
 @Composable
 fun CleanupScreen(
   onBack: () -> Unit,
@@ -79,13 +76,9 @@ fun CleanupScreen(
   val actionScope = rememberCoroutineScope()
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val snackbarHostState = remember { SnackbarHostState() }
-  val lastFocusInsightId = remember { FocusIdHolder() }
 
-  SideEffect {
-    if (focusInsightId != lastFocusInsightId.value) {
-      lastFocusInsightId.value = focusInsightId
-      viewModel.setFocusInsightId(focusInsightId)
-    }
+  SideEffect(focusInsightId) {
+    viewModel.setFocusInsightId(focusInsightId)
   }
 
   val activeSnackbar = uiState.snackbarQueue.firstOrNull()
@@ -302,25 +295,26 @@ internal fun CleanupScreenContent(
 
         if (uiState.showFilterChips) {
           item(key = "filter_chips", contentType = "filter_chips") {
-            Row(
+            SfmChipRow(
               modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 12.dp)
-                .horizontalScroll(rememberScrollState()),
-              horizontalArrangement = Arrangement.spacedBy(6.dp),
+                .padding(bottom = 12.dp),
+              contentPadding = PaddingValues(0.dp),
             ) {
               uiState.availableFilters.forEach { filter ->
-                val chipLabel = if (filter == CleanupFilter.All) {
-                  filter.label
-                } else {
-                  "${filter.label} (${uiState.filterCount(filter)})"
+                key(filter.name) {
+                  val chipLabel = if (filter == CleanupFilter.All) {
+                    filter.label
+                  } else {
+                    "${filter.label} (${uiState.filterCount(filter)})"
+                  }
+                  val selected = uiState.activeFilter == filter
+                  SfmFilterChip(
+                    selected = selected,
+                    onClick = { onSelectFilter(filter) },
+                    label = { SfmFilterChipDefaults.Label(chipLabel, selected) },
+                  )
                 }
-                val selected = uiState.activeFilter == filter
-                SfmFilterChip(
-                  selected = selected,
-                  onClick = { onSelectFilter(filter) },
-                  label = { SfmFilterChipDefaults.Label(chipLabel, selected) },
-                )
               }
             }
           }

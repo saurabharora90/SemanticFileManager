@@ -7,17 +7,17 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -34,15 +34,15 @@ import androidx.compose.ui.unit.dp
 @Composable
 fun SfmChipRow(
   modifier: Modifier = Modifier,
-  listState: LazyListState = rememberLazyListState(),
+  scrollState: ScrollState = rememberScrollState(),
   contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp),
   horizontalArrangement: Arrangement.Horizontal = Arrangement.spacedBy(6.dp),
-  content: LazyListScope.() -> Unit,
+  content: @Composable RowScope.() -> Unit,
 ) {
-  LazyRow(
-    modifier = modifier,
-    state = listState,
-    contentPadding = contentPadding,
+  Row(
+    modifier = modifier
+      .horizontalScroll(scrollState)
+      .padding(contentPadding),
     horizontalArrangement = horizontalArrangement,
     content = content,
   )

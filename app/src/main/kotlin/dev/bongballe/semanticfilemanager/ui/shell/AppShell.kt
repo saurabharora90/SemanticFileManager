@@ -112,7 +112,7 @@ fun AppShell(
       hideBottomChrome = hideBottomChrome,
     )
   }
-  SideEffect {
+  SideEffect(navigationState.selectedTab, navigationState.currentRoute, hideBottomChrome) {
     if (
       lastDockResetKey.selectedTab != navigationState.selectedTab ||
       lastDockResetKey.currentRoute != navigationState.currentRoute ||

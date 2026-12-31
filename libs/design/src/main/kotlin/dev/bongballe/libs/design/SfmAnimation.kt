@@ -3,8 +3,6 @@ package dev.bongballe.libs.design
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.AnimationVector
-import androidx.compose.animation.core.AnimationVector1D
-import androidx.compose.animation.core.AnimationVector4D
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -19,13 +17,45 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.unit.Dp
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
 import androidx.compose.animation.Animatable as ColorAnimatable
 
-private class LazyAnimHolder<T, V : AnimationVector>(val initialValue: T) {
-  var animatable: Animatable<T, V>? = null
+private class LazyAnimHolder<T>(val initialValue: T) {
+  var activated: Boolean = false
   val staticState: State<T> = object : State<T> {
     override val value: T get() = initialValue
   }
+}
+
+@Composable
+private fun <T, V : AnimationVector> rememberLazyAnimatedValue(
+  targetValue: T,
+  animationSpec: AnimationSpec<T>,
+  createAnimatable: (T) -> Animatable<T, V>,
+): State<T> {
+  val holder = remember { LazyAnimHolder(targetValue) }
+  if (!holder.activated && targetValue == holder.initialValue) {
+    return holder.staticState
+  }
+  SideEffect(Unit) { holder.activated = true }
+  val animatable = remember { createAnimatable(holder.initialValue) }
+  val channel = remember { Channel<T>(Channel.CONFLATED) }
+  val latestSpec by rememberUpdatedState(animationSpec)
+  SideEffect(targetValue) {
+    channel.trySend(targetValue)
+  }
+  LaunchedEffect(channel) {
+    for (target in channel) {
+      val newTarget = channel.tryReceive().getOrNull() ?: target
+      launch {
+        if (newTarget != animatable.targetValue) {
+          animatable.animateTo(newTarget, latestSpec)
+        }
+      }
+    }
+  }
+  return animatable.asState()
 }
 
 /**
@@ -36,19 +66,11 @@ private class LazyAnimHolder<T, V : AnimationVector>(val initialValue: T) {
 fun rememberLazyAnimatedColor(
   targetValue: Color,
   animationSpec: AnimationSpec<Color>,
-): State<Color> {
-  val holder = remember { LazyAnimHolder<Color, AnimationVector4D>(targetValue) }
-  if (holder.animatable == null && targetValue == holder.initialValue) {
-    return holder.staticState
-  }
-  val animatable = remember { ColorAnimatable(holder.initialValue) }
-  SideEffect { holder.animatable = animatable }
-  val latestSpec by rememberUpdatedState(animationSpec)
-  LaunchedEffect(targetValue) {
-    animatable.animateTo(targetValue, latestSpec)
-  }
-  return animatable.asState()
-}
+): State<Color> = rememberLazyAnimatedValue(
+  targetValue = targetValue,
+  animationSpec = animationSpec,
+  createAnimatable = ::ColorAnimatable,
+)
 
 /**
  * Animates [targetValue] lazily so items that never change value avoid allocating an [Animatable],
@@ -58,19 +80,11 @@ fun rememberLazyAnimatedColor(
 fun rememberLazyAnimatedDp(
   targetValue: Dp,
   animationSpec: AnimationSpec<Dp>,
-): State<Dp> {
-  val holder = remember { LazyAnimHolder<Dp, AnimationVector1D>(targetValue) }
-  if (holder.animatable == null && targetValue == holder.initialValue) {
-    return holder.staticState
-  }
-  val animatable = remember { Animatable(holder.initialValue, Dp.VectorConverter) }
-  SideEffect { holder.animatable = animatable }
-  val latestSpec by rememberUpdatedState(animationSpec)
-  LaunchedEffect(targetValue) {
-    animatable.animateTo(targetValue, latestSpec)
-  }
-  return animatable.asState()
-}
+): State<Dp> = rememberLazyAnimatedValue(
+  targetValue = targetValue,
+  animationSpec = animationSpec,
+  createAnimatable = { initial -> Animatable(initial, Dp.VectorConverter) },
+)
 
 /**
  * Animates [targetValue] lazily so items that never change value avoid allocating an [Animatable],
@@ -80,19 +94,11 @@ fun rememberLazyAnimatedDp(
 fun rememberLazyAnimatedFloat(
   targetValue: Float,
   animationSpec: AnimationSpec<Float>,
-): State<Float> {
-  val holder = remember { LazyAnimHolder<Float, AnimationVector1D>(targetValue) }
-  if (holder.animatable == null && targetValue == holder.initialValue) {
-    return holder.staticState
-  }
-  val animatable = remember { Animatable(holder.initialValue) }
-  SideEffect { holder.animatable = animatable }
-  val latestSpec by rememberUpdatedState(animationSpec)
-  LaunchedEffect(targetValue) {
-    animatable.animateTo(targetValue, latestSpec)
-  }
-  return animatable.asState()
-}
+): State<Float> = rememberLazyAnimatedValue(
+  targetValue = targetValue,
+  animationSpec = animationSpec,
+  createAnimatable = ::Animatable,
+)
 
 /** Draws a cached [shape] outline filled with the color returned by [colorProvider] in Draw phase. */
 internal fun Modifier.drawShapedBackground(
