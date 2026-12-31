@@ -629,42 +629,57 @@ internal constructor(
   private fun detachTrashDirectoryForPurge(trashDir: File): File? {
     val parent = trashDir.parentFile ?: return null
     val stagingDir = File(parent, "${trashDir.name}$PURGING_DIR_MARKER${UUID.randomUUID()}")
-    if (!fileRenamer(trashDir, stagingDir)) return null
     activePurgingDirs.add(stagingDir.name)
-    trashDir.mkdirs()
-    return stagingDir
+    var handedOff = false
+    try {
+      if (!fileRenamer(trashDir, stagingDir)) return null
+      trashDir.mkdirs()
+      handedOff = true
+      return stagingDir
+    } finally {
+      if (!handedOff) {
+        activePurgingDirs.remove(stagingDir.name)
+      }
+    }
   }
 
   private fun stagePartialTrashPurge(trashDir: File, expired: List<TrashEntry>): TrashPurgePlan {
     val parent = trashDir.parentFile
       ?: return TrashPurgePlan(stagedDir = null, fallbackPurged = deleteTrashEntriesInPlace(expired))
     val stagingDir = File(parent, "${trashDir.name}$PURGING_DIR_MARKER${UUID.randomUUID()}")
-    if (!stagingDir.mkdirs()) {
-      return TrashPurgePlan(stagedDir = null, fallbackPurged = deleteTrashEntriesInPlace(expired))
-    }
     activePurgingDirs.add(stagingDir.name)
-    var stagedCount = 0
-    var fallbackPurged = 0
-    for (entry in expired) {
-      val stagedPayload = File(stagingDir, entry.payloadFile.name)
-      val stagedMeta = File(stagingDir, entry.metaFile.name)
-      if (fileRenamer(entry.payloadFile, stagedPayload)) {
-        if (!fileRenamer(entry.metaFile, stagedMeta)) {
-          entry.metaFile.delete()
-        }
-        stagedCount++
-      } else {
-        entry.payloadFile.deleteRecursively()
-        entry.metaFile.delete()
-        fallbackPurged++
+    var handedOff = false
+    try {
+      if (!stagingDir.mkdirs()) {
+        return TrashPurgePlan(stagedDir = null, fallbackPurged = deleteTrashEntriesInPlace(expired))
       }
-    }
-    return if (stagedCount == 0) {
-      activePurgingDirs.remove(stagingDir.name)
-      stagingDir.deleteRecursively()
-      TrashPurgePlan(stagedDir = null, fallbackPurged = fallbackPurged)
-    } else {
-      TrashPurgePlan(stagedDir = stagingDir, fallbackPurged = fallbackPurged, stagedCount = stagedCount)
+      var stagedCount = 0
+      var fallbackPurged = 0
+      for (entry in expired) {
+        val stagedPayload = File(stagingDir, entry.payloadFile.name)
+        val stagedMeta = File(stagingDir, entry.metaFile.name)
+        if (fileRenamer(entry.payloadFile, stagedPayload)) {
+          if (!fileRenamer(entry.metaFile, stagedMeta)) {
+            entry.metaFile.delete()
+          }
+          stagedCount++
+        } else {
+          entry.payloadFile.deleteRecursively()
+          entry.metaFile.delete()
+          fallbackPurged++
+        }
+      }
+      return if (stagedCount == 0) {
+        stagingDir.deleteRecursively()
+        TrashPurgePlan(stagedDir = null, fallbackPurged = fallbackPurged)
+      } else {
+        handedOff = true
+        TrashPurgePlan(stagedDir = stagingDir, fallbackPurged = fallbackPurged, stagedCount = stagedCount)
+      }
+    } finally {
+      if (!handedOff) {
+        activePurgingDirs.remove(stagingDir.name)
+      }
     }
   }
 
@@ -702,8 +717,13 @@ internal constructor(
       file.isDirectory && file.name.startsWith(prefix) && file.name !in activePurgingDirs
     }.orEmpty()
     for (dir in staleDirs) {
-      if (!directoryDeleter(dir)) {
-        logcat(LogPriority.WARN) { "Stale trash staging directory cleanup incomplete: ${dir.name}" }
+      if (!activePurgingDirs.add(dir.name)) continue
+      try {
+        if (dir.exists() && !directoryDeleter(dir)) {
+          logcat(LogPriority.WARN) { "Stale trash staging directory cleanup incomplete: ${dir.name}" }
+        }
+      } finally {
+        activePurgingDirs.remove(dir.name)
       }
     }
   }

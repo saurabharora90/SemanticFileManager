@@ -505,4 +505,178 @@ class FileStorageRepositoryTest {
     assertThat(noRenameRepo.emptyTrash()).isEqualTo(1)
     assertThat(noRenameRepo.listTrashedDocuments()).isEmpty()
   }
+
+  @Test
+  fun purgeExpiredTrash_stagesOnlyExpiredEntriesPreservesUnexpiredAndBlocksConcurrentSweep(): Unit = runBlocking {
+    val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
+    val expiredFile = File(docsDir, "expired.txt").apply { writeText("old") }
+    val expiredFolder = File(storageRoot, "OldFolder").apply { mkdirs() }
+    File(expiredFolder, "nested.txt").writeText("nested old")
+    val freshFile = File(docsDir, "fresh.txt").apply { writeText("keep fresh") }
+
+    val deleteCalls = java.util.concurrent.atomic.AtomicInteger(0)
+    val deleteStarted = CountDownLatch(1)
+    val allowDelete = CountDownLatch(1)
+    val partialRepo = DefaultFileStorageRepository(
+      rootProvider = object : StorageRootProvider {
+        override val externalStorageRoot: File = storageRoot
+        override val trashDirectory: File = trashDir
+      },
+      fileHasher = FileHasher(),
+      imageFingerprinter = object : ImageFingerprinter {
+        override fun fingerprint(file: File): ImageFingerprint? = null
+      },
+      ioContext = Dispatchers.IO,
+      directoryDeleter = { dir ->
+        deleteCalls.incrementAndGet()
+        deleteStarted.countDown()
+        check(allowDelete.await(5, TimeUnit.SECONDS)) { "Timed out waiting to delete partial staging dir" }
+        dir.deleteRecursively()
+      },
+    )
+
+    partialRepo.trashDocument(DocumentId("Documents/expired.txt"), nowEpochMillis = 1_000L)
+    partialRepo.trashDocument(DocumentId("OldFolder"), nowEpochMillis = 2_000L)
+    partialRepo.trashDocument(DocumentId("Documents/fresh.txt"), nowEpochMillis = 9_000L)
+    assertThat(expiredFile.exists()).isFalse()
+    assertThat(freshFile.exists()).isFalse()
+
+    try {
+      val purgeJob = async(Dispatchers.IO) {
+        partialRepo.purgeExpiredTrash(nowEpochMillis = 10_000L, retentionMillis = 5_000L)
+      }
+      assertThat(deleteStarted.await(5, TimeUnit.SECONDS)).isTrue()
+
+      assertThat(partialRepo.listTrashedDocuments().map { it.id })
+        .containsExactly(DocumentId("Documents/fresh.txt"))
+      assertThat(partialRepo.purgeExpiredTrash(nowEpochMillis = 10_000L, retentionMillis = 5_000L)).isEqualTo(0)
+      assertThat(deleteCalls.get()).isEqualTo(1)
+      val scannedPaths = partialRepo.scanDocuments().map { it.id.relativePath }
+      assertThat(scannedPaths.any { ".purging-" in it }).isFalse()
+
+      allowDelete.countDown()
+      assertThat(purgeJob.await()).isEqualTo(2)
+    } finally {
+      allowDelete.countDown()
+    }
+
+    val leftoverStaging = storageRoot.listFiles { file -> file.name.contains(".purging-") }.orEmpty()
+    assertThat(leftoverStaging).isEmpty()
+    assertThat(partialRepo.listTrashedDocuments().map { it.id })
+      .containsExactly(DocumentId("Documents/fresh.txt"))
+    assertThat(partialRepo.restoreDocument(DocumentId("Documents/fresh.txt"))).isTrue()
+    assertThat(freshFile.readText()).isEqualTo("keep fresh")
+  }
+
+  @Test
+  fun purgeExpiredTrash_partialStagingFallsBackPerEntryAndCleansEmptyStagingDir(): Unit = runBlocking {
+    val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
+    val expiredOne = File(docsDir, "expired_1.txt").apply { writeText("old1") }
+    val expiredTwo = File(docsDir, "expired_2.txt").apply { writeText("old2") }
+    val fresh = File(docsDir, "fresh.txt").apply { writeText("keep me") }
+
+    val stagedBinRenames = java.util.concurrent.atomic.AtomicInteger(0)
+    val mixedRepo = DefaultFileStorageRepository(
+      rootProvider = object : StorageRootProvider {
+        override val externalStorageRoot: File = storageRoot
+        override val trashDirectory: File = trashDir
+      },
+      fileHasher = FileHasher(),
+      imageFingerprinter = object : ImageFingerprinter {
+        override fun fingerprint(file: File): ImageFingerprint? = null
+      },
+      ioContext = Dispatchers.Unconfined,
+      fileRenamer = { src, dst ->
+        val isStagingPayload = dst.parentFile?.name?.contains(".purging-") == true && dst.name.endsWith(".bin")
+        if (isStagingPayload && stagedBinRenames.getAndIncrement() >= 1) {
+          false
+        } else {
+          src.renameTo(dst)
+        }
+      },
+    )
+
+    mixedRepo.trashDocument(DocumentId("Documents/expired_1.txt"), nowEpochMillis = 1_000L)
+    mixedRepo.trashDocument(DocumentId("Documents/expired_2.txt"), nowEpochMillis = 2_000L)
+    mixedRepo.trashDocument(DocumentId("Documents/fresh.txt"), nowEpochMillis = 9_000L)
+    assertThat(mixedRepo.purgeExpiredTrash(nowEpochMillis = 10_000L, retentionMillis = 5_000L)).isEqualTo(2)
+    assertThat(stagedBinRenames.get()).isEqualTo(2)
+    assertThat(storageRoot.listFiles { file -> file.name.contains(".purging-") }.orEmpty()).isEmpty()
+    assertThat(expiredOne.exists()).isFalse()
+    assertThat(expiredTwo.exists()).isFalse()
+    assertThat(mixedRepo.listTrashedDocuments().map { it.id })
+      .containsExactly(DocumentId("Documents/fresh.txt"))
+    assertThat(mixedRepo.restoreDocument(DocumentId("Documents/fresh.txt"))).isTrue()
+    assertThat(fresh.readText()).isEqualTo("keep me")
+
+    val allFallbackExpired = File(docsDir, "expired_only.txt").apply { writeText("old only") }
+    val allFallbackRepo = DefaultFileStorageRepository(
+      rootProvider = object : StorageRootProvider {
+        override val externalStorageRoot: File = storageRoot
+        override val trashDirectory: File = trashDir
+      },
+      fileHasher = FileHasher(),
+      imageFingerprinter = object : ImageFingerprinter {
+        override fun fingerprint(file: File): ImageFingerprint? = null
+      },
+      ioContext = Dispatchers.Unconfined,
+      fileRenamer = { src, dst ->
+        if (dst.parentFile?.name?.contains(".purging-") == true) false else src.renameTo(dst)
+      },
+    )
+
+    allFallbackRepo.trashDocument(DocumentId("Documents/expired_only.txt"), nowEpochMillis = 1_000L)
+    allFallbackRepo.trashDocument(DocumentId("Documents/fresh.txt"), nowEpochMillis = 9_000L)
+    assertThat(allFallbackRepo.purgeExpiredTrash(nowEpochMillis = 10_000L, retentionMillis = 5_000L)).isEqualTo(1)
+    assertThat(storageRoot.listFiles { file -> file.name.contains(".purging-") }.orEmpty()).isEmpty()
+    assertThat(allFallbackExpired.exists()).isFalse()
+    assertThat(allFallbackRepo.listTrashedDocuments().map { it.id })
+      .containsExactly(DocumentId("Documents/fresh.txt"))
+    assertThat(allFallbackRepo.restoreDocument(DocumentId("Documents/fresh.txt"))).isTrue()
+    assertThat(fresh.readText()).isEqualTo("keep me")
+  }
+
+  @Test
+  fun sweepStalePurgingDirectories_claimsCandidatesExclusivelyAcrossConcurrentSweeps(): Unit = runBlocking {
+    trashDir.mkdirs()
+    val staleDir = File(storageRoot, ".semantic_file_manager_trash.purging-stale-race").apply { mkdirs() }
+    File(staleDir, "leftover.bin").writeText("stale")
+
+    val deleteCalls = java.util.concurrent.atomic.AtomicInteger(0)
+    val deleteStarted = CountDownLatch(1)
+    val allowDelete = CountDownLatch(1)
+    val raceRepo = DefaultFileStorageRepository(
+      rootProvider = object : StorageRootProvider {
+        override val externalStorageRoot: File = storageRoot
+        override val trashDirectory: File = trashDir
+      },
+      fileHasher = FileHasher(),
+      imageFingerprinter = object : ImageFingerprinter {
+        override fun fingerprint(file: File): ImageFingerprint? = null
+      },
+      ioContext = Dispatchers.IO,
+      directoryDeleter = { dir ->
+        deleteCalls.incrementAndGet()
+        deleteStarted.countDown()
+        check(allowDelete.await(5, TimeUnit.SECONDS)) { "Timed out waiting for stale dir sweep" }
+        dir.deleteRecursively()
+      },
+    )
+
+    try {
+      val firstSweep = async(Dispatchers.IO) { raceRepo.emptyTrash() }
+      assertThat(deleteStarted.await(5, TimeUnit.SECONDS)).isTrue()
+
+      assertThat(raceRepo.emptyTrash()).isEqualTo(0)
+      assertThat(deleteCalls.get()).isEqualTo(1)
+
+      allowDelete.countDown()
+      assertThat(firstSweep.await()).isEqualTo(0)
+    } finally {
+      allowDelete.countDown()
+    }
+
+    assertThat(deleteCalls.get()).isEqualTo(1)
+    assertThat(staleDir.exists()).isFalse()
+  }
 }
