@@ -203,6 +203,7 @@ class InsightNotifier(
           title = plan.calendarTitle,
           dueDateIso = plan.dueDateIso,
           isActivityContext = false,
+          description = plan.calendarDescription,
         ) != null
         if (hasValidDate) {
           val calendarDeepLink = InsightDeepLink(
@@ -211,6 +212,7 @@ class InsightNotifier(
             notificationId = plan.notificationId,
             calendarTitle = plan.calendarTitle,
             calendarDueDateIso = plan.dueDateIso,
+            calendarDescription = plan.calendarDescription,
           )
           val actionPendingIntent = PendingIntent.getActivity(
             context,

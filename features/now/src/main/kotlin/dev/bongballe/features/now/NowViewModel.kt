@@ -13,6 +13,8 @@ import dev.bongballe.libs.base.deriveSourceLabel
 import dev.bongballe.libs.base.formatDueDateMonthDay
 import dev.bongballe.libs.base.formatDuplicateLocationLabels
 import dev.bongballe.libs.base.formatRelativeDuePhrase
+import dev.bongballe.libs.base.isUpcomingDeadline
+import dev.bongballe.libs.base.parseDeadlineDateOrNull
 import dev.bongballe.libs.base.qualifier.WithDispatcherType
 import dev.bongballe.libs.base.qualifier.WithScope
 import dev.bongballe.libs.model.DocumentId
@@ -27,8 +29,9 @@ import dev.zacsweers.metro.ContributesIntoMap
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metrox.viewmodel.ViewModelKey
 import java.io.File
+import java.time.Instant
 import java.time.LocalDate
-import java.time.format.DateTimeParseException
+import java.time.ZoneId
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CoroutineDispatcher
@@ -59,6 +62,7 @@ class NowViewModel internal constructor(
   private val clockMillis: () -> Long,
   autoLoad: Boolean,
   private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+  private val zoneIdProvider: () -> ZoneId = { ZoneId.systemDefault() },
 ) : ViewModel() {
 
   @Inject
@@ -89,6 +93,7 @@ class NowViewModel internal constructor(
 
   private val snackbarIds = AtomicLong(1L)
   private val focusInsightIdFlow = MutableStateFlow<String?>(null)
+  private val currentDayFlow = MutableStateFlow(currentLocalDate())
   private val _uiState = MutableStateFlow(NowUiState(nowEpochMillis = clockMillis()))
   val uiState: StateFlow<NowUiState> = _uiState.asStateFlow()
 
@@ -106,7 +111,8 @@ class NowViewModel internal constructor(
         dossierRepository.observeDossiers(),
         documentCatalogRepository.observeRecentDocuments(limit = RECENT_LIMIT),
         focusInsightIdFlow,
-      ) { insights, dossiers, recentDocs, focusId ->
+        currentDayFlow,
+      ) { insights, dossiers, recentDocs, focusId, _ ->
         DbFeedSnapshot(
           insights = insights,
           dossiers = dossiers,
@@ -140,11 +146,17 @@ class NowViewModel internal constructor(
   }
 
   private suspend fun projectDbFeed(snapshot: DbFeedSnapshot, nowEpochMillis: Long): ProjectedDbFeed {
+    val zoneId = zoneIdProvider()
+    val today = Instant.ofEpochMilli(nowEpochMillis).atZone(zoneId).toLocalDate()
     val activeDeadlines = snapshot.insights
       .filterIsInstance<Insight.Deadline>()
-      .filter { it.status != InsightStatus.DONE && it.status != InsightStatus.DISMISSED }
+      .filter {
+        it.status != InsightStatus.DONE &&
+          it.status != InsightStatus.DISMISSED &&
+          isUpcomingDeadline(it.dueDateIso, today)
+      }
       .sortedWith(
-        compareBy<Insight.Deadline> { parseIsoDateOrNull(it.dueDateIso) ?: LocalDate.MAX }
+        compareBy<Insight.Deadline> { parseDeadlineDateOrNull(it.dueDateIso) ?: LocalDate.MAX }
           .thenBy { it.createdAtEpochMillis },
       )
 
@@ -170,7 +182,7 @@ class NowViewModel internal constructor(
         dueDateIso = deadline.dueDateIso,
         monthShort = monthDay.first,
         dayOfMonth = monthDay.second,
-        relativeDuePhrase = formatRelativeDuePhrase(deadline.dueDateIso, nowEpochMillis) ?: deadline.dueDateIso,
+        relativeDuePhrase = formatRelativeDuePhrase(deadline.dueDateIso, nowEpochMillis, zoneId) ?: deadline.dueDateIso,
         documentId = docId,
         sourceFileName = meta?.displayName ?: docId.relativePath.substringAfterLast('/'),
         sourceType = meta?.type ?: DocumentType.OTHER,
@@ -335,11 +347,15 @@ class NowViewModel internal constructor(
     }
   }
 
-  private fun parseIsoDateOrNull(iso: String): LocalDate? = try {
-    LocalDate.parse(iso)
-  } catch (_: DateTimeParseException) {
-    null
+  fun refreshCurrentDate() {
+    val today = currentLocalDate()
+    if (currentDayFlow.value != today) {
+      currentDayFlow.value = today
+    }
   }
+
+  private fun currentLocalDate(): LocalDate =
+    Instant.ofEpochMilli(clockMillis()).atZone(zoneIdProvider()).toLocalDate()
 
   private data class DbFeedSnapshot(
     val insights: List<Insight>,

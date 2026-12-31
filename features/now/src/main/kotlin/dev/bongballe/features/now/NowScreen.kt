@@ -27,6 +27,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.bongballe.libs.base.openAddToCalendar
 import dev.bongballe.libs.base.openFileNatively
@@ -60,6 +62,10 @@ fun NowScreen(
   val snackbarHostState = remember { SnackbarHostState() }
   val latestOnConsumeFocusRequest by rememberUpdatedState(onConsumeFocusRequest)
 
+  LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+    viewModel.refreshCurrentDate()
+  }
+
   LaunchedEffect(focusRequest?.id) {
     val request = focusRequest ?: return@LaunchedEffect
     viewModel.setFocusInsightId(request.insightId)
@@ -78,7 +84,12 @@ fun NowScreen(
     onOpenSettings = onOpenSettings,
     onScanPhotosNow = viewModel::scanPhotosNow,
     onAddDeadlineToCalendar = { deadline ->
-      val opened = openAddToCalendar(context, deadline.title, deadline.dueDateIso)
+      val opened = openAddToCalendar(
+        context = context,
+        title = deadline.title,
+        dueDateIso = deadline.dueDateIso,
+        description = deadline.contextSnippet,
+      )
       if (opened) {
         viewModel.markDeadlineAddedToCalendar(deadline.insightId, onResolveInsights)
       } else {

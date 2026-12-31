@@ -102,6 +102,7 @@ class NowUiTest {
     }
 
     composeTestRule.onNodeWithText("Offline Verified").assertDoesNotExist()
+    composeTestRule.onNodeWithText("Due Nov 15").assertIsDisplayed()
     composeTestRule.onNodeWithText("Add to calendar").performClick()
     assertThat(calendarClicked).isTrue()
 
@@ -128,6 +129,45 @@ class NowUiTest {
 
     composeTestRule.onNodeWithText("Receipt.jpg").performScrollTo().performClick()
     assertThat(openedDocs).contains(recentDoc)
+  }
+
+  @Test
+  fun deadlineCard_omitsRedundantSubtitleMatchingTitle() {
+    val state = NowUiState(
+      loaded = true,
+      deadlines = listOf(
+        NowDeadlineCardUiModel(
+          insightId = InsightId("deadline:dup-sub"),
+          title = "Payment due",
+          dueDateIso = "2026-11-15",
+          monthShort = "NOV",
+          dayOfMonth = "15",
+          relativeDuePhrase = "In 2 weeks",
+          documentId = DocumentId("Documents/bill.pdf"),
+          sourceFileName = "bill.pdf",
+          sourceType = DocumentType.PDF,
+          contextSnippet = "payment due.",
+          isHighlighted = false,
+        ),
+      ),
+    )
+
+    composeTestRule.setContentWithTheme {
+      NowScreenContent(
+        uiState = state,
+        onOpenSettings = {},
+        onScanPhotosNow = {},
+        onAddDeadlineToCalendar = {},
+        onOpenDocument = {},
+        onDismissDeadline = {},
+        onReviewCleanup = {},
+        onOpenDossier = {},
+        onSeeAllDossiers = {},
+      )
+    }
+
+    composeTestRule.onNodeWithText("Payment due").assertIsDisplayed()
+    composeTestRule.onNodeWithText("payment due.").assertDoesNotExist()
   }
 
   @Test

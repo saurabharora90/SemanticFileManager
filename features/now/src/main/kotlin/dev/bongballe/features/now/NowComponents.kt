@@ -30,6 +30,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.bongballe.libs.base.formatByteSize
 import dev.bongballe.libs.base.formatRelativeDate
+import dev.bongballe.libs.base.isRedundantDeadlineSubtitle
 import dev.bongballe.libs.design.SfmBadgeTone
 import dev.bongballe.libs.design.SfmDeadlineCard
 import dev.bongballe.libs.design.SfmDeadlineCardDefaults
@@ -68,6 +69,9 @@ internal fun NowDeadlineHeroCard(
     title = {
       SfmDeadlineCardDefaults.Title(deadline.title)
     },
+    subtitle = deadline.contextSnippet
+      .takeIf { it.isNotBlank() && !isRedundantDeadlineSubtitle(deadline.title, it) }
+      ?.let { snippet -> { SfmDeadlineCardDefaults.Subtitle(snippet) } },
     dateBadge = {
       SfmDeadlineCardDefaults.DateBadge(
         monthShort = deadline.monthShort,
