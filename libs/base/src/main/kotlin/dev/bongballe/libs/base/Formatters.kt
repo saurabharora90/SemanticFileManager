@@ -107,6 +107,48 @@ fun deriveSourceLabel(relativePath: String): String {
   }
 }
 
+fun formatReadableParentFolder(relativePath: String): String {
+  val normalized = relativePath.replace('\\', '/').trim('/')
+  val parent = normalized.substringBeforeLast('/', "")
+  if (parent.isEmpty()) return "Storage"
+  val parentLower = parent.lowercase(Locale.ROOT)
+  val whatsappMarker = "whatsapp/media"
+  val markerIdx = parentLower.indexOf(whatsappMarker)
+  if (markerIdx >= 0) {
+    val afterMarker = parent.substring(markerIdx + whatsappMarker.length)
+    if (afterMarker.isEmpty()) return "WhatsApp"
+    if (afterMarker.startsWith('/')) {
+      val tail = afterMarker.trim('/')
+      return when {
+        tail.isEmpty() -> "WhatsApp"
+        tail.startsWith("whatsapp", ignoreCase = true) -> tail
+        else -> "WhatsApp/$tail"
+      }
+    }
+  }
+  return when {
+    parent.equals("Download", ignoreCase = true) -> "Downloads"
+    parent.startsWith("Download/", ignoreCase = true) -> "Downloads/${parent.substring("Download/".length)}"
+    else -> parent
+  }
+}
+
+fun formatDuplicateLocationLabels(relativePaths: List<String>): Map<String, String> {
+  val uniquePaths = relativePaths.distinct()
+  val result = LinkedHashMap<String, String>(uniquePaths.size)
+  val groupedByBase = uniquePaths.groupBy { deriveSourceLabel(it) }
+  for ((baseLabel, paths) in groupedByBase) {
+    val distinctParents = paths
+      .map { it.replace('\\', '/').trim('/').substringBeforeLast('/', "").lowercase(Locale.ROOT) }
+      .toSet()
+    val useReadableParent = distinctParents.size > 1
+    for (path in paths) {
+      result[path] = if (useReadableParent) formatReadableParentFolder(path) else baseLabel
+    }
+  }
+  return result
+}
+
 private fun parseIsoDateOrNull(isoDate: String): LocalDate? = try {
   LocalDate.parse(isoDate)
 } catch (e: DateTimeParseException) {

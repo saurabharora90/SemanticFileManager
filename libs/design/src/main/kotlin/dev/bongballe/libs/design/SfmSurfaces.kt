@@ -4,6 +4,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -71,6 +72,7 @@ enum class SfmBadgeTone {
 fun SfmStatusBadge(
   modifier: Modifier = Modifier,
   tone: SfmBadgeTone = SfmBadgeTone.Neutral,
+  onClick: (() -> Unit)? = null,
   content: @Composable RowScope.() -> Unit,
 ) {
   val colors = MaterialTheme.colorScheme
@@ -100,6 +102,7 @@ fun SfmStatusBadge(
     label = "statusBadgeContentColor",
   )
   val border = if (tone == SfmBadgeTone.Outline) BorderStroke(1.dp, colors.outlineVariant) else null
+  val clickModifier = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
 
   Surface(
     modifier = modifier,
@@ -109,7 +112,7 @@ fun SfmStatusBadge(
     border = border,
   ) {
     Row(
-      modifier = Modifier
+      modifier = clickModifier
         .animateContentSize(motion.fastSpatialSpec())
         .padding(horizontal = 10.dp, vertical = 4.dp),
       verticalAlignment = Alignment.CenterVertically,

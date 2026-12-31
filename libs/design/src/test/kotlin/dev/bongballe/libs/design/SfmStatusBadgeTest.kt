@@ -7,10 +7,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.github.takahirom.roborazzi.captureRoboImage
+import com.google.common.truth.Truth.assertThat
 import dev.bongballe.libs.screenshot.BongBalleRoborazziRule
 import dev.bongballe.libs.screenshot.setContentWithTheme
 import org.junit.Rule
@@ -29,6 +32,18 @@ class SfmStatusBadgeTest {
 
   @get:Rule
   val roborazziRule = BongBalleRoborazziRule()
+
+  @Test
+  fun statusBadge_invokesOnClick() {
+    var clicks = 0
+    composeTestRule.setContentWithTheme {
+      SfmStatusBadge(tone = SfmBadgeTone.Error, onClick = { clicks++ }) {
+        Text("Duplicate", style = MaterialTheme.typography.labelSmallEmphasized)
+      }
+    }
+    composeTestRule.onNodeWithText("Duplicate").performClick()
+    assertThat(clicks).isEqualTo(1)
+  }
 
   @Test
   fun all_badge_tones() {
