@@ -94,7 +94,7 @@ class NowViewModel internal constructor(
   private val snackbarIds = AtomicLong(1L)
   private val focusInsightIdFlow = MutableStateFlow<String?>(null)
   private val currentDayFlow = MutableStateFlow(currentLocalDate())
-  private val _uiState = MutableStateFlow(NowUiState(nowEpochMillis = clockMillis()))
+  private val _uiState = MutableStateFlow(NowUiState())
   val uiState: StateFlow<NowUiState> = _uiState.asStateFlow()
 
   init {
@@ -109,14 +109,12 @@ class NowViewModel internal constructor(
       val projectedDbFeed = combine(
         insightRepository.observeInsights(includeDismissed = false),
         dossierRepository.observeDossiers(),
-        documentCatalogRepository.observeRecentDocuments(limit = RECENT_LIMIT),
         focusInsightIdFlow,
         currentDayFlow,
-      ) { insights, dossiers, recentDocs, focusId, _ ->
+      ) { insights, dossiers, focusId, _ ->
         DbFeedSnapshot(
           insights = insights,
           dossiers = dossiers,
-          recentDocs = recentDocs,
           focusId = focusId,
         )
       }.mapLatest { snapshot ->
@@ -133,9 +131,7 @@ class NowViewModel internal constructor(
           deadlines = projected.deadlines,
           storageSavings = projected.storageSavings,
           dossiers = projected.dossiers,
-          recentFiles = projected.recentFiles,
           focusInsightId = projected.focusInsightId,
-          nowEpochMillis = projected.nowEpochMillis,
         )
       }.collect { state ->
         _uiState.update { current ->
@@ -161,20 +157,16 @@ class NowViewModel internal constructor(
       )
 
     val visibleDeadlines = selectVisibleDeadlines(activeDeadlines, snapshot.focusId)
-    val recentById = snapshot.recentDocs.associateBy { it.id }
-    val missingIds = visibleDeadlines
-      .mapNotNull { it.documentIds.firstOrNull() }
-      .filter { it !in recentById }
-      .toSet()
-    val extraMetaById = if (missingIds.isEmpty()) {
+    val deadlineDocIds = visibleDeadlines.mapNotNull { it.documentIds.firstOrNull() }.toSet()
+    val metaById = if (deadlineDocIds.isEmpty()) {
       emptyMap()
     } else {
-      documentCatalogRepository.getMetadataByIds(missingIds)
+      documentCatalogRepository.getMetadataByIds(deadlineDocIds)
     }
 
     val deadlineModels = visibleDeadlines.map { deadline ->
       val docId = deadline.documentIds.first()
-      val meta = recentById[docId] ?: extraMetaById[docId]
+      val meta = metaById[docId]
       val monthDay = formatDueDateMonthDay(deadline.dueDateIso) ?: ("DUE" to "?")
       NowDeadlineCardUiModel(
         insightId = deadline.id,
@@ -217,25 +209,11 @@ class NowViewModel internal constructor(
         )
       }
 
-    val recentModels = snapshot.recentDocs.map { meta ->
-      NowRecentFileUiModel(
-        documentId = meta.id,
-        displayName = meta.displayName,
-        type = meta.type,
-        sizeBytes = meta.sizeBytes,
-        lastModifiedEpochMillis = meta.lastModifiedEpochMillis,
-        sourceLabel = deriveSourceLabel(meta.id.relativePath),
-        file = fileStorage.resolveFile(meta.id),
-      )
-    }
-
     return ProjectedDbFeed(
       deadlines = deadlineModels,
       storageSavings = storageSavings,
       dossiers = dossierModels,
-      recentFiles = recentModels,
       focusInsightId = snapshot.focusId,
-      nowEpochMillis = nowEpochMillis,
     )
   }
 
@@ -357,25 +335,17 @@ class NowViewModel internal constructor(
   private fun currentLocalDate(): LocalDate =
     Instant.ofEpochMilli(clockMillis()).atZone(zoneIdProvider()).toLocalDate()
 
-  private data class DbFeedSnapshot(
-    val insights: List<Insight>,
-    val dossiers: List<Dossier>,
-    val recentDocs: List<DocumentMetadata>,
-    val focusId: String?,
-  )
+  private data class DbFeedSnapshot(val insights: List<Insight>, val dossiers: List<Dossier>, val focusId: String?)
 
   private data class ProjectedDbFeed(
     val deadlines: List<NowDeadlineCardUiModel>,
     val storageSavings: NowStorageSavingsUiModel?,
     val dossiers: List<NowDossierCardUiModel>,
-    val recentFiles: List<NowRecentFileUiModel>,
     val focusInsightId: String?,
-    val nowEpochMillis: Long,
   )
 
   private companion object {
     const val LOG_TAG = "NowViewModel"
-    const val RECENT_LIMIT = 8
     const val MAX_VISIBLE_DEADLINES = 5
     const val MAX_VISIBLE_DOSSIERS = 6
     const val FALLBACK_SAVINGS_INSIGHT_ID = "savings:global"

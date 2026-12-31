@@ -1324,40 +1324,16 @@ class DocumentIndexPipelineTest {
   }
 
   @Test
-  fun documentCatalog_observesRecentNonTrashedAndFetchesMetadataByIds(): Unit = runBlocking {
+  fun documentCatalog_fetchesMetadataByIds(): Unit = runBlocking {
     val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
     File(docsDir, "older.txt").writeText("Older notes.")
     File(docsDir, "newer.txt").writeText("Newer notes.")
     indexer.sync(nowEpochMillis = 1_000L)
 
     val olderId = DocumentId("Documents/older.txt")
-    val newerId = DocumentId("Documents/newer.txt")
-    val olderMeta = checkNotNull(store.getDocument(olderId)?.metadata)
-    val newerMeta = checkNotNull(store.getDocument(newerId)?.metadata)
-    store.upsertDocument(
-      IndexedDocument(olderMeta.copy(lastModifiedEpochMillis = 1_000L), null),
-      emptyList(),
-    )
-    store.upsertDocument(
-      IndexedDocument(newerMeta.copy(lastModifiedEpochMillis = 5_000L, trashedAtEpochMillis = null), null),
-      emptyList(),
-    )
-
     val catalogRepo = DefaultDocumentCatalogRepository(store = store, ioContext = Dispatchers.Unconfined)
-    val recent = catalogRepo.observeRecentDocuments(limit = 5).first()
-    assertThat(recent.map { it.id }).containsExactly(newerId, olderId).inOrder()
-    assertThat(catalogRepo.observeRecentDocuments(limit = 1).first().map { it.id }).containsExactly(newerId)
-
     val byIds = catalogRepo.getMetadataByIds(setOf(olderId, DocumentId("Documents/missing.txt")))
     assertThat(byIds.keys).containsExactly(olderId)
-
-    // Trashed documents are excluded from recent activity.
-    store.upsertDocument(
-      IndexedDocument(newerMeta.copy(lastModifiedEpochMillis = 6_000L, trashedAtEpochMillis = 6_000L), null),
-      emptyList(),
-    )
-    assertThat(catalogRepo.observeRecentDocuments(limit = 5).first().map { it.id })
-      .containsExactly(olderId)
   }
 
   @Test
@@ -1499,5 +1475,29 @@ class DocumentIndexPipelineTest {
     assertThat(restored.duplicateGroupCount).isEqualTo(1)
     assertThat(restored.staleFileCount).isEqualTo(0)
     assertThat(restored.documentIds).containsExactly(keepId, copyId)
+  }
+
+  @Test
+  fun sync_reportsIsInitialIndexOnlyOnFirstRunAndAfterWipe(): Unit = runBlocking {
+    val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
+    File(docsDir, "lease.txt").writeText("Apartment lease expires on 2027-06-30.")
+
+    val initial = indexer.sync(nowEpochMillis = 1_000L)
+    assertThat(initial.isInitialIndex).isTrue()
+    assertThat(initial.indexedCount).isEqualTo(1)
+
+    val noOp = indexer.sync(nowEpochMillis = 2_000L)
+    assertThat(noOp.isInitialIndex).isFalse()
+    assertThat(noOp.indexedCount).isEqualTo(0)
+
+    File(docsDir, "receipt.txt").writeText("Grocery store receipt total 54.10.")
+    val incremental = indexer.sync(nowEpochMillis = 3_000L)
+    assertThat(incremental.isInitialIndex).isFalse()
+    assertThat(incremental.indexedCount).isEqualTo(1)
+
+    indexer.wipeIndex()
+    val afterWipe = indexer.sync(nowEpochMillis = 4_000L)
+    assertThat(afterWipe.isInitialIndex).isTrue()
+    assertThat(afterWipe.indexedCount).isEqualTo(2)
   }
 }

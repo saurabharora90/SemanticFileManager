@@ -203,6 +203,8 @@ internal constructor(
     var passes = 0
     var passSyncMode = syncMode
     var lastResult: IndexProgress.Completed
+    var anyPassWasInitial = false
+    var totalIndexed = 0
     while (true) {
       coroutineContext.ensureActive()
       pendingResyncMode.set(null)
@@ -218,11 +220,20 @@ internal constructor(
         ocrEnabled = passOcrEnabled,
         onProgress = onProgress,
       )
+      if (lastResult.isInitialIndex) anyPassWasInitial = true
+      totalIndexed += lastResult.indexedCount
       val queuedMode = pendingResyncMode.getAndSet(null)
       if (queuedMode == null || passes >= MAX_COALESCED_PASSES) break
       passSyncMode = if (queuedMode == IndexSyncMode.FULL) IndexSyncMode.FULL else syncMode
     }
-    return lastResult
+    return if (anyPassWasInitial && !lastResult.isInitialIndex) {
+      lastResult.copy(
+        isInitialIndex = true,
+        indexedCount = maxOf(lastResult.indexedCount, totalIndexed),
+      )
+    } else {
+      lastResult
+    }
   }
 
   @Suppress("TooGenericExceptionCaught")
@@ -240,6 +251,7 @@ internal constructor(
     try {
       emitProgress(IndexProgress.Scanning(discoveredCount = 0), onProgress)
       val existingFingerprint = store.readFingerprint()
+      val isInitialIndex = existingFingerprint == null
 
       // Resolve active embedder backend BEFORE comparing or mutating IndexFingerprint.
       val descriptor = resolveEmbedderDescriptor(existingFingerprint)
@@ -398,6 +410,7 @@ internal constructor(
         removedCount = removedIds.size,
         deferredCameraCount = counts.first,
         pendingOcrModelCount = counts.second,
+        isInitialIndex = isInitialIndex,
       )
       emitProgress(completed, onProgress)
       logcat(LogPriority.INFO) {

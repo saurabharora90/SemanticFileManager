@@ -33,8 +33,6 @@ import dev.bongballe.libs.base.openAddToCalendar
 import dev.bongballe.libs.base.openFileNatively
 import dev.bongballe.libs.design.SfmEmptyStateCard
 import dev.bongballe.libs.design.SfmNestedScaffold
-import dev.bongballe.libs.design.SfmSectionHeader
-import dev.bongballe.libs.design.SfmSectionHeaderDefaults
 import dev.bongballe.libs.design.SfmSnackbarHost
 import dev.bongballe.libs.design.SfmTopBar
 import dev.bongballe.libs.design.SfmTopBarDefaults
@@ -50,6 +48,9 @@ fun NowScreen(
   onReviewCleanup: () -> Unit,
   onOpenDossier: (String) -> Unit,
   onSeeAllDossiers: () -> Unit,
+  onExploreFiles: () -> Unit,
+  notificationsEnabled: Boolean,
+  onEnableNotifications: () -> Unit,
   modifier: Modifier = Modifier,
   focusRequest: NowFocusRequest? = null,
   onConsumeFocusRequest: () -> Unit = {},
@@ -110,6 +111,9 @@ fun NowScreen(
     onReviewCleanup = onReviewCleanup,
     onOpenDossier = onOpenDossier,
     onSeeAllDossiers = onSeeAllDossiers,
+    notificationsEnabled = notificationsEnabled,
+    onEnableNotifications = onEnableNotifications,
+    onExploreFiles = onExploreFiles,
     modifier = modifier,
   )
 }
@@ -126,6 +130,9 @@ internal fun NowScreenContent(
   onOpenDossier: (String) -> Unit,
   onSeeAllDossiers: () -> Unit,
   modifier: Modifier = Modifier,
+  notificationsEnabled: Boolean = true,
+  onEnableNotifications: () -> Unit = {},
+  onExploreFiles: () -> Unit = {},
   snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
 ) {
   val colors = MaterialTheme.colorScheme
@@ -213,17 +220,12 @@ internal fun NowScreenContent(
         }
       }
 
-      if (uiState.recentFiles.isNotEmpty()) {
-        item(key = "recent_header") {
-          SfmSectionHeader(
-            title = { SfmSectionHeaderDefaults.Title("Recent activity") },
-          )
-        }
-        items(uiState.recentFiles, key = { "recent:${it.documentId.relativePath}" }) { item ->
-          NowRecentActivityRow(
-            item = item,
-            nowEpochMillis = uiState.nowEpochMillis,
-            onClick = { onOpenDocument(item.documentId) },
+      if (uiState.showIndexingEmptyState) {
+        item(key = "now_indexing_empty") {
+          NowIndexingEmptyStateCard(
+            notificationsEnabled = notificationsEnabled,
+            onEnableNotifications = onEnableNotifications,
+            onExploreFiles = onExploreFiles,
           )
         }
       }
@@ -244,7 +246,7 @@ internal fun NowScreenContent(
             },
             subtitle = {
               Text(
-                text = "Deadlines, duplicate cleanup cards, and recent files will appear here " +
+                text = "Deadlines, duplicate cleanup cards, and collections will appear here " +
                   "as your local index updates.",
                 style = typography.bodyMedium,
                 color = colors.onSurfaceVariant,

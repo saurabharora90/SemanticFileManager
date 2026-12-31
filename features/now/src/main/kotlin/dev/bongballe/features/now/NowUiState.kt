@@ -37,16 +37,6 @@ data class NowDossierCardUiModel(
   val hasActiveAlert: Boolean,
 )
 
-data class NowRecentFileUiModel(
-  val documentId: DocumentId,
-  val displayName: String,
-  val type: DocumentType,
-  val sizeBytes: Long,
-  val lastModifiedEpochMillis: Long,
-  val sourceLabel: String,
-  val file: java.io.File? = null,
-)
-
 data class NowSnackbarEvent(val id: Long, val text: String)
 
 data class NowFocusRequest(val id: Long, val insightId: String?)
@@ -57,10 +47,8 @@ data class NowUiState(
   val deadlines: List<NowDeadlineCardUiModel> = emptyList(),
   val storageSavings: NowStorageSavingsUiModel? = null,
   val dossiers: List<NowDossierCardUiModel> = emptyList(),
-  val recentFiles: List<NowRecentFileUiModel> = emptyList(),
   val focusInsightId: String? = null,
   val snackbarEvent: NowSnackbarEvent? = null,
-  val nowEpochMillis: Long = 0L,
 ) {
   val hasPinnedDossiers: Boolean
     get() = dossiers.any { it.isPinned }
@@ -68,8 +56,12 @@ data class NowUiState(
   val hasFeedContent: Boolean
     get() = deadlines.isNotEmpty() ||
       storageSavings != null ||
-      dossiers.isNotEmpty() ||
-      recentFiles.isNotEmpty()
+      dossiers.isNotEmpty()
+
+  val showIndexingEmptyState: Boolean
+    get() = loaded &&
+      !hasFeedContent &&
+      (indexProgress is IndexProgress.Scanning || indexProgress is IndexProgress.Indexing)
 
   val showIndexStatusCard: Boolean
     get() = when (val progress = indexProgress) {
@@ -88,6 +80,5 @@ data class NowUiState(
   val showEmptyState: Boolean
     get() = loaded &&
       !hasFeedContent &&
-      indexProgress !is IndexProgress.Scanning &&
-      indexProgress !is IndexProgress.Indexing
+      !showIndexingEmptyState
 }

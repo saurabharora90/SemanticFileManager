@@ -12,6 +12,7 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import dev.bongballe.data.index.DossierRepository
 import dev.bongballe.data.index.InsightRepository
 import dev.bongballe.data.preferences.UserPreferencesRepository
 import dev.bongballe.libs.base.DispatcherType
@@ -38,6 +39,7 @@ import logcat.logcat
 class InsightNotifier(
   private val context: Context,
   private val insightRepository: InsightRepository,
+  private val dossierRepository: DossierRepository,
   private val userPreferencesRepository: UserPreferencesRepository,
   @WithDispatcherType(DispatcherType.IO) private val ioContext: CoroutineContext,
   @WithScope(AppScope::class) private val appScope: CoroutineScope,
@@ -76,6 +78,49 @@ class InsightNotifier(
     }
     logcat(LOG_TAG, LogPriority.INFO) { "Published proactive insight notifications: count=$posted" }
     posted
+  }
+
+  override suspend fun publishIndexingComplete(): Boolean = withContext(ioContext) {
+    if (!hasNotificationPermission()) {
+      logcat(LOG_TAG, LogPriority.DEBUG) {
+        "Skipping indexing complete notification: notifications not enabled"
+      }
+      return@withContext false
+    }
+
+    val dossierCount = dossierRepository.observeDossiers().first().size
+    ensureChannels()
+    val body = if (dossierCount > 0) {
+      val noun = if (dossierCount == 1) "collection" else "collections"
+      "Organized into $dossierCount $noun. Open Now to explore your insights."
+    } else {
+      "Your local files are indexed and ready. Open Now to explore."
+    }
+    val deepLink = InsightDeepLink(
+      target = InsightDeepLinkTarget.NOW,
+      notificationId = InsightNotificationPlanner.INDEX_COMPLETE_NOTIFICATION_ID,
+    )
+    val contentPendingIntent = PendingIntent.getActivity(
+      context,
+      InsightNotificationPlanner.INDEX_COMPLETE_NOTIFICATION_ID,
+      InsightDeepLinkCodec.createActivityIntent(context, deepLink),
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+    val notification = NotificationCompat.Builder(context, InsightNotificationPlanner.CHANNEL_INDEX_COMPLETE)
+      .setSmallIcon(R.drawable.ic_now_filled)
+      .setContentTitle("Indexing complete")
+      .setContentText(body)
+      .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+      .setAutoCancel(true)
+      .setContentIntent(contentPendingIntent)
+      .build()
+    postNotification(
+      manager = NotificationManagerCompat.from(context),
+      notificationId = InsightNotificationPlanner.INDEX_COMPLETE_NOTIFICATION_ID,
+      notification = notification,
+    )
+    logcat(LOG_TAG, LogPriority.INFO) { "Published indexing complete notification: dossiers=$dossierCount" }
+    true
   }
 
   override fun cancelNotification(notificationId: Int) {
@@ -152,6 +197,13 @@ class InsightNotifier(
         NotificationManager.IMPORTANCE_LOW,
       ).apply {
         description = "Weekly summary of reclaimable storage and untouched large files."
+      },
+      NotificationChannel(
+        InsightNotificationPlanner.CHANNEL_INDEX_COMPLETE,
+        "Indexing updates",
+        NotificationManager.IMPORTANCE_DEFAULT,
+      ).apply {
+        description = "Lets you know when document indexing finishes."
       },
     )
     manager.createNotificationChannels(channels)

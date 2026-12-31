@@ -67,8 +67,10 @@ Touch exploration (TalkBack) keeps the dock expanded.
        large/stale file count, keep-best default, and 1-tap `Move others to Trash` (with Undo snackbar).
   2. **Pinned Collections Strip:** Horizontal scroll of top/pinned Collections named dynamically
      from each cluster's contents via c-TF-IDF (or user-renamed labels) showing file count + alert dot.
-  3. **Recent Activity:** Clean list of newly indexed documents and images with path-derived source
-     badges (`WhatsApp`, `Telegram`, `Screenshots`, top-level folder name, or `Storage`).
+  3. **Indexing Waiting State:** While scanning or indexing runs with no insights or collections yet,
+     `Now` shows the indexing status card and a waiting card explaining that insights appear once
+     indexing completes, with notification status (or an enable hook) and a nudge to explore the
+     `Files` tab.
 
 ### 3.2 `Files`: The Power File Manager (Lens-Based)
 *Purpose: Fast, full-control browsing and file operations across primary shared storage.*

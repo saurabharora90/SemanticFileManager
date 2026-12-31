@@ -436,9 +436,6 @@ internal class ObjectBoxIndexStore private constructor(
       next
     }
 
-  override fun observeRecentDocuments(limit: Int): Flow<List<DocumentMetadata>> =
-    observeEntity(DocumentEntity::class.java) { readRecentDocumentsFromDb(limit) }
-
   override fun getDocumentMetadataByIds(ids: Set<DocumentId>): Map<DocumentId, DocumentMetadata> {
     if (ids.isEmpty()) return emptyMap()
     val paths = ids.map { it.relativePath }.toTypedArray()
@@ -452,21 +449,6 @@ internal class ObjectBoxIndexStore private constructor(
       metadataJsons.asSequence()
         .map { json.decodeFromString<DocumentMetadata>(it) }
         .associateBy { it.id }
-    }
-  }
-
-  private fun readRecentDocumentsFromDb(limit: Int): List<DocumentMetadata> {
-    val safeLimit = limit.coerceAtLeast(0)
-    if (safeLimit == 0) return emptyList()
-    return boxStore.callInReadTx {
-      val entities = documentBox
-        .query(DocumentEntity_.isTrashed.equal(false))
-        .orderDesc(DocumentEntity_.lastModifiedEpochMillis)
-        .build()
-        .use { query ->
-          query.find(0L, safeLimit.toLong())
-        }
-      entities.map { json.decodeFromString<DocumentMetadata>(it.metadataJson) }
     }
   }
 
