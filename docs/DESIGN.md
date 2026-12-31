@@ -36,10 +36,9 @@ the entire app lives inside **two primary destinations** plus **one persistent f
 |   Active Surface: "Now"  OR  "Files"        |
 |                                             |
 |                                             |
-| +-----------------------------------------+ |
-| |  Search or ask your files...      [*]   | |  <-- Persistent Floating Command Pill
-| +-----------------------------------------+ |
-|         [  Now  ]         [  Files  ]       |  <-- Clean 2-Destination Bottom Nav
+| +-------------------+ +-------------------+ |
+| | [ Now ] [ Files ] | | Search / Ask  [*] | |  <-- Single-Row Floating Dock
+| +-------------------+ +-------------------+ |
 +---------------------------------------------+
 ```
 
@@ -68,11 +67,12 @@ surfaces cleanly.
 *Purpose: Fast, full-control browsing and file operations across primary shared storage.*
 
 Instead of extra bottom tabs, `Files` uses a **horizontal Lens Chip Bar** directly beneath the top
-header:
+header (which collapses smoothly on scroll via an `enterAlways` nested scroll header, keeping the
+navigation strip pinned):
 - **V1 Lenses:**
-  - `Folders`: Full primary storage hierarchy (skipping `Android/data`, `Android/obb`, and hidden dot-prefixed entries).
+  - `Folders`: Full primary storage hierarchy (skipping `Android/data`, `Android/obb`, and hidden dot-prefixed entries). Shows a scrollable **Internal storage** summary card (`free`, `used of total`, progress bar) at root and a full-width sliding breadcrumb pill with a pinned home button and edge fade masks. Drilling into any subfolder enters **Subfolder focus mode**: the Lens chips and bottom dock hide in favor of a compact `[<-] [Folder Name] [View | Sort]` bar plus the breadcrumb pill. List rows sit in tighter, grouped Material 3 Expressive segmented containers.
   - `Dossiers`: Living Dossiers (zero-move virtual binders grouped by embeddings or TF-IDF fallback). Tapping a Dossier opens its header (active deadlines + duplicate count) and all member files across folders.
-  - `Types`: `PDFs`, `Images`, `Word Docs`, `Text`, `Large Files`.
+  - `Types`: `PDFs`, `Images`, `Word Docs`, `Text`, `Large Files`, headed by the same **Internal storage** summary card with `% used` footer.
   - `Trash`: Undoable soft-deleted files and folders with 30-day retention countdown and 1-tap Restore.
 - **V4 addition:** Adds a single biometric-locked `Vault` chip to the lens bar.
 - **Safe deletion:** `:features:files` delete dialogs read **"Move to Trash"** (*"It can be restored for 30 days."*) and route both files and folders through `FileStorageRepository.trashDocument()`.

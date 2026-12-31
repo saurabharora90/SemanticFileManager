@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.isToggleable
@@ -12,6 +13,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.github.takahirom.roborazzi.captureRoboImage
@@ -139,5 +141,35 @@ class SfmGroupedListTest {
     }
 
     composeTestRule.onRoot().captureRoboImage()
+  }
+
+  @Test
+  fun itemShape_roundsOuterEdgesOnly() {
+    val density = Density(density = 1f)
+    val size = Size(width = 100f, height = 60f)
+
+    val single = SfmGroupedCardDefaults.itemShape(index = 0, count = 1, outerCorner = 20.dp, innerCorner = 4.dp)
+    assertThat(single.topStart.toPx(size, density)).isEqualTo(20f)
+    assertThat(single.topEnd.toPx(size, density)).isEqualTo(20f)
+    assertThat(single.bottomStart.toPx(size, density)).isEqualTo(20f)
+    assertThat(single.bottomEnd.toPx(size, density)).isEqualTo(20f)
+
+    val first = SfmGroupedCardDefaults.itemShape(index = 0, count = 3, outerCorner = 20.dp, innerCorner = 4.dp)
+    assertThat(first.topStart.toPx(size, density)).isEqualTo(20f)
+    assertThat(first.topEnd.toPx(size, density)).isEqualTo(20f)
+    assertThat(first.bottomStart.toPx(size, density)).isEqualTo(4f)
+    assertThat(first.bottomEnd.toPx(size, density)).isEqualTo(4f)
+
+    val middle = SfmGroupedCardDefaults.itemShape(index = 1, count = 3, outerCorner = 20.dp, innerCorner = 4.dp)
+    assertThat(middle.topStart.toPx(size, density)).isEqualTo(4f)
+    assertThat(middle.topEnd.toPx(size, density)).isEqualTo(4f)
+    assertThat(middle.bottomStart.toPx(size, density)).isEqualTo(4f)
+    assertThat(middle.bottomEnd.toPx(size, density)).isEqualTo(4f)
+
+    val last = SfmGroupedCardDefaults.itemShape(index = 2, count = 3, outerCorner = 20.dp, innerCorner = 4.dp)
+    assertThat(last.topStart.toPx(size, density)).isEqualTo(4f)
+    assertThat(last.topEnd.toPx(size, density)).isEqualTo(4f)
+    assertThat(last.bottomStart.toPx(size, density)).isEqualTo(20f)
+    assertThat(last.bottomEnd.toPx(size, density)).isEqualTo(20f)
   }
 }

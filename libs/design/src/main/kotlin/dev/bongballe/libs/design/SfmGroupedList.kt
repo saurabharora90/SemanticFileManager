@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
@@ -53,6 +54,28 @@ fun SfmGroupedCard(
 
 /** Default slot composables for [SfmGroupedCard]. */
 object SfmGroupedCardDefaults {
+  fun itemShape(
+    index: Int,
+    count: Int,
+    outerCorner: Dp = 20.dp,
+    innerCorner: Dp = 4.dp,
+  ): RoundedCornerShape = when {
+    count <= 1 -> RoundedCornerShape(outerCorner)
+    index == 0 -> RoundedCornerShape(
+      topStart = outerCorner,
+      topEnd = outerCorner,
+      bottomStart = innerCorner,
+      bottomEnd = innerCorner,
+    )
+    index == count - 1 -> RoundedCornerShape(
+      topStart = innerCorner,
+      topEnd = innerCorner,
+      bottomStart = outerCorner,
+      bottomEnd = outerCorner,
+    )
+    else -> RoundedCornerShape(innerCorner)
+  }
+
   @Composable
   fun Divider(
     modifier: Modifier = Modifier,

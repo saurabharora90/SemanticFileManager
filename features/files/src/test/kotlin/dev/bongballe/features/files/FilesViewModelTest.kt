@@ -114,7 +114,12 @@ class FilesViewModelTest {
     ioDispatcher = Dispatchers.Unconfined,
     appScope = appScope,
     clockMillis = { nowMillis },
-    availableBytesProvider = { 42L * 1_024L * 1_024L * 1_024L },
+    storageSummaryProvider = {
+      StorageSummary(
+        freeBytes = 42L * 1_024L * 1_024L * 1_024L,
+        totalBytes = 128L * 1_024L * 1_024L * 1_024L,
+      )
+    },
     indexSyncTrigger = object : IndexSyncTrigger {
       override fun requestImmediateSync() {
         syncTriggerCount++
@@ -134,15 +139,20 @@ class FilesViewModelTest {
 
     val rootState = vm.uiState.value
     assertThat(rootState.isAtStorageRoot).isTrue()
+    assertThat(rootState.isSubfolderFocus).isFalse()
+    assertThat(rootState.shouldSuppressBottomChrome).isFalse()
     assertThat(rootState.folders.map { it.name }).doesNotContain(".semantic_file_manager_trash")
     assertThat(rootState.folders.map { it.name }).containsExactly("Documents", "Download", "Pictures")
-    assertThat(rootState.freeSpaceLabel).isEqualTo("42.0 GB free")
+    assertThat(rootState.storageSummary?.freeLabel).isEqualTo("42.0 GB free")
+    assertThat(rootState.storageSummary?.usageLabel).isEqualTo("86.0 GB used of 128.0 GB")
 
     vm.navigateToDirectory(File(storageRoot, "Download"))
     settle()
 
     val downloadState = vm.uiState.value
     assertThat(downloadState.isAtStorageRoot).isFalse()
+    assertThat(downloadState.isSubfolderFocus).isTrue()
+    assertThat(downloadState.shouldSuppressBottomChrome).isTrue()
     assertThat(downloadState.breadcrumbs.map { it.label }).containsExactly("Internal storage", "Download").inOrder()
     assertThat(downloadState.folders.map { it.name }).containsExactly("Tax Returns")
     assertThat(downloadState.files.map { it.name })
@@ -152,6 +162,8 @@ class FilesViewModelTest {
     assertThat(vm.navigateUp()).isTrue()
     settle()
     assertThat(vm.uiState.value.isAtStorageRoot).isTrue()
+    assertThat(vm.uiState.value.isSubfolderFocus).isFalse()
+    assertThat(vm.uiState.value.shouldSuppressBottomChrome).isFalse()
     assertThat(vm.navigateUp()).isFalse()
   }
 

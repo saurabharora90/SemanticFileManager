@@ -32,6 +32,7 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.core.graphics.createBitmap
@@ -502,9 +503,123 @@ class FilesUiTest {
     }
   }
 
+  @Test
+  fun filesContent_rootShowsStorageSummaryCardAndLensChips() {
+    composeTestRule.setContentWithTheme {
+      TestFilesHost(initialState = sampleFilesUiState(isAtStorageRoot = true))
+    }
+
+    composeTestRule.onNodeWithText("85.2 GB used of 128.0 GB").assertIsDisplayed()
+    composeTestRule.onNodeWithText("42.8 GB free").assertIsDisplayed()
+    composeTestRule.onNode(hasText("Folders") and hasClickAction()).assertIsDisplayed()
+    composeTestRule.onNodeWithText("Dossiers").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Types").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Trash").assertIsDisplayed()
+  }
+
+  @Test
+  fun filesContent_subfolderFocusHidesLensChipsShowsBreadcrumbEndAndTopBarSort() {
+    var navigatedUp = 0
+    var breadcrumbClicked: File? = null
+    var selectedSort: FilesSortOrder? = null
+    val root = File("/storage/emulated/0")
+    val dcim = File(root, "DCIM")
+    val camera = File(dcim, "GPS Map Camera")
+    val site2 = File(camera, "Site 2")
+    val state = sampleFilesUiState(
+      isAtStorageRoot = false,
+      currentDirectory = site2,
+      breadcrumbs = listOf(
+        BreadcrumbSegment("Internal storage", root),
+        BreadcrumbSegment("DCIM", dcim),
+        BreadcrumbSegment("GPS Map Camera", camera),
+        BreadcrumbSegment("Site 2", site2),
+      ),
+    )
+
+    composeTestRule.setContentWithTheme {
+      TestFilesHost(
+        initialState = state,
+        onNavigateUp = { navigatedUp++ },
+        onBreadcrumbClick = { breadcrumbClicked = it },
+        onSortSelect = { selectedSort = it },
+      )
+    }
+
+    composeTestRule.onNodeWithText("Dossiers").assertDoesNotExist()
+    composeTestRule.onNodeWithText("Types").assertDoesNotExist()
+    composeTestRule.onNodeWithText("85.2 GB used of 128.0 GB").assertDoesNotExist()
+
+    val inHorizontalScroll = androidx.compose.ui.test.hasAnyAncestor(
+      SemanticsMatcher.keyIsDefined(SemanticsProperties.HorizontalScrollAxisRange),
+    )
+    composeTestRule.onNode(hasText("Site 2") and inHorizontalScroll).assertIsDisplayed()
+    composeTestRule.onNode(hasText("Site 2") and !inHorizontalScroll).assertIsDisplayed()
+
+    composeTestRule.onNodeWithContentDescription("Sort by Name").performClick()
+    composeTestRule.onNodeWithText("Largest").performClick()
+    assertThat(selectedSort).isEqualTo(FilesSortOrder.LARGEST)
+
+    composeTestRule.onNodeWithContentDescription("Parent folder").performClick()
+    assertThat(navigatedUp).isEqualTo(1)
+
+    composeTestRule.onNodeWithContentDescription("Internal storage root").performClick()
+    assertThat(breadcrumbClicked).isEqualTo(root)
+  }
+
+  @Test
+  fun filesContent_typesLensShowsStorageSummaryWithPercentFooter() {
+    composeTestRule.setContentWithTheme {
+      TestFilesHost(initialState = sampleFilesUiState(activeLens = FilesLens.TYPES))
+    }
+
+    composeTestRule.onNodeWithText("85.2 GB used of 128.0 GB").assertIsDisplayed()
+    composeTestRule.onNodeWithText("42.8 GB free").assertIsDisplayed()
+    composeTestRule.onNodeWithText("67% used").assertIsDisplayed()
+    composeTestRule.onNodeWithText("File types").assertIsDisplayed()
+  }
+
+  @Test
+  fun filesContent_scrollingDownCollapsesTopHeaderWhileKeepingBreadcrumbPinned() {
+    val manyFiles = (1..25).map { index ->
+      FileEntryItem(
+        file = File("/storage/emulated/0/Document_$index.pdf"),
+        documentId = DocumentId("Document_$index.pdf"),
+        name = "Document_$index.pdf",
+        isDirectory = false,
+        documentType = DocumentType.PDF,
+        sizeBytes = index * 100_000L,
+        childCount = null,
+        lastModifiedEpochMillis = TEST_NOW_MILLIS,
+        parentLabel = "Internal storage",
+        relativePath = "Document_$index.pdf",
+      )
+    }
+    val state = sampleFilesUiState(isAtStorageRoot = true).copy(
+      folders = emptyList(),
+      files = manyFiles,
+    )
+
+    composeTestRule.setContentWithTheme {
+      TestFilesHost(initialState = state)
+    }
+
+    val homeBefore = composeTestRule.onNodeWithContentDescription("Internal storage root").getBoundsInRoot()
+    composeTestRule.onNode(
+      hasScrollAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange),
+    ).performTouchInput { swipeUp() }
+    composeTestRule.waitForIdle()
+
+    val homeAfter = composeTestRule.onNodeWithContentDescription("Internal storage root").getBoundsInRoot()
+    assertThat(homeAfter.top.value).isLessThan(homeBefore.top.value)
+    composeTestRule.onNodeWithContentDescription("Internal storage root").assertIsDisplayed()
+  }
+
   @Composable
   private fun TestFilesHost(
     initialState: FilesUiState = sampleFilesUiState(),
+    onNavigateUp: () -> Unit = {},
+    onBreadcrumbClick: (File) -> Unit = {},
     onTrash: (FileEntryItem) -> Unit = {},
     onRename: (String) -> Unit = {},
     onEmptyTrash: () -> Unit = {},
@@ -530,7 +645,8 @@ class FilesUiTest {
         onSortSelect(order)
         state = state.copy(sortOrder = order)
       },
-      onBreadcrumbClick = {},
+      onBreadcrumbClick = onBreadcrumbClick,
+      onNavigateUp = onNavigateUp,
       onFolderClick = { folder ->
         if (state.isSelectionMode) {
           val next = if (folder.relativePath in state.selectedPaths) {
