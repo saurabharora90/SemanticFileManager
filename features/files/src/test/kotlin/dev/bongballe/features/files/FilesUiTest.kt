@@ -99,6 +99,12 @@ class FilesUiTest {
     composeTestRule.onNodeWithText("Tax Returns").assertIsDisplayed()
     composeTestRule.onNodeWithText("Due in 12d").assertIsDisplayed()
     composeTestRule.onNodeWithText("Duplicate").assertIsDisplayed()
+    composeTestRule.onNodeWithContentDescription("Switch to list view").assertIsDisplayed()
+    composeTestRule.onNodeWithContentDescription("More actions for PayStub_Dec2026.pdf").assertDoesNotExist()
+
+    composeTestRule.onNodeWithContentDescription("Switch to list view").performClick()
+    composeTestRule.onNodeWithContentDescription("Switch to grid view").assertIsDisplayed()
+    composeTestRule.onNodeWithContentDescription("More actions for PayStub_Dec2026.pdf").assertIsDisplayed()
 
     composeTestRule.onNodeWithContentDescription("Switch to grid view").performClick()
     composeTestRule.onNodeWithContentDescription("Switch to list view").assertIsDisplayed()
@@ -143,7 +149,10 @@ class FilesUiTest {
     var trashedItem: FileEntryItem? = null
 
     composeTestRule.setContentWithTheme {
-      TestFilesHost(onTrash = { trashedItem = it })
+      TestFilesHost(
+        initialState = sampleFilesUiState(viewMode = FilesViewMode.LIST),
+        onTrash = { trashedItem = it },
+      )
     }
 
     composeTestRule.onNodeWithContentDescription("More actions for Tax Returns").performClick()
@@ -208,7 +217,7 @@ class FilesUiTest {
   @Test
   fun filesContent_longPressPreservesRowHeightsForFoldersAndFiles() {
     composeTestRule.setContentWithTheme {
-      TestFilesHost()
+      TestFilesHost(initialState = sampleFilesUiState(viewMode = FilesViewMode.LIST))
     }
 
     val folderHeightBefore = composeTestRule.onNodeWithText("Tax Returns").getBoundsInRoot().height
@@ -406,7 +415,7 @@ class FilesUiTest {
       relativePath = "Android/data",
       sizeBytes = null,
     )
-    val state = sampleFilesUiState().copy(
+    val state = sampleFilesUiState(viewMode = FilesViewMode.LIST).copy(
       folders = listOf(sampleFolders()[0], unknownFolder),
     )
 
@@ -452,7 +461,7 @@ class FilesUiTest {
 
     composeTestRule.onNode(hasText("Folders") and !hasClickAction()).assertIsDisplayed()
     composeTestRule.onAllNodes(hasText("Files")).assertCountEquals(1)
-    composeTestRule.onNodeWithText("Name").performClick()
+    composeTestRule.onNodeWithText("Newest").performClick()
     composeTestRule.onNodeWithText("Largest").performClick()
     assertThat(selectedSort).isEqualTo(FilesSortOrder.LARGEST)
     composeTestRule.onNodeWithText("Largest").assertIsDisplayed()
@@ -472,9 +481,9 @@ class FilesUiTest {
 
     composeTestRule.onNode(hasText("Folders") and !hasClickAction()).assertDoesNotExist()
     composeTestRule.onAllNodes(hasText("Files")).assertCountEquals(2)
-    composeTestRule.onNodeWithText("Name").performClick()
     composeTestRule.onNodeWithText("Newest").performClick()
-    assertThat(selectedSort).isEqualTo(FilesSortOrder.NEWEST)
+    composeTestRule.onNodeWithText("Name").performClick()
+    assertThat(selectedSort).isEqualTo(FilesSortOrder.NAME)
   }
 
   @OptIn(DelicateCoilApi::class)
@@ -590,7 +599,7 @@ class FilesUiTest {
     composeTestRule.onNode(hasText("Site 2") and inHorizontalScroll).assertIsDisplayed()
     composeTestRule.onNode(hasText("Site 2") and !inHorizontalScroll).assertIsDisplayed()
 
-    composeTestRule.onNodeWithContentDescription("Sort by Name").performClick()
+    composeTestRule.onNodeWithContentDescription("Sort by Newest").performClick()
     composeTestRule.onNodeWithText("Largest").performClick()
     assertThat(selectedSort).isEqualTo(FilesSortOrder.LARGEST)
 
@@ -657,6 +666,7 @@ class FilesUiTest {
 
     composeTestRule.setContentWithTheme {
       TestFilesHost(
+        initialState = sampleFilesUiState(viewMode = FilesViewMode.LIST),
         onFileClick = { fileClicks.add(it) },
         onBadgeClick = { badgeClicks.add(it) },
         onSheetInsightClick = { insightRowClicks.add(it) },
@@ -738,7 +748,7 @@ class FilesUiTest {
       )
     }
 
-    composeTestRule.onNodeWithContentDescription("Switch to grid view").performClick()
+    composeTestRule.onNodeWithContentDescription("Switch to list view").assertIsDisplayed()
     composeTestRule.onNodeWithText("Duplicate")
       .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
       .performClick()

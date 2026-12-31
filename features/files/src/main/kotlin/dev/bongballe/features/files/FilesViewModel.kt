@@ -150,7 +150,11 @@ class FilesViewModel internal constructor(
     ),
   )
   private val _uiState = MutableStateFlow(
-    FilesUiState(currentDirectory = storageRoot, nowEpochMillis = sources.value.nowEpochMillis),
+    FilesUiState(
+      sortOrder = sources.value.sortOrder,
+      currentDirectory = storageRoot,
+      nowEpochMillis = sources.value.nowEpochMillis,
+    ),
   )
   val uiState: StateFlow<FilesUiState> = _uiState.asStateFlow()
   private val watchedDirectory = MutableStateFlow<DirectoryWatchTarget?>(null)

@@ -46,7 +46,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SheetState
 import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
@@ -84,6 +83,7 @@ import dev.bongballe.libs.design.SfmChipRow
 import dev.bongballe.libs.design.SfmFilterChip
 import dev.bongballe.libs.design.SfmFilterChipDefaults
 import dev.bongballe.libs.design.SfmModalBottomSheet
+import dev.bongballe.libs.design.SfmSnackbarHost
 import dev.bongballe.libs.design.SfmTopBar
 import dev.bongballe.libs.design.SfmTopBarDefaults
 import dev.bongballe.libs.design.rememberSfmBottomSheetState
@@ -516,7 +516,7 @@ internal fun FilesContent(
         animationSpec = motion.defaultSpatialSpec(),
         label = "snackbarBottomPadding",
       )
-      SnackbarHost(
+      SfmSnackbarHost(
         hostState = snackbarHostState,
         modifier = Modifier
           .align(Alignment.BottomCenter)

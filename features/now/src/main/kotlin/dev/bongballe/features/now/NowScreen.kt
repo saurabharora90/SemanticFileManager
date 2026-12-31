@@ -10,7 +10,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -36,6 +35,7 @@ import dev.bongballe.libs.design.SfmEmptyStateCard
 import dev.bongballe.libs.design.SfmNestedScaffold
 import dev.bongballe.libs.design.SfmSectionHeader
 import dev.bongballe.libs.design.SfmSectionHeaderDefaults
+import dev.bongballe.libs.design.SfmSnackbarHost
 import dev.bongballe.libs.design.SfmTopBar
 import dev.bongballe.libs.design.SfmTopBarDefaults
 import dev.bongballe.libs.model.DocumentId
@@ -151,7 +151,7 @@ internal fun NowScreenContent(
     modifier = modifier.fillMaxSize(),
     containerColor = colors.surface,
     contentColor = colors.onSurface,
-    snackbarHost = { SnackbarHost(snackbarHostState) },
+    snackbarHost = { SfmSnackbarHost(hostState = snackbarHostState) },
   ) { innerPadding ->
     LazyColumn(
       state = listState,
