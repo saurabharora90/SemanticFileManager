@@ -2,7 +2,6 @@ package dev.bongballe.libs.design
 
 import androidx.compose.animation.Animatable
 import androidx.compose.animation.core.AnimationSpec
-import androidx.compose.animation.core.AnimationVector4D
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
@@ -32,7 +31,6 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.animation.core.Animatable as CoreAnimatable
 
 /** Section header row with slot-based title and optional trailing action. */
 @Composable
@@ -158,7 +156,6 @@ fun SfmEmptyStateCard(
 
 private class ColorAnimationGate(val initialColor: Color) {
   var hasChanged: Boolean = false
-  var animatable: CoreAnimatable<Color, AnimationVector4D>? = null
 }
 
 @Composable
@@ -171,7 +168,7 @@ internal fun rememberDeferredColorOnChange(
     gate.hasChanged = true
   }
   if (gate.hasChanged) {
-    val animatable = gate.animatable ?: Animatable(gate.initialColor).also { gate.animatable = it }
+    val animatable = remember { Animatable(gate.initialColor) }
     val latestSpec by rememberUpdatedState(animationSpec)
     LaunchedEffect(animatable, targetValue) {
       if (animatable.targetValue != targetValue) {
