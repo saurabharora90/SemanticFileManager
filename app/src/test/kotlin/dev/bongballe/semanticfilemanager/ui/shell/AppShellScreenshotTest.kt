@@ -2,7 +2,9 @@ package dev.bongballe.semanticfilemanager.ui.shell
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -62,6 +64,86 @@ class AppShellScreenshotTest {
                       style = MaterialTheme.typography.bodyLarge,
                       modifier = Modifier.padding(20.dp),
                     )
+                  }
+                }
+              }
+            },
+            filesContent = { _, _, _ -> },
+            settingsContent = { _, _ -> },
+          )
+        }
+      }
+    }
+    composeTestRule.onRoot().captureRoboImage()
+  }
+
+  @Test
+  fun files_tab_shell_collapsed() {
+    composeTestRule.setContent {
+      CompositionLocalProvider(LocalInspectionMode provides true) {
+        SemanticFileManagerTheme(dynamicColor = false) {
+          AppShell(
+            navigationState = rememberAppNavigationState(TopLevelTab.Files),
+            onOpenCommandSearch = {},
+            dockScrollState = rememberFloatingDockScrollState(initialCollapsed = true),
+            nowContent = { _, _ -> },
+            filesContent = { innerPadding, _, filesModifier ->
+              LazyColumn(
+                modifier = filesModifier.padding(horizontal = 16.dp),
+                contentPadding = innerPadding,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                items(18) { index ->
+                  Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                  ) {
+                    Text(
+                      text = "Document_${index + 1}.pdf",
+                      style = MaterialTheme.typography.bodyLarge,
+                      modifier = Modifier.padding(horizontal = 16.dp, vertical = 18.dp),
+                    )
+                  }
+                }
+              }
+            },
+            settingsContent = { _, _ -> },
+          )
+        }
+      }
+    }
+    composeTestRule.onRoot().captureRoboImage()
+  }
+
+  @Test
+  fun now_tab_shell_collapsed() {
+    composeTestRule.setContent {
+      CompositionLocalProvider(LocalInspectionMode provides true) {
+        SemanticFileManagerTheme(dynamicColor = false) {
+          AppShell(
+            navigationState = rememberAppNavigationState(TopLevelTab.Now),
+            onOpenCommandSearch = {},
+            dockScrollState = rememberFloatingDockScrollState(initialCollapsed = true),
+            nowContent = { _, nowModifier ->
+              SfmNestedScaffold(modifier = nowModifier) { innerPadding ->
+                LazyColumn(
+                  modifier = Modifier.padding(horizontal = 16.dp),
+                  contentPadding = innerPadding,
+                  verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  items(18) { index ->
+                    Surface(
+                      modifier = Modifier.fillMaxWidth(),
+                      shape = MaterialTheme.shapes.large,
+                      color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    ) {
+                      Text(
+                        text = "Recent_Update_${index + 1}.pdf",
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 18.dp),
+                      )
+                    }
                   }
                 }
               }

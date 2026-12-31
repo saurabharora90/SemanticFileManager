@@ -3,10 +3,15 @@ package dev.bongballe.semanticfilemanager.ui.shell
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDp
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.updateTransition
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
@@ -14,10 +19,10 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,6 +31,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -36,15 +42,23 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.metadata
@@ -58,6 +72,7 @@ import dev.bongballe.semanticfilemanager.R
 import dev.bongballe.semanticfilemanager.navigation.AppNavigationState
 import dev.bongballe.semanticfilemanager.navigation.AppRoute
 import dev.bongballe.semanticfilemanager.navigation.TopLevelTab
+import kotlin.math.roundToInt
 
 @Composable
 fun AppShell(
@@ -69,6 +84,9 @@ fun AppShell(
   modifier: Modifier = Modifier,
   cleanupContent: @Composable (String?, () -> Unit, Modifier) -> Unit = { _, _, _ -> },
   hideBottomChrome: Boolean = false,
+  dockScrollState: FloatingDockScrollState = rememberFloatingDockScrollState(
+    enabled = navigationState.isTopLevelRoute && !hideBottomChrome,
+  ),
 ) {
   val colors = MaterialTheme.colorScheme
   val motion = MaterialTheme.motionScheme
@@ -76,6 +94,15 @@ fun AppShell(
     fadeIn(motion.defaultEffectsSpec()) +
       scaleIn(motion.defaultSpatialSpec(), initialScale = 0.96f)
     ) togetherWith fadeOut(motion.fastEffectsSpec())
+
+  val dockResetKey = Triple(navigationState.selectedTab, navigationState.currentRoute, hideBottomChrome)
+  var lastDockResetKey by remember { mutableStateOf(dockResetKey) }
+  LaunchedEffect(dockResetKey) {
+    if (dockResetKey != lastDockResetKey) {
+      lastDockResetKey = dockResetKey
+      dockScrollState.expand()
+    }
+  }
 
   SfmNestedScaffold(
     modifier = modifier.fillMaxSize(),
@@ -96,6 +123,8 @@ fun AppShell(
           selectedTab = navigationState.selectedTab,
           onSelectTab = navigationState::selectTab,
           onOpenCommandSearch = onOpenCommandSearch,
+          collapsed = dockScrollState.isCollapsed,
+          onExpandDock = dockScrollState::expand,
         )
       }
     },
@@ -162,6 +191,9 @@ fun AppShell(
 
     NavDisplay(
       entries = navigationState.toDecoratedEntries(contentProvider),
+      modifier = Modifier
+        .fillMaxSize()
+        .nestedScroll(dockScrollState.nestedScrollConnection),
       onBack = { navigationState.goBack() },
       transitionSpec = { fadeThroughSpec },
       popTransitionSpec = { fadeThroughSpec },
@@ -176,30 +208,99 @@ private fun FloatingAppDock(
   onSelectTab: (TopLevelTab) -> Unit,
   onOpenCommandSearch: () -> Unit,
   modifier: Modifier = Modifier,
+  collapsed: Boolean = false,
+  onExpandDock: () -> Unit = {},
 ) {
   val surfaceColor = MaterialTheme.colorScheme.surface
-  Row(
+  val motion = MaterialTheme.motionScheme
+  val dockTransition = updateTransition(targetState = collapsed, label = "floatingDockCollapse")
+  val expandFraction = dockTransition.animateFloat(
+    transitionSpec = { motion.defaultSpatialSpec() },
+    label = "dockExpandFraction",
+  ) { isCollapsed ->
+    if (isCollapsed) 0f else 1f
+  }
+  val scrimAlpha = dockTransition.animateFloat(
+    transitionSpec = { motion.defaultEffectsSpec() },
+    label = "dockScrimAlpha",
+  ) { isCollapsed ->
+    if (isCollapsed) 0f else 0.92f
+  }
+  val dockElevation by dockTransition.animateDp(
+    transitionSpec = { motion.defaultEffectsSpec() },
+    label = "dockElevation",
+  ) { isCollapsed ->
+    if (isCollapsed) 4.dp else 3.dp
+  }
+
+  Layout(
     modifier = modifier
       .fillMaxWidth()
-      .background(
-        brush = Brush.verticalGradient(
-          colors = listOf(Color.Transparent, surfaceColor.copy(alpha = 0.92f)),
-        ),
-      )
+      .drawBehind {
+        val alpha = scrimAlpha.value
+        if (alpha > 0.001f) {
+          drawRect(
+            brush = Brush.verticalGradient(
+              colors = listOf(Color.Transparent, surfaceColor.copy(alpha = alpha)),
+            ),
+          )
+        }
+      }
       .navigationBarsPadding()
       .padding(horizontal = 16.dp)
       .padding(top = 8.dp, bottom = 12.dp),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(10.dp),
-  ) {
-    AppBottomBar(
-      selectedTab = selectedTab,
-      onSelectTab = onSelectTab,
+    content = {
+      AppBottomBar(
+        selectedTab = selectedTab,
+        onSelectTab = onSelectTab,
+        collapsed = collapsed,
+        shadowElevation = dockElevation,
+        onExpand = onExpandDock,
+      )
+      FloatingCommandBar(
+        onClick = onOpenCommandSearch,
+        collapsed = collapsed,
+        shadowElevation = dockElevation,
+      )
+    },
+  ) { measurables, constraints ->
+    val collapsedSizePx = SfmCommandBarDefaults.Height.roundToPx()
+    val gapPx = 10.dp.roundToPx()
+    val tabsMaxWidth = if (constraints.hasBoundedWidth) {
+      (constraints.maxWidth - collapsedSizePx - gapPx).coerceAtLeast(collapsedSizePx)
+    } else {
+      constraints.maxWidth
+    }
+    val tabsPlaceable = measurables[0].measure(
+      constraints.copy(minWidth = 0, maxWidth = tabsMaxWidth),
     )
-    FloatingCommandBar(
-      onClick = onOpenCommandSearch,
-      modifier = Modifier.weight(1f),
+    val totalWidth = if (constraints.hasBoundedWidth) {
+      constraints.maxWidth
+    } else {
+      tabsPlaceable.width + gapPx + collapsedSizePx
+    }
+    val maxSearchWidth = (totalWidth - tabsPlaceable.width - gapPx).coerceAtLeast(collapsedSizePx)
+    val fraction = expandFraction.value.coerceIn(0f, 1f)
+    val searchWidth = (collapsedSizePx + (maxSearchWidth - collapsedSizePx) * fraction).roundToInt()
+    val searchPlaceable = measurables[1].measure(
+      Constraints(
+        minWidth = searchWidth,
+        maxWidth = searchWidth,
+        minHeight = 0,
+        maxHeight = constraints.maxHeight,
+      ),
     )
+    val layoutHeight = maxOf(tabsPlaceable.height, searchPlaceable.height)
+    layout(totalWidth, layoutHeight) {
+      tabsPlaceable.placeRelative(
+        x = 0,
+        y = (layoutHeight - tabsPlaceable.height) / 2,
+      )
+      searchPlaceable.placeRelative(
+        x = totalWidth - searchPlaceable.width,
+        y = (layoutHeight - searchPlaceable.height) / 2,
+      )
+    }
   }
 }
 
@@ -207,15 +308,21 @@ private fun FloatingAppDock(
 fun FloatingCommandBar(
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
+  collapsed: Boolean = false,
+  shadowElevation: Dp = 3.dp,
 ) {
   SfmCommandBar(
     onClick = onClick,
     modifier = modifier,
+    expanded = !collapsed,
     contentPadding = PaddingValues(horizontal = 14.dp),
     horizontalSpacing = 8.dp,
-    shadowElevation = 3.dp,
+    shadowElevation = shadowElevation,
     leadingContent = { SfmCommandBarDefaults.SearchIcon(modifier = Modifier.size(20.dp)) },
     trailingContent = { SfmCommandBarDefaults.SparkleIcon(modifier = Modifier.size(18.dp)) },
+    collapsedContent = {
+      SfmCommandBarDefaults.SearchSparkleIcon(contentDescription = "Search / Ask")
+    },
   ) {
     SfmCommandBarDefaults.Placeholder(
       text = "Search / Ask",
@@ -229,80 +336,135 @@ fun AppBottomBar(
   selectedTab: TopLevelTab,
   onSelectTab: (TopLevelTab) -> Unit,
   modifier: Modifier = Modifier,
+  collapsed: Boolean = false,
+  shadowElevation: Dp = 3.dp,
+  onExpand: () -> Unit = {},
 ) {
   val colors = MaterialTheme.colorScheme
   val motion = MaterialTheme.motionScheme
+  val collapseTransition = updateTransition(targetState = collapsed, label = "appBottomBarCollapse")
+  val tabHorizontalPadding by collapseTransition.animateDp(
+    transitionSpec = { motion.defaultSpatialSpec() },
+    label = "tabHorizontalPadding",
+  ) { isCollapsed ->
+    if (isCollapsed) 13.dp else 14.dp
+  }
+  val tabIconSize by collapseTransition.animateDp(
+    transitionSpec = { motion.defaultSpatialSpec() },
+    label = "tabIconSize",
+  ) { isCollapsed ->
+    if (isCollapsed) 22.dp else 20.dp
+  }
 
   Surface(
-    modifier = modifier.height(56.dp),
+    modifier = modifier.height(SfmCommandBarDefaults.Height),
     shape = CircleShape,
     color = colors.surfaceContainerLowest,
     contentColor = colors.onSurface,
     border = BorderStroke(1.dp, colors.outlineVariant),
-    shadowElevation = 3.dp,
+    shadowElevation = shadowElevation,
   ) {
     Row(
       modifier = Modifier
         .padding(4.dp)
-        .selectableGroup(),
-      horizontalArrangement = Arrangement.spacedBy(2.dp),
+        .then(if (!collapsed) Modifier.selectableGroup() else Modifier),
       verticalAlignment = Alignment.CenterVertically,
     ) {
-      TopLevelTab.entries.forEach { tab ->
+      TopLevelTab.entries.forEachIndexed { index, tab ->
         val isSelected = tab == selectedTab
         val label = when (tab) {
           TopLevelTab.Now -> "Now"
           TopLevelTab.Files -> "Files"
         }
-        val indicatorColor = animateColorAsState(
-          targetValue = if (isSelected) colors.secondaryContainer else Color.Transparent,
-          animationSpec = motion.fastEffectsSpec(),
-          label = "tabIndicatorColor",
-        )
-        val contentColor by animateColorAsState(
-          targetValue = if (isSelected) colors.onSecondaryContainer else colors.onSurfaceVariant,
-          animationSpec = motion.fastEffectsSpec(),
-          label = "tabContentColor",
-        )
-        CompositionLocalProvider(LocalContentColor provides contentColor) {
-          Row(
-            modifier = Modifier
-              .fillMaxHeight()
-              .clip(CircleShape)
-              .drawBehind { drawRect(color = indicatorColor.value) }
-              .selectable(
-                selected = isSelected,
-                onClick = { onSelectTab(tab) },
-                role = Role.Tab,
-              )
-              .padding(horizontal = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        if (index > 0) {
+          AnimatedVisibility(
+            visible = !collapsed,
+            enter = expandHorizontally(motion.defaultSpatialSpec(), expandFrom = Alignment.Start),
+            exit = shrinkHorizontally(motion.defaultSpatialSpec(), shrinkTowards = Alignment.Start),
+            label = "tabGapVisibility",
           ) {
-            Crossfade(
-              targetState = isSelected,
-              animationSpec = motion.fastEffectsSpec(),
-              label = "tabIcon",
-            ) { selected ->
-              val iconRes = when (tab) {
-                TopLevelTab.Now -> if (selected) R.drawable.ic_now_filled else R.drawable.ic_now_outlined
-                TopLevelTab.Files -> if (selected) R.drawable.ic_folder else R.drawable.ic_folder_outlined
-              }
-              Icon(
-                painter = painterResource(id = iconRes),
-                contentDescription = label,
-                modifier = Modifier.size(20.dp),
-              )
-            }
-            Text(
-              text = label,
-              style = if (isSelected) {
-                MaterialTheme.typography.labelLargeEmphasized
-              } else {
-                MaterialTheme.typography.labelLarge
-              },
-              maxLines = 1,
+            Spacer(modifier = Modifier.width(2.dp))
+          }
+        }
+        AnimatedVisibility(
+          visible = !collapsed || isSelected,
+          enter = fadeIn(motion.defaultEffectsSpec()) +
+            expandHorizontally(motion.defaultSpatialSpec(), expandFrom = Alignment.Start),
+          exit = fadeOut(motion.fastEffectsSpec()) +
+            shrinkHorizontally(motion.defaultSpatialSpec(), shrinkTowards = Alignment.Start),
+          label = "tabVisibility",
+        ) {
+          val indicatorColor = animateColorAsState(
+            targetValue = if (isSelected) colors.secondaryContainer else Color.Transparent,
+            animationSpec = motion.fastEffectsSpec(),
+            label = "tabIndicatorColor",
+          )
+          val contentColor by animateColorAsState(
+            targetValue = if (isSelected) colors.onSecondaryContainer else colors.onSurfaceVariant,
+            animationSpec = motion.fastEffectsSpec(),
+            label = "tabContentColor",
+          )
+          val interactionModifier = if (collapsed) {
+            Modifier.clickable(
+              onClickLabel = "Expand navigation",
+              role = Role.Button,
+              onClick = onExpand,
             )
+          } else {
+            Modifier.selectable(
+              selected = isSelected,
+              onClick = { onSelectTab(tab) },
+              role = Role.Tab,
+            )
+          }
+          CompositionLocalProvider(LocalContentColor provides contentColor) {
+            Row(
+              modifier = Modifier
+                .fillMaxHeight()
+                .clip(CircleShape)
+                .drawBehind { drawRect(color = indicatorColor.value) }
+                .then(interactionModifier)
+                .padding(horizontal = tabHorizontalPadding),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Crossfade(
+                targetState = isSelected,
+                animationSpec = motion.fastEffectsSpec(),
+                label = "tabIcon",
+              ) { selected ->
+                val iconRes = when (tab) {
+                  TopLevelTab.Now -> if (selected) R.drawable.ic_now_filled else R.drawable.ic_now_outlined
+                  TopLevelTab.Files -> if (selected) R.drawable.ic_folder else R.drawable.ic_folder_outlined
+                }
+                Icon(
+                  painter = painterResource(id = iconRes),
+                  contentDescription = label,
+                  modifier = Modifier.size(tabIconSize),
+                )
+              }
+              AnimatedVisibility(
+                visible = !collapsed,
+                enter = fadeIn(motion.defaultEffectsSpec()) +
+                  expandHorizontally(motion.defaultSpatialSpec(), expandFrom = Alignment.Start),
+                exit = fadeOut(motion.fastEffectsSpec()) +
+                  shrinkHorizontally(motion.defaultSpatialSpec(), shrinkTowards = Alignment.Start),
+                label = "tabLabelVisibility",
+              ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                  Spacer(modifier = Modifier.width(6.dp))
+                  Text(
+                    text = label,
+                    style = if (isSelected) {
+                      MaterialTheme.typography.labelLargeEmphasized
+                    } else {
+                      MaterialTheme.typography.labelLarge
+                    },
+                    maxLines = 1,
+                    softWrap = false,
+                  )
+                }
+              }
+            }
           }
         }
       }

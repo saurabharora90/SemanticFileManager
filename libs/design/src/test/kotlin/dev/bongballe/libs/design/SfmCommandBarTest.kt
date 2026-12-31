@@ -1,8 +1,11 @@
 package dev.bongballe.libs.design
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -47,6 +50,27 @@ class SfmCommandBarTest {
   }
 
   @Test
+  fun commandBar_collapsed_dispatchesClick() {
+    var clicks = 0
+
+    composeTestRule.setContentWithTheme {
+      SfmCommandBar(
+        onClick = { clicks++ },
+        expanded = false,
+        collapsedContent = {
+          SfmCommandBarDefaults.SearchSparkleIcon(contentDescription = "Search / Ask")
+        },
+      ) {
+        SfmCommandBarDefaults.Placeholder("Find files")
+      }
+    }
+
+    composeTestRule.onNodeWithText("Find files").assertDoesNotExist()
+    composeTestRule.onNodeWithContentDescription("Search / Ask").assertIsDisplayed().performClick()
+    assertThat(clicks).isEqualTo(1)
+  }
+
+  @Test
   fun command_bar_with_icons() {
     composeTestRule.setContentWithTheme {
       SfmCommandBar(
@@ -56,6 +80,25 @@ class SfmCommandBarTest {
         trailingContent = { SfmCommandBarDefaults.SparkleIcon() },
       ) {
         SfmCommandBarDefaults.Placeholder("Search or ask your files...")
+      }
+    }
+    composeTestRule.onRoot().captureRoboImage()
+  }
+
+  @Test
+  fun command_bar_collapsed_search_sparkle() {
+    composeTestRule.setContentWithTheme {
+      Box(modifier = Modifier.padding(16.dp)) {
+        SfmCommandBar(
+          onClick = {},
+          expanded = false,
+          shadowElevation = 3.dp,
+          collapsedContent = {
+            SfmCommandBarDefaults.SearchSparkleIcon(contentDescription = "Search / Ask")
+          },
+        ) {
+          SfmCommandBarDefaults.Placeholder("Search / Ask")
+        }
       }
     }
     composeTestRule.onRoot().captureRoboImage()
