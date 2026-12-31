@@ -678,6 +678,36 @@ class FilesViewModel internal constructor(
     }
   }
 
+  fun openDossierFromExternal(dossierId: String) {
+    logcat(LogPriority.DEBUG) { "Opened dossier from external navigation: id=$dossierId" }
+    _uiState.update {
+      it.copy(
+        activeLens = FilesLens.DOSSIERS,
+        activeDossierId = dossierId,
+        activeDossierFilter = DossierFilter.All,
+        selectedPaths = emptySet(),
+      )
+    }
+    syncWatchedDirectory()
+    val needsForcedScan = pendingScanRefreshOnLensExit.getAndSet(false)
+    loadReclaimableAndScanned(forceRefresh = needsForcedScan)
+  }
+
+  fun openDossiersLens() {
+    logcat(LogPriority.DEBUG) { "Opened dossiers lens from external navigation" }
+    _uiState.update {
+      it.copy(
+        activeLens = FilesLens.DOSSIERS,
+        activeDossierId = null,
+        activeDossierFilter = DossierFilter.All,
+        selectedPaths = emptySet(),
+      )
+    }
+    syncWatchedDirectory()
+    val needsForcedScan = pendingScanRefreshOnLensExit.getAndSet(false)
+    loadReclaimableAndScanned(forceRefresh = needsForcedScan)
+  }
+
   fun selectDossierFilter(filter: DossierFilter) {
     logcat(LogPriority.DEBUG) { "Selected dossier filter: $filter" }
     _uiState.update { it.copy(activeDossierFilter = filter, selectedPaths = emptySet()) }

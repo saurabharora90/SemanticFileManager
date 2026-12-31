@@ -3,6 +3,7 @@ package dev.bongballe.semanticfilemanager.ui
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelectable
@@ -14,6 +15,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
+import dev.bongballe.libs.design.SfmNestedScaffold
 import dev.bongballe.libs.model.IndexProgress
 import dev.bongballe.libs.screenshot.setContentWithTheme
 import dev.bongballe.semanticfilemanager.navigation.rememberAppNavigationState
@@ -70,8 +72,15 @@ class AppShellUiTest {
       val navState = rememberAppNavigationState()
       AppShell(
         navigationState = navState,
-        indexProgress = IndexProgress.Completed(indexedCount = 42, skippedCount = 5, removedCount = 0),
         onOpenCommandSearch = { commandClicks++ },
+        nowContent = { onOpenSettings, nowModifier ->
+          SfmNestedScaffold(modifier = nowModifier) { innerPadding ->
+            Column(modifier = Modifier.padding(innerPadding)) {
+              TopLevelHeader(title = "Now", onOpenSettings = onOpenSettings)
+              Text("Now Content Stub")
+            }
+          }
+        },
         filesContent = { innerPadding, onOpenSettings, filesModifier ->
           Column(modifier = filesModifier.padding(innerPadding)) {
             TopLevelHeader(title = "Files", onOpenSettings = onOpenSettings)
@@ -117,9 +126,9 @@ class AppShellUiTest {
       val navState = rememberAppNavigationState()
       AppShell(
         navigationState = navState,
-        indexProgress = IndexProgress.Idle,
         onOpenCommandSearch = {},
         hideBottomChrome = true,
+        nowContent = { _, _ -> Text("Now Content") },
         filesContent = { _, _, _ -> Text("Files Content") },
         settingsContent = { _, _ -> Text("Settings Content") },
       )
@@ -128,35 +137,5 @@ class AppShellUiTest {
     composeTestRule.onNodeWithText("Search / Ask").assertDoesNotExist()
     composeTestRule.onNode(hasText("Now") and isSelectable()).assertDoesNotExist()
     composeTestRule.onNode(hasText("Files") and isSelectable()).assertDoesNotExist()
-  }
-
-  @Test
-  fun indexStatusCard_showsDeferredCameraCopyAndTriggersScanNow() {
-    var scanClicks = 0
-    composeTestRule.setContentWithTheme {
-      val navState = rememberAppNavigationState()
-      AppShell(
-        navigationState = navState,
-        indexProgress = IndexProgress.Completed(
-          indexedCount = 12,
-          skippedCount = 3,
-          removedCount = 0,
-          deferredCameraCount = 47,
-          pendingOcrModelCount = 2,
-        ),
-        onOpenCommandSearch = {},
-        onScanPhotosNow = { scanClicks++ },
-        filesContent = { _, _, _ -> Text("Files Content") },
-        settingsContent = { _, _ -> Text("Settings Content") },
-      )
-    }
-
-    composeTestRule.onNodeWithText("Documents up to date").assertIsDisplayed()
-    composeTestRule.onNodeWithText(
-      "47 camera photos queued to scan while charging and idle. " +
-        "2 files waiting for an on-device OCR model download.",
-    ).assertIsDisplayed()
-    composeTestRule.onNodeWithText("Scan photos now").performClick()
-    assertThat(scanClicks).isEqualTo(1)
   }
 }

@@ -96,6 +96,7 @@ dependencies {
   implementation(project(":data:preferences:impl"))
   implementation(project(":features:cleanup"))
   implementation(project(":features:files"))
+  implementation(project(":features:now"))
   implementation(project(":features:settings"))
   implementation(project(":libs:base"))
   implementation(project(":libs:design"))
