@@ -1191,6 +1191,40 @@ class DocumentIndexPipelineTest {
   }
 
   @Test
+  fun insightVersion_refreshesInsightsWithoutReindexingDocuments(): Unit = runBlocking {
+    val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
+    val copyDir = File(storageRoot, "Download").apply { mkdirs() }
+    val content = "Exact duplicate contract text for insight refresh test."
+    File(docsDir, "contract.txt").writeText(content)
+    File(copyDir, "contract.txt").writeText(content)
+
+    val initial = indexer.sync(nowEpochMillis = 1_000L)
+    assertThat(initial.indexedCount).isEqualTo(2)
+    val initialFingerprint = checkNotNull(store.readFingerprint())
+    assertThat(initialFingerprint.insightVersion).isEqualTo(DefaultDocumentIndexer.CURRENT_INSIGHT_VERSION)
+
+    val legacyJson =
+      "{\"indexVersion\":${initialFingerprint.indexVersion}," +
+        "\"embedderSignature\":\"${initialFingerprint.embedderSignature}\"," +
+        "\"embeddingDimension\":${initialFingerprint.embeddingDimension}," +
+        "\"dossierVersion\":${initialFingerprint.dossierVersion}}"
+    val decodedLegacy = kotlinx.serialization.json.Json.decodeFromString<dev.bongballe.libs.model.IndexFingerprint>(
+      legacyJson,
+    )
+    assertThat(decodedLegacy.insightVersion).isEqualTo(1)
+
+    store.writeFingerprint(decodedLegacy)
+    store.replaceInsights(emptyList())
+    assertThat(store.getAllInsights()).isEmpty()
+
+    val refreshed = indexer.sync(nowEpochMillis = 2_000L)
+    assertThat(refreshed.indexedCount).isEqualTo(0)
+    assertThat(refreshed.skippedCount).isEqualTo(2)
+    assertThat(store.readFingerprint()?.insightVersion).isEqualTo(DefaultDocumentIndexer.CURRENT_INSIGHT_VERSION)
+    assertThat(store.getAllInsights().filterIsInstance<Insight.Duplicate>()).hasSize(1)
+  }
+
+  @Test
   fun lazyInit_doesNotOpenDatabaseUntilFirstAccessAndGetIndexedMetadataReturnsPersistedMetadata(): Unit = runBlocking {
     val lazyDir = tempFolder.newFolder("lazy_objectbox_db")
     val lazyStore = ObjectBoxIndexStore(lazyDir, Dispatchers.Unconfined)

@@ -94,60 +94,142 @@ fun formatRelativeDuePhrase(
 }
 
 fun deriveSourceLabel(relativePath: String): String {
-  val normalized = relativePath.replace('\\', '/').trim('/')
-  val lower = normalized.lowercase(Locale.ROOT)
-  return when {
-    "whatsapp" in lower -> "WhatsApp"
-    "telegram" in lower -> "Telegram"
-    "signal" in lower -> "Signal"
-    "screenshots" in lower -> "Screenshots"
-    lower.startsWith("dcim/camera") -> "Camera"
-    lower.startsWith("download/") || lower == "download" -> "Downloads"
-    '/' in normalized -> normalized.substringBefore('/')
-    else -> "Storage"
-  }
-}
-
-fun formatReadableParentFolder(relativePath: String): String {
-  val normalized = relativePath.replace('\\', '/').trim('/')
-  val parent = normalized.substringBeforeLast('/', "")
-  if (parent.isEmpty()) return "Storage"
-  val parentLower = parent.lowercase(Locale.ROOT)
-  val whatsappMarker = "whatsapp/media"
-  val markerIdx = parentLower.indexOf(whatsappMarker)
-  if (markerIdx >= 0) {
-    val afterMarker = parent.substring(markerIdx + whatsappMarker.length)
-    if (afterMarker.isEmpty()) return "WhatsApp"
-    if (afterMarker.startsWith('/')) {
-      val tail = afterMarker.trim('/')
-      return when {
-        tail.isEmpty() -> "WhatsApp"
-        tail.startsWith("whatsapp", ignoreCase = true) -> tail
-        else -> "WhatsApp/$tail"
-      }
-    }
-  }
-  return when {
-    parent.equals("Download", ignoreCase = true) -> "Downloads"
-    parent.startsWith("Download/", ignoreCase = true) -> "Downloads/${parent.substring("Download/".length)}"
-    else -> parent
-  }
+  val parentSegments = parentSegmentsOf(relativePath)
+  return parentSegments.lastOrNull() ?: "Storage"
 }
 
 fun formatDuplicateLocationLabels(relativePaths: List<String>): Map<String, String> {
   val uniquePaths = relativePaths.distinct()
+  if (uniquePaths.isEmpty()) return emptyMap()
+
+  val segmentsByPath = uniquePaths.associateWith(::parentSegmentsOf)
+  val canonicalParents = LinkedHashMap<String, List<String>>()
+  val keyByPath = HashMap<String, String>(uniquePaths.size)
+  for (path in uniquePaths) {
+    val segments = segmentsByPath.getValue(path)
+    val key = segments.joinToString("/").lowercase(Locale.ROOT)
+    canonicalParents.putIfAbsent(key, segments)
+    keyByPath[path] = key
+  }
+
+  val labelByParentKey = if (canonicalParents.size <= 1) {
+    canonicalParents.mapValues { (_, segments) -> segments.lastOrNull() ?: "Storage" }
+  } else {
+    disambiguateParentLabels(canonicalParents)
+  }
+
   val result = LinkedHashMap<String, String>(uniquePaths.size)
-  val groupedByBase = uniquePaths.groupBy { deriveSourceLabel(it) }
-  for ((baseLabel, paths) in groupedByBase) {
-    val distinctParents = paths
-      .map { it.replace('\\', '/').trim('/').substringBeforeLast('/', "").lowercase(Locale.ROOT) }
-      .toSet()
-    val useReadableParent = distinctParents.size > 1
-    for (path in paths) {
-      result[path] = if (useReadableParent) formatReadableParentFolder(path) else baseLabel
-    }
+  for (path in uniquePaths) {
+    result[path] = labelByParentKey.getValue(keyByPath.getValue(path))
   }
   return result
+}
+
+private fun parentSegmentsOf(relativePath: String): List<String> {
+  val normalized = relativePath.replace('\\', '/').trim('/')
+  val parent = normalized.substringBeforeLast('/', "")
+  if (parent.isEmpty()) return emptyList()
+  return parent.split('/').filter { it.isNotEmpty() }
+}
+
+private fun disambiguateParentLabels(canonicalParents: Map<String, List<String>>): Map<String, String> {
+  val allSegments = canonicalParents.values.toList()
+  val commonPrefixLen = computeCommonPrefixLength(allSegments)
+  if (commonPrefixLen > 0) {
+    val slices = canonicalParents.mapValues { (_, segments) ->
+      segments.drop(commonPrefixLen - 1)
+    }
+    return ensureUniqueLabels(
+      rawByKey = slices,
+      fullByKey = slices,
+    )
+  }
+
+  val resolved = LinkedHashMap<String, String>(canonicalParents.size)
+  val initialByKey = canonicalParents.mapValues { (_, segments) ->
+    segments.lastOrNull() ?: "Storage"
+  }
+  val buckets = canonicalParents.keys.groupBy { initialByKey.getValue(it).lowercase(Locale.ROOT) }
+  for (bucketKeys in buckets.values) {
+    if (bucketKeys.size == 1) {
+      val key = bucketKeys.single()
+      resolved[key] = initialByKey.getValue(key)
+    } else {
+      val bucketParents = bucketKeys.associateWith { canonicalParents.getValue(it) }
+      val maxDepth = bucketParents.values.maxOf { it.size }
+      var suffixLen = 2
+      while (suffixLen < maxDepth) {
+        val rawSuffixKeys = bucketParents.values.map { segments ->
+          segments.takeLast(suffixLen).joinToString("/").lowercase(Locale.ROOT)
+        }.toSet()
+        if (rawSuffixKeys.size == bucketParents.size) break
+        suffixLen++
+      }
+      val suffixByKey = bucketParents.mapValues { (_, segments) -> segments.takeLast(suffixLen) }
+      val reservedLower = initialByKey.values.mapTo(HashSet()) { it.lowercase(Locale.ROOT) }
+      resolved.putAll(
+        ensureUniqueLabels(
+          rawByKey = suffixByKey,
+          fullByKey = bucketParents,
+          reservedLower = reservedLower,
+        ),
+      )
+    }
+  }
+  return resolved
+}
+
+private fun computeCommonPrefixLength(segmentLists: List<List<String>>): Int {
+  val minSize = segmentLists.minOfOrNull { it.size } ?: return 0
+  var prefixLen = 0
+  while (prefixLen < minSize) {
+    val expected = segmentLists.first()[prefixLen].lowercase(Locale.ROOT)
+    val allMatch = segmentLists.all { it[prefixLen].lowercase(Locale.ROOT) == expected }
+    if (!allMatch) break
+    prefixLen++
+  }
+  return prefixLen
+}
+
+private fun formatCompactSegments(segments: List<String>): String = when {
+  segments.isEmpty() -> "Storage"
+  segments.size <= 3 -> segments.joinToString("/")
+  else -> "${segments.first()}/…/${segments.last()}"
+}
+
+private fun ensureUniqueLabels(
+  rawByKey: Map<String, List<String>>,
+  fullByKey: Map<String, List<String>>,
+  reservedLower: Set<String> = emptySet(),
+): Map<String, String> {
+  val compacted = rawByKey.mapValues { (_, segments) -> formatCompactSegments(segments) }
+  val collidingNormalized = compacted.values
+    .groupingBy { it.lowercase(Locale.ROOT) }
+    .eachCount()
+    .filterValues { it > 1 }
+    .keys
+  if (collidingNormalized.isEmpty()) return compacted
+  val occupiedLower = buildSet {
+    addAll(reservedLower)
+    compacted.values.forEach { add(it.lowercase(Locale.ROOT)) }
+    fullByKey.values.forEach { segments ->
+      if (segments.isNotEmpty()) add(segments.joinToString("/").lowercase(Locale.ROOT))
+    }
+  }
+  return compacted.mapValues { (key, label) ->
+    if (label.lowercase(Locale.ROOT) in collidingNormalized) {
+      val full = fullByKey.getValue(key)
+      if (full.isEmpty()) disambiguatedRootLabel(occupiedLower) else full.joinToString("/")
+    } else {
+      label
+    }
+  }
+}
+
+private fun disambiguatedRootLabel(occupiedLower: Set<String>): String = when {
+  "internal storage" !in occupiedLower -> "Internal storage"
+  "storage root" !in occupiedLower -> "Storage root"
+  else -> "/"
 }
 
 fun formatDuplicateGroupTitle(kind: DuplicateKind, memberCount: Int): String {

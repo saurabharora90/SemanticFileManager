@@ -34,7 +34,8 @@ class CleanupScreenScreenshotTest {
         onToggleLargeFile = {},
         onOpenDocument = {},
         onIgnoreDuplicateGroup = {},
-        onMoveSelectedToTrash = {},
+        onTrashDuplicateGroup = {},
+        onMoveSelectedLargeFilesToTrash = {},
       )
     }
     composeTestRule.onRoot().captureRoboImage()
@@ -51,7 +52,8 @@ class CleanupScreenScreenshotTest {
         onToggleLargeFile = {},
         onOpenDocument = {},
         onIgnoreDuplicateGroup = {},
-        onMoveSelectedToTrash = {},
+        onTrashDuplicateGroup = {},
+        onMoveSelectedLargeFilesToTrash = {},
       )
     }
     composeTestRule.onRoot().captureRoboImage()
@@ -63,11 +65,8 @@ class CleanupScreenScreenshotTest {
     val updatedGroups = base.duplicateGroups.mapIndexed { idx, group ->
       if (idx == 0) {
         group.copy(
-          members = group.members.mapIndexed { memberIdx, member ->
-            member.copy(
-              sourceLabel = if (memberIdx == 0) "Documents/2026" else "Documents/2025",
-              isSelectedForTrash = true,
-            )
+          members = group.members.map { member ->
+            member.copy(isSelectedForTrash = true)
           },
         )
       } else {
@@ -83,7 +82,8 @@ class CleanupScreenScreenshotTest {
         onToggleLargeFile = {},
         onOpenDocument = {},
         onIgnoreDuplicateGroup = {},
-        onMoveSelectedToTrash = {},
+        onTrashDuplicateGroup = {},
+        onMoveSelectedLargeFilesToTrash = {},
       )
     }
     composeTestRule.onRoot().captureRoboImage()

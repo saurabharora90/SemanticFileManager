@@ -30,9 +30,9 @@ class CleanupUiTest {
   val composeTestRule = createComposeRule()
 
   @Test
-  fun cleanupScreen_usesUndoableCopyAndTriggersActions() {
+  fun cleanupScreen_usesPerCardActionsSplitFilterChipsAndUndoableCopy() {
     var ignored: InsightId? = null
-    var moved = 0
+    var trashedGroup: InsightId? = null
     var selectedFilter: CleanupFilter? = null
 
     composeTestRule.setContentWithTheme {
@@ -44,25 +44,102 @@ class CleanupUiTest {
         onToggleLargeFile = {},
         onOpenDocument = {},
         onIgnoreDuplicateGroup = { ignored = it },
-        onMoveSelectedToTrash = { moved++ },
+        onTrashDuplicateGroup = { trashedGroup = it },
+        onMoveSelectedLargeFilesToTrash = {},
       )
     }
 
     composeTestRule.onNodeWithText("Review & clean").assertIsDisplayed()
-    composeTestRule.onNodeWithText("2 files selected · Always undoable").assertIsDisplayed()
+    composeTestRule.onNodeWithText("3 duplicate groups · 1 large untouched file · Always undoable").assertIsDisplayed()
     assertThat(
       composeTestRule.onAllNodesWithText("will be freed", substring = true, ignoreCase = true)
         .fetchSemanticsNodes(),
     ).isEmpty()
+    assertThat(
+      composeTestRule.onAllNodesWithText("large file to Trash", substring = true, ignoreCase = true)
+        .fetchSemanticsNodes(),
+    ).isEmpty()
 
-    composeTestRule.onNodeWithText("Duplicates").performClick()
-    assertThat(selectedFilter).isEqualTo(CleanupFilter.Duplicates)
+    composeTestRule.onNodeWithText("Exact (1)").performClick()
+    assertThat(selectedFilter).isEqualTo(CleanupFilter.Exact)
 
-    composeTestRule.onAllNodesWithText("Ignore")[1].performClick()
-    assertThat(ignored).isEqualTo(InsightId("dup:exact:policy"))
+    composeTestRule.onAllNodesWithText("Ignore")[0].performClick()
+    assertThat(ignored).isEqualTo(InsightId("dup:exact:photo"))
 
-    composeTestRule.onNodeWithText("Move 2 files to Trash (6.2 MB)").performClick()
-    assertThat(moved).isEqualTo(1)
+    composeTestRule.onNodeWithText("Move 1 copy to Trash (1000 KB)").performClick()
+    assertThat(trashedGroup).isEqualTo(InsightId("dup:exact:photo"))
+  }
+
+  @Test
+  fun cleanupScreen_showsLargeFilesBottomBarOnlyWhenLargeFileSelected() {
+    var movedLarge = 0
+    val unselected = samplePopulatedState()
+    val selected = unselected.copy(
+      activeFilter = CleanupFilter.LargeAndOld,
+      largeFiles = unselected.largeFiles.map { it.copy(isSelectedForTrash = true) },
+    )
+    var uiState by mutableStateOf(unselected.copy(activeFilter = CleanupFilter.LargeAndOld))
+
+    composeTestRule.setContentWithTheme {
+      CleanupScreenContent(
+        uiState = uiState,
+        onBack = {},
+        onSelectFilter = {},
+        onToggleDuplicateMember = { _, _ -> },
+        onToggleLargeFile = {},
+        onOpenDocument = {},
+        onIgnoreDuplicateGroup = {},
+        onTrashDuplicateGroup = {},
+        onMoveSelectedLargeFilesToTrash = { movedLarge++ },
+      )
+    }
+
+    composeTestRule.onNodeWithText("Move 1 large file to Trash (48.0 MB)").assertDoesNotExist()
+
+    composeTestRule.runOnIdle { uiState = selected }
+
+    composeTestRule.onNodeWithText("Move 1 large file to Trash (48.0 MB)").assertIsDisplayed().performClick()
+    assertThat(movedLarge).isEqualTo(1)
+  }
+
+  @Test
+  fun cleanupScreen_largeFilesBottomBarRetainsLabelAndDisablesDuringExit() {
+    composeTestRule.mainClock.autoAdvance = false
+    val unselected = samplePopulatedState().copy(activeFilter = CleanupFilter.LargeAndOld)
+    val selected = unselected.copy(
+      largeFiles = unselected.largeFiles.map { it.copy(isSelectedForTrash = true) },
+    )
+    var uiState by mutableStateOf(selected)
+    var moveClicks = 0
+
+    composeTestRule.setContentWithTheme {
+      CleanupScreenContent(
+        uiState = uiState,
+        onBack = {},
+        onSelectFilter = {},
+        onToggleDuplicateMember = { _, _ -> },
+        onToggleLargeFile = {},
+        onOpenDocument = {},
+        onIgnoreDuplicateGroup = {},
+        onTrashDuplicateGroup = {},
+        onMoveSelectedLargeFilesToTrash = { moveClicks++ },
+      )
+    }
+
+    composeTestRule.mainClock.advanceTimeBy(500L)
+    composeTestRule.onNodeWithText("Move 1 large file to Trash (48.0 MB)").assertIsDisplayed()
+
+    composeTestRule.runOnUiThread { uiState = unselected }
+    composeTestRule.mainClock.advanceTimeBy(50L)
+    composeTestRule.onNodeWithText("Move 1 large file to Trash (48.0 MB)").assertExists().performClick()
+    assertThat(moveClicks).isEqualTo(0)
+    assertThat(
+      composeTestRule.onAllNodesWithText("0 large files", substring = true, ignoreCase = true)
+        .fetchSemanticsNodes(),
+    ).isEmpty()
+
+    composeTestRule.mainClock.advanceTimeBy(1_000L)
+    composeTestRule.onNodeWithText("Move 1 large file to Trash (48.0 MB)").assertDoesNotExist()
   }
 
   @Test
@@ -76,7 +153,8 @@ class CleanupUiTest {
         onToggleLargeFile = {},
         onOpenDocument = {},
         onIgnoreDuplicateGroup = {},
-        onMoveSelectedToTrash = {},
+        onTrashDuplicateGroup = {},
+        onMoveSelectedLargeFilesToTrash = {},
       )
     }
 
@@ -108,7 +186,8 @@ class CleanupUiTest {
         onToggleLargeFile = {},
         onOpenDocument = {},
         onIgnoreDuplicateGroup = {},
-        onMoveSelectedToTrash = {},
+        onTrashDuplicateGroup = {},
+        onMoveSelectedLargeFilesToTrash = {},
       )
     }
 
@@ -145,7 +224,7 @@ class CleanupUiTest {
             displayName = nameCopy,
             type = DocumentType.PDF,
             sizeBytes = 1_000_000L,
-            sourceLabel = "Downloads",
+            sourceLabel = "Download",
             isSelectedForTrash = true,
             isSuggestedKeep = false,
           ),
@@ -170,7 +249,8 @@ class CleanupUiTest {
         onToggleLargeFile = {},
         onOpenDocument = {},
         onIgnoreDuplicateGroup = {},
-        onMoveSelectedToTrash = {},
+        onTrashDuplicateGroup = {},
+        onMoveSelectedLargeFilesToTrash = {},
       )
     }
 
@@ -189,6 +269,60 @@ class CleanupUiTest {
       loaded = true,
       nowEpochMillis = 1_767_139_200_000L,
       duplicateGroups = listOf(
+        CleanupDuplicateGroupUiModel(
+          insightId = InsightId("dup:exact:photo"),
+          kind = DuplicateKind.EXACT,
+          title = "Exact duplicate · 2 files",
+          rationale = "Identical file in 2 folders",
+          members = listOf(
+            CleanupMemberUiModel(
+              documentId = DocumentId("WhatsApp/Media/WhatsApp Images/IMG-20250830-WA0001.jpg"),
+              displayName = "IMG-20250830-WA0001.jpg",
+              type = DocumentType.IMAGE,
+              sizeBytes = 1_024_000L,
+              sourceLabel = "WhatsApp/Media/WhatsApp Images",
+              isSelectedForTrash = false,
+              isSuggestedKeep = true,
+            ),
+            CleanupMemberUiModel(
+              documentId = DocumentId(
+                "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images/IMG-20250830-WA0001.jpg",
+              ),
+              displayName = "IMG-20250830-WA0001.jpg",
+              type = DocumentType.IMAGE,
+              sizeBytes = 1_024_000L,
+              sourceLabel = "com.whatsapp/…/WhatsApp Images",
+              isSelectedForTrash = true,
+              isSuggestedKeep = false,
+            ),
+          ),
+        ),
+        CleanupDuplicateGroupUiModel(
+          insightId = InsightId("dup:near:receipt"),
+          kind = DuplicateKind.NEAR,
+          title = "Similar files · 2 files",
+          rationale = "Visually or closely matching files, keeping best copy",
+          members = listOf(
+            CleanupMemberUiModel(
+              documentId = DocumentId("Pictures/Screenshots/receipt_store_highres.png"),
+              displayName = "receipt_store_highres.png",
+              type = DocumentType.IMAGE,
+              sizeBytes = 2_400_000L,
+              sourceLabel = "Screenshots",
+              isSelectedForTrash = false,
+              isSuggestedKeep = true,
+            ),
+            CleanupMemberUiModel(
+              documentId = DocumentId("Download/receipt_store_lowres.jpg"),
+              displayName = "receipt_store_lowres.jpg",
+              type = DocumentType.IMAGE,
+              sizeBytes = 982_000L,
+              sourceLabel = "Download",
+              isSelectedForTrash = true,
+              isSuggestedKeep = false,
+            ),
+          ),
+        ),
         CleanupDuplicateGroupUiModel(
           insightId = InsightId("dup:version:lease"),
           kind = DuplicateKind.VERSION_CHAIN,
@@ -209,33 +343,7 @@ class CleanupUiTest {
               displayName = "Lease_2027_final.pdf",
               type = DocumentType.PDF,
               sizeBytes = 2_516_582L,
-              sourceLabel = "Downloads",
-              isSelectedForTrash = true,
-              isSuggestedKeep = false,
-            ),
-          ),
-        ),
-        CleanupDuplicateGroupUiModel(
-          insightId = InsightId("dup:exact:policy"),
-          kind = DuplicateKind.EXACT,
-          title = "Exact duplicate · 2 files",
-          rationale = "Identical file in 2 folders",
-          members = listOf(
-            CleanupMemberUiModel(
-              documentId = DocumentId("Documents/StateFarm_Policy_2026.pdf"),
-              displayName = "StateFarm_Policy_2026.pdf",
-              type = DocumentType.PDF,
-              sizeBytes = 3_984_588L,
-              sourceLabel = "Documents",
-              isSelectedForTrash = false,
-              isSuggestedKeep = true,
-            ),
-            CleanupMemberUiModel(
-              documentId = DocumentId("Download/StateFarm_Policy_2026.pdf"),
-              displayName = "StateFarm_Policy_2026.pdf",
-              type = DocumentType.PDF,
-              sizeBytes = 3_984_588L,
-              sourceLabel = "Downloads",
+              sourceLabel = "Download",
               isSelectedForTrash = true,
               isSuggestedKeep = false,
             ),
@@ -249,7 +357,7 @@ class CleanupUiTest {
           type = DocumentType.OTHER,
           sizeBytes = 48L * 1_024L * 1_024L,
           lastModifiedEpochMillis = 1_750_000_000_000L,
-          sourceLabel = "Downloads",
+          sourceLabel = "Download",
           isSelectedForTrash = false,
         ),
       ),

@@ -47,6 +47,8 @@ import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import coil3.annotation.DelicateCoilApi
 import com.google.common.truth.Truth.assertThat
+import dev.bongballe.libs.design.FilePreviewKeyer
+import dev.bongballe.libs.design.FileThumbnailFetcher
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentType
 import dev.bongballe.libs.model.IndexProgress

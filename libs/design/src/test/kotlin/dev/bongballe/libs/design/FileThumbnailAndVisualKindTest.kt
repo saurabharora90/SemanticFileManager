@@ -1,4 +1,4 @@
-package dev.bongballe.features.files
+package dev.bongballe.libs.design
 
 import coil3.disk.directory
 import com.google.common.truth.Truth.assertThat

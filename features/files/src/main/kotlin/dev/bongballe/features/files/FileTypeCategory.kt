@@ -4,23 +4,24 @@ import android.webkit.MimeTypeMap
 import androidx.annotation.DrawableRes
 import dev.bongballe.libs.model.DocumentType
 import java.util.Locale
+import dev.bongballe.libs.design.R as DesignR
 
 /**
  * Dynamic file type grouping derived from file extensions, system MIME types, and [DocumentType].
  */
 enum class FileTypeCategory(val label: String, @param:DrawableRes val iconRes: Int) {
-  IMAGES("Images", R.drawable.ic_files_image),
-  VIDEOS("Videos", R.drawable.ic_files_video),
-  AUDIO("Audio", R.drawable.ic_files_audio),
-  PDFS("PDFs", R.drawable.ic_files_pdf),
-  DOCUMENTS("Documents", R.drawable.ic_files_doc),
-  SPREADSHEETS("Spreadsheets", R.drawable.ic_files_doc),
-  PRESENTATIONS("Presentations", R.drawable.ic_files_doc),
-  WEB_PAGES("Web pages", R.drawable.ic_files_html),
-  TEXT_NOTES("Text & notes", R.drawable.ic_files_text),
-  ARCHIVES("Archives", R.drawable.ic_files_archive),
-  APPS("Apps", R.drawable.ic_files_archive),
-  OTHER("Other files", R.drawable.ic_files_doc),
+  IMAGES("Images", DesignR.drawable.ic_design_image),
+  VIDEOS("Videos", DesignR.drawable.ic_design_video),
+  AUDIO("Audio", DesignR.drawable.ic_design_audio),
+  PDFS("PDFs", DesignR.drawable.ic_design_pdf),
+  DOCUMENTS("Documents", DesignR.drawable.ic_design_doc),
+  SPREADSHEETS("Spreadsheets", DesignR.drawable.ic_design_doc),
+  PRESENTATIONS("Presentations", DesignR.drawable.ic_design_doc),
+  WEB_PAGES("Web pages", DesignR.drawable.ic_design_html),
+  TEXT_NOTES("Text & notes", DesignR.drawable.ic_design_text),
+  ARCHIVES("Archives", DesignR.drawable.ic_design_archive),
+  APPS("Apps", DesignR.drawable.ic_design_archive),
+  OTHER("Other files", DesignR.drawable.ic_design_doc),
   ;
 
   companion object {

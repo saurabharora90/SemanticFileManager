@@ -19,10 +19,14 @@ foundry {
 }
 
 dependencies {
+  api(project(":libs:model"))
   api(project(":libs:theme"))
+  api(libs.coil.compose)
+  api(libs.kotlinx.coroutines.core)
 
   implementation(libs.androidx.core.ktx)
   implementation(libs.compose.animation)
+  implementation(libs.logcat)
 
   testImplementation(project(":libs:testing:screenshot"))
   testImplementation(libs.bundles.common.test)

@@ -8,8 +8,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
@@ -20,7 +22,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /** Section header row with slot-based title and optional trailing action. */
@@ -167,19 +172,32 @@ fun SfmListItemCard(
   onClick: (() -> Unit)? = null,
   onLongClick: (() -> Unit)? = null,
   selected: Boolean = false,
+  shape: Shape = MaterialTheme.shapes.largeIncreased,
+  containerColor: Color = if (selected) {
+    MaterialTheme.colorScheme.secondaryContainer
+  } else {
+    MaterialTheme.colorScheme.surfaceContainerLow
+  },
+  contentColor: Color = if (selected) {
+    MaterialTheme.colorScheme.onSecondaryContainer
+  } else {
+    MaterialTheme.colorScheme.onSurface
+  },
+  border: BorderStroke? = null,
+  contentPadding: PaddingValues = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+  minHeight: Dp = 56.dp,
   leadingContent: (@Composable () -> Unit)? = null,
   supportingContent: (@Composable () -> Unit)? = null,
   trailingContent: (@Composable () -> Unit)? = null,
 ) {
-  val colors = MaterialTheme.colorScheme
   val motion = MaterialTheme.motionScheme
-  val containerColor by animateColorAsState(
-    targetValue = if (selected) colors.secondaryContainer else colors.surfaceContainerLow,
+  val animatedContainerColor by animateColorAsState(
+    targetValue = containerColor,
     animationSpec = motion.fastEffectsSpec(),
     label = "listItemCardContainerColor",
   )
-  val contentColor by animateColorAsState(
-    targetValue = if (selected) colors.onSecondaryContainer else colors.onSurface,
+  val animatedContentColor by animateColorAsState(
+    targetValue = contentColor,
     animationSpec = motion.fastEffectsSpec(),
     label = "listItemCardContentColor",
   )
@@ -194,12 +212,17 @@ fun SfmListItemCard(
 
   Surface(
     modifier = modifier.fillMaxWidth(),
-    shape = MaterialTheme.shapes.largeIncreased,
-    color = containerColor,
-    contentColor = contentColor,
+    shape = shape,
+    color = animatedContainerColor,
+    contentColor = animatedContentColor,
+    border = border,
   ) {
     Row(
-      modifier = interactionModifier.padding(horizontal = 14.dp, vertical = 12.dp),
+      modifier = Modifier
+        .fillMaxWidth()
+        .then(interactionModifier)
+        .defaultMinSize(minHeight = minHeight)
+        .padding(contentPadding),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {

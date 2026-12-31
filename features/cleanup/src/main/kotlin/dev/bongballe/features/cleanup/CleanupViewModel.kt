@@ -88,6 +88,8 @@ class CleanupViewModel internal constructor(
   private var duplicateSelections: Map<InsightId, Set<DocumentId>> = emptyMap()
   private var largeFileSelections: Set<DocumentId> = emptySet()
   private var optimisticallyTrashedIds: Set<DocumentId> = emptySet()
+  private var busyInsightIds: Set<InsightId> = emptySet()
+  private var pendingFocusFilterReset: Boolean = false
   private var latestDuplicateInsights: List<Insight.Duplicate> = emptyList()
   private var latestLargeFiles: List<DocumentMetadata> = emptyList()
   private var insightsLoaded = false
@@ -205,6 +207,8 @@ class CleanupViewModel internal constructor(
           sourceLabel = locationLabels[meta.id.relativePath] ?: deriveSourceLabel(meta.id.relativePath),
           isSelectedForTrash = meta.id in selectedForGroup,
           isSuggestedKeep = meta.id == effectiveKeepId,
+          file = fileStorage.resolveFile(meta.id),
+          lastModifiedEpochMillis = meta.lastModifiedEpochMillis,
         )
       }
       CleanupDuplicateGroupUiModel(
@@ -214,6 +218,7 @@ class CleanupViewModel internal constructor(
         rationale = formatDuplicateGroupRationale(insight.group.kind, members.map { it.documentId.relativePath }),
         members = members,
         isHighlighted = focusId != null && insight.id.value == focusId,
+        isBusy = insight.id in busyInsightIds,
       )
     }
     val largeModels = latestLargeFiles
@@ -227,16 +232,26 @@ class CleanupViewModel internal constructor(
           lastModifiedEpochMillis = meta.lastModifiedEpochMillis,
           sourceLabel = deriveSourceLabel(meta.id.relativePath),
           isSelectedForTrash = meta.id in largeFileSelections,
+          file = fileStorage.resolveFile(meta.id),
         )
       }
+    val nextAvailableFilters = computeAvailableCleanupFilters(duplicateModels, largeModels)
+    val isLoaded = insightsLoaded && largeFilesLoaded
+    val focusedGroup = focusId?.let { id -> duplicateModels.firstOrNull { it.insightId.value == id } }
+    val shouldResetForFocus = pendingFocusFilterReset && insightsLoaded &&
+      focusedGroup != null && !focusedGroup.kind.matchesCleanupFilter(_uiState.value.activeFilter)
+    if (pendingFocusFilterReset && insightsLoaded) {
+      pendingFocusFilterReset = false
+    }
     _uiState.update { state ->
-      val nextFilter = if (duplicateModels.isNotEmpty() && largeModels.isNotEmpty()) {
-        state.activeFilter
-      } else {
-        CleanupFilter.All
+      val nextFilter = when {
+        shouldResetForFocus -> CleanupFilter.All
+        isLoaded && nextAvailableFilters.size <= 2 -> CleanupFilter.All
+        state.activeFilter != CleanupFilter.All && state.activeFilter !in nextAvailableFilters -> CleanupFilter.All
+        else -> state.activeFilter
       }
       state.copy(
-        loaded = insightsLoaded && largeFilesLoaded,
+        loaded = isLoaded,
         activeFilter = nextFilter,
         duplicateGroups = duplicateModels,
         largeFiles = largeModels,
@@ -246,15 +261,19 @@ class CleanupViewModel internal constructor(
   }
 
   fun setFocusInsightId(insightId: String?) {
+    if (insightId == _uiState.value.focusInsightId) return
+    pendingFocusFilterReset = insightId != null
     _uiState.update { it.copy(focusInsightId = insightId) }
     publishState()
   }
 
   fun selectFilter(filter: CleanupFilter) {
+    pendingFocusFilterReset = false
     _uiState.update { it.copy(activeFilter = filter) }
   }
 
   fun toggleDuplicateMemberForTrash(insightId: InsightId, documentId: DocumentId) {
+    if (insightId in busyInsightIds) return
     val group = _uiState.value.duplicateGroups.firstOrNull { it.insightId == insightId } ?: return
     val visibleMemberIds = group.members.map { it.documentId }.toSet()
     val currentSelected = duplicateSelections[insightId].orEmpty().intersect(visibleMemberIds)
@@ -268,6 +287,7 @@ class CleanupViewModel internal constructor(
   }
 
   fun toggleLargeFileForTrash(documentId: DocumentId) {
+    if (_uiState.value.isBusyLargeTrash) return
     largeFileSelections = if (documentId in largeFileSelections) {
       largeFileSelections - documentId
     } else {
@@ -277,104 +297,142 @@ class CleanupViewModel internal constructor(
   }
 
   fun ignoreDuplicateGroup(insightId: InsightId, onResolved: (Collection<InsightId>) -> Unit = {}) {
+    if (insightId in busyInsightIds) return
+    busyInsightIds = busyInsightIds + insightId
+    publishState()
     viewModelScope.launch {
-      appScope.async {
-        insightRepository.updateStatus(insightId, InsightStatus.DISMISSED)
-        onResolved(listOf(insightId))
-        logcat(LOG_TAG, LogPriority.INFO) { "Dismissed duplicate insight group: id=${insightId.value}" }
-      }.await()
-      showMessage("Ignored duplicate group")
+      try {
+        appScope.async {
+          insightRepository.updateStatus(insightId, InsightStatus.DISMISSED)
+          onResolved(listOf(insightId))
+          logcat(LOG_TAG, LogPriority.INFO) { "Dismissed duplicate insight group: id=${insightId.value}" }
+        }.await()
+        showMessage("Ignored duplicate group")
+      } finally {
+        busyInsightIds = busyInsightIds - insightId
+        publishState()
+      }
     }
   }
 
-  fun moveSelectedToTrash(onResolved: (Collection<InsightId>) -> Unit = {}) {
-    val currentState = _uiState.value
-    if (currentState.isBusy || currentState.selectedCount == 0) return
+  fun trashDuplicateGroup(insightId: InsightId, onResolved: (Collection<InsightId>) -> Unit = {}) {
+    if (insightId in busyInsightIds) return
+    val group = _uiState.value.duplicateGroups.firstOrNull { it.insightId == insightId } ?: return
+    val selectedIds = group.members.filter { it.isSelectedForTrash }.map { it.documentId }
+    if (selectedIds.isEmpty()) return
 
-    val selectedIds = LinkedHashSet<DocumentId>()
-    val groupMembersByInsight = mutableListOf<Pair<InsightId, Set<DocumentId>>>()
-    for (group in currentState.visibleDuplicateGroups) {
-      val toTrash = group.members.filter { it.isSelectedForTrash }.map { it.documentId }
-      if (toTrash.isNotEmpty()) {
-        selectedIds.addAll(toTrash)
-        groupMembersByInsight.add(group.insightId to toTrash.toSet())
-      }
-    }
-    currentState.visibleLargeFiles
-      .filter { it.isSelectedForTrash }
-      .forEach { selectedIds.add(it.documentId) }
-
-    val membersByInsightLookup = latestDuplicateInsights.associate {
-      it.id to it.group.members.map { m -> m.id }.toSet()
-    }
+    val allMembers = latestDuplicateInsights
+      .firstOrNull { it.id == insightId }
+      ?.group
+      ?.members
+      ?.map { it.id }
+      ?.toSet()
+      ?: group.members.map { it.documentId }.toSet()
     val previouslyTrashed = optimisticallyTrashedIds
     val now = clockMillis()
 
-    _uiState.update { it.copy(isBusy = true) }
+    busyInsightIds = busyInsightIds + insightId
+    publishState()
     viewModelScope.launch {
       try {
         val outcome = appScope.async {
-          val trashedPairs = mutableListOf<Pair<DocumentId, String>>()
-          val trashedIds = mutableSetOf<DocumentId>()
-          var failedCount = 0
-          for (docId in selectedIds) {
-            try {
-              val trashed = fileStorage.trashDocument(docId, now)
-              trashedPairs.add(trashed.id to trashed.displayName)
-              trashedIds.add(docId)
-            } catch (ce: CancellationException) {
-              throw ce
-            } catch (e: IOException) {
-              failedCount++
-              logcat(LOG_TAG, LogPriority.WARN) { "Trash failed for ${docId.relativePath}: ${e.asLog()}" }
-            } catch (e: SecurityException) {
-              failedCount++
-              logcat(LOG_TAG, LogPriority.WARN) { "Trash denied for ${docId.relativePath}: ${e.asLog()}" }
-            }
-          }
+          val (trashedPairs, trashedIds, failedCount) = trashDocumentIds(selectedIds, now)
           val resolvedInsights = mutableListOf<InsightId>()
-          val allKnownTrashed = previouslyTrashed + trashedIds
-          for ((insightId, _) in groupMembersByInsight) {
-            val allMembers = membersByInsightLookup[insightId].orEmpty()
-            val remainingCount = (allMembers - allKnownTrashed).size
-            if (allMembers.size >= 2 && remainingCount <= 1) {
-              insightRepository.updateStatus(insightId, InsightStatus.DONE)
-              resolvedInsights.add(insightId)
-            }
-          }
-          if (resolvedInsights.isNotEmpty()) {
+          val remainingCount = (allMembers - (previouslyTrashed + trashedIds)).size
+          if (allMembers.size >= 2 && remainingCount <= 1) {
+            insightRepository.updateStatus(insightId, InsightStatus.DONE)
+            resolvedInsights.add(insightId)
             onResolved(resolvedInsights)
           }
           if (trashedPairs.isNotEmpty()) {
             indexSyncTrigger.requestImmediateSync()
           }
           logcat(LOG_TAG, LogPriority.INFO) {
-            "Cleanup moved items to Trash: trashed=${trashedPairs.size}, failed=$failedCount, " +
-              "resolvedInsights=${resolvedInsights.size}"
+            "Cleanup trashed duplicate group: id=${insightId.value}, trashed=${trashedPairs.size}, " +
+              "failed=$failedCount, resolved=${resolvedInsights.isNotEmpty()}"
           }
-          Triple(trashedPairs, resolvedInsights, failedCount)
+          TrashOutcome(trashedPairs, resolvedInsights, failedCount)
         }.await()
 
-        val (trashedPairs, resolvedInsights, failedCount) = outcome
-        if (trashedPairs.isNotEmpty()) {
-          val trashedIdSet = trashedPairs.map { it.first }.toSet()
-          optimisticallyTrashedIds = optimisticallyTrashedIds + trashedIdSet
-          largeFileSelections = largeFileSelections - trashedIdSet
-          duplicateSelections = duplicateSelections.mapValues { (_, ids) -> ids - trashedIdSet }
-          publishState()
-          emitSnackbar(
-            CleanupSnackbarEvent.UndoTrash(
-              id = snackbarIds.getAndIncrement(),
-              trashedItems = trashedPairs,
-              resolvedInsightIds = resolvedInsights,
-            ),
-          )
-        } else if (failedCount > 0) {
-          showMessage("Could not move selected files to Trash.")
-        }
+        handleTrashOutcome(outcome)
       } finally {
-        _uiState.update { it.copy(isBusy = false) }
+        busyInsightIds = busyInsightIds - insightId
+        publishState()
       }
+    }
+  }
+
+  fun moveSelectedLargeFilesToTrash() {
+    val currentState = _uiState.value
+    if (currentState.isBusyLargeTrash || currentState.selectedLargeCount == 0) return
+    val selectedIds = currentState.visibleLargeFiles
+      .filter { it.isSelectedForTrash }
+      .map { it.documentId }
+    if (selectedIds.isEmpty()) return
+    val now = clockMillis()
+
+    _uiState.update { it.copy(isBusyLargeTrash = true) }
+    viewModelScope.launch {
+      try {
+        val outcome = appScope.async {
+          val (trashedPairs, _, failedCount) = trashDocumentIds(selectedIds, now)
+          if (trashedPairs.isNotEmpty()) {
+            indexSyncTrigger.requestImmediateSync()
+          }
+          logcat(LOG_TAG, LogPriority.INFO) {
+            "Cleanup trashed large files: trashed=${trashedPairs.size}, failed=$failedCount"
+          }
+          TrashOutcome(trashedPairs, emptyList(), failedCount)
+        }.await()
+
+        handleTrashOutcome(outcome)
+      } finally {
+        _uiState.update { it.copy(isBusyLargeTrash = false) }
+      }
+    }
+  }
+
+  private suspend fun trashDocumentIds(
+    docIds: List<DocumentId>,
+    nowEpochMillis: Long,
+  ): Triple<List<Pair<DocumentId, String>>, Set<DocumentId>, Int> {
+    val trashedPairs = mutableListOf<Pair<DocumentId, String>>()
+    val trashedIds = mutableSetOf<DocumentId>()
+    var failedCount = 0
+    for (docId in docIds) {
+      try {
+        val trashed = fileStorage.trashDocument(docId, nowEpochMillis)
+        trashedPairs.add(trashed.id to trashed.displayName)
+        trashedIds.add(docId)
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (e: IOException) {
+        failedCount++
+        logcat(LOG_TAG, LogPriority.WARN) { "Trash failed for ${docId.relativePath}: ${e.asLog()}" }
+      } catch (e: SecurityException) {
+        failedCount++
+        logcat(LOG_TAG, LogPriority.WARN) { "Trash denied for ${docId.relativePath}: ${e.asLog()}" }
+      }
+    }
+    return Triple(trashedPairs, trashedIds, failedCount)
+  }
+
+  private fun handleTrashOutcome(outcome: TrashOutcome) {
+    if (outcome.trashedPairs.isNotEmpty()) {
+      val trashedIdSet = outcome.trashedPairs.map { it.first }.toSet()
+      optimisticallyTrashedIds = optimisticallyTrashedIds + trashedIdSet
+      largeFileSelections = largeFileSelections - trashedIdSet
+      duplicateSelections = duplicateSelections.mapValues { (_, ids) -> ids - trashedIdSet }
+      publishState()
+      emitSnackbar(
+        CleanupSnackbarEvent.UndoTrash(
+          id = snackbarIds.getAndIncrement(),
+          trashedItems = outcome.trashedPairs,
+          resolvedInsightIds = outcome.resolvedInsightIds,
+        ),
+      )
+    } else if (outcome.failedCount > 0) {
+      showMessage("Could not move selected files to Trash.")
     }
   }
 
@@ -435,6 +493,12 @@ class CleanupViewModel internal constructor(
       state.copy(snackbarQueue = nextQueue)
     }
   }
+
+  private data class TrashOutcome(
+    val trashedPairs: List<Pair<DocumentId, String>>,
+    val resolvedInsightIds: List<InsightId>,
+    val failedCount: Int,
+  )
 
   private companion object {
     const val LOG_TAG = "CleanupViewModel"

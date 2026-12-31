@@ -1,4 +1,4 @@
-package dev.bongballe.features.files
+package dev.bongballe.libs.design
 
 import androidx.annotation.DrawableRes
 import dev.bongballe.libs.model.DocumentType
@@ -21,15 +21,15 @@ enum class FileVisualKind(val supportsThumbnailPreview: Boolean, val isDocumentP
 
   val iconRes: Int
     @DrawableRes get() = when (this) {
-      PDF -> R.drawable.ic_files_pdf
-      IMAGE -> R.drawable.ic_files_image
-      DOCX -> R.drawable.ic_files_doc
-      HTML -> R.drawable.ic_files_html
-      TEXT -> R.drawable.ic_files_text
-      AUDIO -> R.drawable.ic_files_audio
-      VIDEO -> R.drawable.ic_files_video
-      ARCHIVE -> R.drawable.ic_files_archive
-      OTHER -> R.drawable.ic_files_doc
+      PDF -> R.drawable.ic_design_pdf
+      IMAGE -> R.drawable.ic_design_image
+      DOCX -> R.drawable.ic_design_doc
+      HTML -> R.drawable.ic_design_html
+      TEXT -> R.drawable.ic_design_text
+      AUDIO -> R.drawable.ic_design_audio
+      VIDEO -> R.drawable.ic_design_video
+      ARCHIVE -> R.drawable.ic_design_archive
+      OTHER -> R.drawable.ic_design_doc
     }
 
   val detailsLabel: String

@@ -215,7 +215,7 @@ class InsightNotificationPlannerTest {
       zoneId = zoneId,
     ).single() as PlannedNotification.SingleDuplicate
     assertThat(planned.title).isEqualTo("Duplicate of primary_lease.pdf")
-    assertThat(planned.body).isEqualTo("random_copy.pdf in Downloads matches Documents · Save 2.9 MB")
+    assertThat(planned.body).isEqualTo("random_copy.pdf in Download matches Documents · Save 2.9 MB")
   }
 
   @Test
@@ -242,7 +242,7 @@ class InsightNotificationPlannerTest {
       zoneId = zoneId,
     ).single() as PlannedNotification.SingleDuplicate
     assertThat(sameNamePlanned.title).isEqualTo("Duplicate of policy.pdf")
-    assertThat(sameNamePlanned.body).isEqualTo("Copy in Downloads matches Documents · Save 1.9 MB")
+    assertThat(sameNamePlanned.body).isEqualTo("Copy in Download matches Documents · Save 1.9 MB")
 
     val sub2025 = policyDocs.copy(id = DocumentId("Documents/2025/policy.pdf"))
     val sub2026 = policyDocs.copy(id = DocumentId("Documents/2026/policy.pdf"))
@@ -279,7 +279,8 @@ class InsightNotificationPlannerTest {
       nowEpochMillis = nowEpochMillis,
       zoneId = zoneId,
     ).single() as PlannedNotification.SingleDuplicate
-    assertThat(threeCopyPlanned.body).isEqualTo("2 extra copies (including WhatsApp) match Documents · Save 3.8 MB")
+    assertThat(threeCopyPlanned.body)
+      .isEqualTo("2 extra copies (including WhatsApp Documents) match Documents · Save 3.8 MB")
 
     val dl1 = policyDownloads.copy(id = DocumentId("Download/policy.pdf"), lastModifiedEpochMillis = nowEpochMillis)
     val dl2 = policyDownloads.copy(
@@ -303,7 +304,7 @@ class InsightNotificationPlannerTest {
       nowEpochMillis = nowEpochMillis,
       zoneId = zoneId,
     ).single() as PlannedNotification.SingleDuplicate
-    assertThat(threeSameFolder.body).isEqualTo("3 copies in Downloads · Save 3.8 MB")
+    assertThat(threeSameFolder.body).isEqualTo("3 copies in Download · Save 3.8 MB")
 
     val newerDocsCopy = policyDocs.copy(
       id = DocumentId("Documents/policy (1).pdf"),
@@ -328,7 +329,7 @@ class InsightNotificationPlannerTest {
       zoneId = zoneId,
     ).single() as PlannedNotification.SingleDuplicate
     assertThat(threeMixedOldestDistinct.body)
-      .isEqualTo("2 extra copies (including Downloads) match Documents · Save 3.8 MB")
+      .isEqualTo("2 extra copies (including Download) match Documents · Save 3.8 MB")
 
     val dupBig = duplicate("dup:big", "BigPolicy.pdf", 4_000_000L)
     val dupSmall = duplicate("dup:small", "Note.pdf", 1_000_000L)

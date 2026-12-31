@@ -196,7 +196,7 @@ class NowViewModelTest {
     assertThat(savings.duplicateGroupCount).isEqualTo(1)
     assertThat(savings.staleFileCount).isEqualTo(0)
     assertThat(savings.topDuplicateFileName).isEqualTo("Policy.pdf")
-    assertThat(savings.topDuplicateLocations).isEqualTo("Downloads & Documents")
+    assertThat(savings.topDuplicateLocations).isEqualTo("Download & Documents")
     assertThat(savings.topDuplicateType).isEqualTo(DocumentType.PDF)
   }
 
@@ -378,7 +378,7 @@ class NowViewModelTest {
     )
 
     val vm = createViewModel()
-    assertThat(vm.uiState.value.storageSavings?.topDuplicateLocations).isEqualTo("Downloads & Documents")
+    assertThat(vm.uiState.value.storageSavings?.topDuplicateLocations).isEqualTo("Download & Documents")
 
     val thirdSameFolder = metadata("Documents/policy (2).pdf", "policy (2).pdf", 2_000_000L, DocumentType.PDF)
     fakeInsights.insightsFlow.value = listOf(

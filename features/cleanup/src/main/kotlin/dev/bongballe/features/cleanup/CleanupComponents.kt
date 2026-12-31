@@ -1,52 +1,66 @@
 package dev.bongballe.features.cleanup
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.dp
 import dev.bongballe.libs.base.formatByteSize
 import dev.bongballe.libs.base.formatRelativeDate
 import dev.bongballe.libs.design.SfmDuplicateGroupCard
 import dev.bongballe.libs.design.SfmDuplicateGroupCardDefaults
+import dev.bongballe.libs.design.SfmFileRowDefaults
+import dev.bongballe.libs.design.SfmFileThumbnail
 import dev.bongballe.libs.design.SfmHeroCard
 import dev.bongballe.libs.design.SfmHeroCardDefaults
-import dev.bongballe.libs.model.DocumentType
-import dev.bongballe.libs.design.R as DesignR
+import dev.bongballe.libs.design.SfmListItemCard
+import dev.bongballe.libs.design.SfmTonalButton
 
 @Composable
 internal fun CleanupSummaryHeroCard(
-  selectedBytes: Long,
-  selectedCount: Int,
+  reclaimableBytes: Long,
+  duplicateGroupCount: Int,
+  largeFileCount: Int,
   modifier: Modifier = Modifier,
 ) {
   val colors = MaterialTheme.colorScheme
-  val subtitle = when (selectedCount) {
-    0 -> "Select files below to move to Trash · Always undoable"
-    1 -> "1 file selected · Always undoable"
-    else -> "$selectedCount files selected · Always undoable"
+  val motion = MaterialTheme.motionScheme
+  val dupLabel = if (duplicateGroupCount == 1) "1 duplicate group" else "$duplicateGroupCount duplicate groups"
+  val largeLabel = if (largeFileCount == 1) "1 large untouched file" else "$largeFileCount large untouched files"
+  val subtitle = when {
+    duplicateGroupCount > 0 && largeFileCount > 0 -> "$dupLabel · $largeLabel · Always undoable"
+    duplicateGroupCount > 0 -> "$dupLabel · Review card by card · Always undoable"
+    largeFileCount > 0 -> "$largeLabel · Always undoable"
+    else -> "Review items below · Always undoable"
   }
   SfmHeroCard(
     modifier = modifier,
     containerColor = colors.tertiaryContainer,
     contentColor = colors.onTertiaryContainer,
-    title = { SfmHeroCardDefaults.DisplayMetric(formatByteSize(selectedBytes)) },
+    title = {
+      AnimatedContent(
+        targetState = formatByteSize(reclaimableBytes),
+        transitionSpec = {
+          fadeIn(motion.fastEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec())
+        },
+        label = "cleanupHeroBytes",
+      ) { metric ->
+        SfmHeroCardDefaults.DisplayMetric(metric)
+      }
+    },
     subtitle = { SfmHeroCardDefaults.Subtitle(subtitle) },
   )
 }
@@ -57,31 +71,66 @@ internal fun CleanupDuplicateGroupCard(
   onToggleMember: (CleanupMemberUiModel) -> Unit,
   onOpenMember: (CleanupMemberUiModel) -> Unit,
   onIgnoreGroup: () -> Unit,
+  onTrashGroup: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val colors = MaterialTheme.colorScheme
+  val typography = MaterialTheme.typography
   val border = if (group.isHighlighted) BorderStroke(2.dp, colors.primary) else null
+  val ctaLabel = when {
+    group.selectedCount == 0 -> "Select copies to move to Trash"
+    group.allSelectedForTrash ->
+      "Move all ${group.selectedCount} copies to Trash (${formatByteSize(group.selectedBytes)})"
+    group.selectedCount == 1 -> "Move 1 copy to Trash (${formatByteSize(group.selectedBytes)})"
+    else -> "Move ${group.selectedCount} copies to Trash (${formatByteSize(group.selectedBytes)})"
+  }
 
   SfmDuplicateGroupCard(
     modifier = modifier,
     border = border,
     title = { SfmDuplicateGroupCardDefaults.Title(group.title) },
     rationale = { SfmDuplicateGroupCardDefaults.Rationale(group.rationale) },
-    headerAction = { SfmDuplicateGroupCardDefaults.IgnoreAction(onClick = onIgnoreGroup) },
+    headerAction = {
+      SfmDuplicateGroupCardDefaults.IgnoreAction(
+        onClick = onIgnoreGroup,
+        enabled = !group.isBusy,
+      )
+    },
     footerNotice = if (group.allSelectedForTrash) {
       { SfmDuplicateGroupCardDefaults.AllCopiesTrashNotice() }
     } else {
       null
+    },
+    actionContent = {
+      SfmTonalButton(
+        onClick = onTrashGroup,
+        enabled = group.selectedCount > 0 && !group.isBusy,
+        containerColor = colors.tertiary,
+        contentColor = colors.onTertiary,
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Text(text = ctaLabel, style = typography.labelLargeEmphasized)
+      }
     },
   ) {
     group.members.forEach { member ->
       SfmDuplicateGroupCardDefaults.MemberRow(
         displayName = member.displayName,
         metaText = "${formatByteSize(member.sizeBytes)} · ${member.sourceLabel}",
-        iconRes = fileIconForType(member.type),
         isSelectedForTrash = member.isSelectedForTrash,
         onToggle = { onToggleMember(member) },
         onOpen = { onOpenMember(member) },
+        enabled = !group.isBusy,
+        leadingContent = {
+          SfmFileThumbnail(
+            file = member.file,
+            displayName = member.displayName,
+            documentType = member.type,
+            lastModifiedEpochMillis = member.lastModifiedEpochMillis,
+            sizeBytes = member.sizeBytes,
+            modifier = Modifier.size(40.dp),
+          )
+        },
       )
     }
   }
@@ -94,72 +143,60 @@ internal fun CleanupLargeFileRow(
   onToggle: () -> Unit,
   onOpen: () -> Unit,
   modifier: Modifier = Modifier,
+  enabled: Boolean = true,
+  shape: Shape = MaterialTheme.shapes.largeIncreased,
 ) {
   val colors = MaterialTheme.colorScheme
-  val typography = MaterialTheme.typography
   val dateText = formatRelativeDate(item.lastModifiedEpochMillis, nowEpochMillis)
 
-  Surface(
-    modifier = modifier
-      .fillMaxWidth()
-      .clickable(onClick = onToggle),
-    shape = MaterialTheme.shapes.largeIncreased,
-    color = if (item.isSelectedForTrash) colors.tertiaryContainer.copy(alpha = 0.65f) else colors.surfaceContainerLow,
+  SfmListItemCard(
+    modifier = modifier,
+    onClick = if (enabled) onToggle else null,
+    shape = shape,
+    containerColor = if (item.isSelectedForTrash) {
+      colors.tertiaryContainer.copy(alpha = 0.65f)
+    } else {
+      colors.surfaceContainerLow
+    },
     contentColor = colors.onSurface,
-  ) {
-    Row(
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(start = 14.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-      Icon(
-        painter = painterResource(id = fileIconForType(item.type)),
-        contentDescription = null,
-        tint = colors.onSurfaceVariant,
-        modifier = Modifier.size(22.dp),
+    contentPadding = PaddingValues(start = 12.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
+    minHeight = 60.dp,
+    leadingContent = {
+      SfmFileThumbnail(
+        file = item.file,
+        displayName = item.displayName,
+        documentType = item.type,
+        lastModifiedEpochMillis = item.lastModifiedEpochMillis,
+        sizeBytes = item.sizeBytes,
+        modifier = Modifier.size(40.dp),
       )
-      Column(
-        modifier = Modifier.weight(1f),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-      ) {
-        Text(
-          text = item.displayName,
-          style = typography.bodyLargeEmphasized,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-          text = "${formatByteSize(item.sizeBytes)} · $dateText · ${item.sourceLabel}",
-          style = typography.bodySmall,
-          color = colors.onSurfaceVariant,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-      }
-      IconButton(onClick = onOpen, modifier = Modifier.size(36.dp)) {
-        Icon(
-          painter = painterResource(id = DesignR.drawable.ic_design_open_in_new),
-          contentDescription = "Open ${item.displayName}",
+    },
+    headlineContent = {
+      SfmFileRowDefaults.Title(text = item.displayName)
+    },
+    supportingContent = {
+      SfmFileRowDefaults.Subtitle(
+        text = "${formatByteSize(item.sizeBytes)} · $dateText · ${item.sourceLabel}",
+        color = colors.onSurfaceVariant,
+      )
+    },
+    trailingContent = {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        SfmFileRowDefaults.OpenAction(
+          displayName = item.displayName,
+          onClick = onOpen,
           tint = colors.onSurfaceVariant,
-          modifier = Modifier.size(18.dp),
+        )
+        Checkbox(
+          checked = item.isSelectedForTrash,
+          enabled = enabled,
+          onCheckedChange = { onToggle() },
+          colors = CheckboxDefaults.colors(
+            checkedColor = colors.tertiary,
+            checkmarkColor = colors.onTertiary,
+          ),
         )
       }
-      Checkbox(
-        checked = item.isSelectedForTrash,
-        onCheckedChange = { onToggle() },
-        colors = CheckboxDefaults.colors(
-          checkedColor = colors.tertiary,
-          checkmarkColor = colors.onTertiary,
-        ),
-      )
-    }
-  }
-}
-
-private fun fileIconForType(type: DocumentType): Int = when (type) {
-  DocumentType.PDF -> DesignR.drawable.ic_design_pdf
-  DocumentType.IMAGE -> DesignR.drawable.ic_design_image
-  else -> DesignR.drawable.ic_design_file
+    },
+  )
 }

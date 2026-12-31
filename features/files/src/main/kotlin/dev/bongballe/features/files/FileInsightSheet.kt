@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
@@ -17,6 +18,7 @@ import dev.bongballe.libs.design.SfmDeadlineCard
 import dev.bongballe.libs.design.SfmDeadlineCardDefaults
 import dev.bongballe.libs.design.SfmDuplicateGroupCard
 import dev.bongballe.libs.design.SfmDuplicateGroupCardDefaults
+import dev.bongballe.libs.design.SfmFileThumbnail
 import dev.bongballe.libs.design.SfmTonalButton
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentType
@@ -129,10 +131,19 @@ internal fun FileDuplicateInsightSheetContent(
         SfmDuplicateGroupCardDefaults.MemberRow(
           displayName = member.displayName,
           metaText = "${formatByteSize(member.sizeBytes)} · ${member.sourceLabel}",
-          iconRes = insightFileIcon(member.type),
           isSelectedForTrash = member.isSelectedForTrash,
           onToggle = { onToggleMember(member.documentId) },
           onOpen = { onOpenMember(member.documentId) },
+          leadingContent = {
+            SfmFileThumbnail(
+              file = member.file,
+              displayName = member.displayName,
+              documentType = member.type,
+              lastModifiedEpochMillis = member.lastModifiedEpochMillis,
+              sizeBytes = member.sizeBytes,
+              modifier = Modifier.size(40.dp),
+            )
+          },
         )
       }
     }

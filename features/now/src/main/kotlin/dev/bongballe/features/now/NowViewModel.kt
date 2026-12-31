@@ -213,6 +213,7 @@ class NowViewModel internal constructor(
         sizeBytes = meta.sizeBytes,
         lastModifiedEpochMillis = meta.lastModifiedEpochMillis,
         sourceLabel = deriveSourceLabel(meta.id.relativePath),
+        file = fileStorage.resolveFile(meta.id),
       )
     }
 

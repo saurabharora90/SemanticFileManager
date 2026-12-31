@@ -30,6 +30,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.bongballe.libs.design.FileVisualKind
+import dev.bongballe.libs.design.SfmFileThumbnail
 import dev.bongballe.libs.design.SfmFolderPickerContent
 import dev.bongballe.libs.design.SfmFolderPickerDefaults
 import dev.bongballe.libs.design.SfmFolderPickerItem
@@ -86,7 +88,14 @@ internal fun FileActionSheetContent(
           modifier = Modifier.size(38.dp),
         )
       } else {
-        FileThumbnailOrIcon(item = item, modifier = Modifier.size(44.dp))
+        SfmFileThumbnail(
+          file = item.file,
+          displayName = item.name,
+          documentType = item.documentType,
+          lastModifiedEpochMillis = item.lastModifiedEpochMillis,
+          sizeBytes = item.sizeBytes ?: 0L,
+          modifier = Modifier.size(44.dp),
+        )
       }
       Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(

@@ -33,6 +33,8 @@ import dev.bongballe.libs.base.formatRelativeDate
 import dev.bongballe.libs.design.SfmBadgeTone
 import dev.bongballe.libs.design.SfmDeadlineCard
 import dev.bongballe.libs.design.SfmDeadlineCardDefaults
+import dev.bongballe.libs.design.SfmFileRowDefaults
+import dev.bongballe.libs.design.SfmFileThumbnail
 import dev.bongballe.libs.design.SfmHeroCard
 import dev.bongballe.libs.design.SfmHeroCardDefaults
 import dev.bongballe.libs.design.SfmListItemCard
@@ -280,20 +282,17 @@ internal fun NowRecentActivityRow(
     modifier = modifier,
     onClick = onClick,
     leadingContent = {
-      Icon(
-        painter = painterResource(id = fileIconForType(item.type)),
-        contentDescription = null,
-        tint = colors.onSurfaceVariant,
-        modifier = Modifier.size(22.dp),
+      SfmFileThumbnail(
+        file = item.file,
+        displayName = item.displayName,
+        documentType = item.type,
+        lastModifiedEpochMillis = item.lastModifiedEpochMillis,
+        sizeBytes = item.sizeBytes,
+        modifier = Modifier.size(40.dp),
       )
     },
     headlineContent = {
-      Text(
-        text = item.displayName,
-        style = typography.bodyLargeEmphasized,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-      )
+      SfmFileRowDefaults.Title(text = item.displayName)
     },
     supportingContent = {
       Text(
