@@ -2,7 +2,9 @@ package dev.bongballe.features.files
 
 import android.graphics.Bitmap
 import android.graphics.Color
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.height
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -11,8 +13,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -28,6 +33,7 @@ import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
@@ -708,6 +714,102 @@ class FilesUiTest {
     assertThat(duplicateIgnored).isEqualTo(1)
   }
 
+  @Test
+  fun filesContent_gridBadgeClickAndSelectionModeSuppressesBadgeClicks() {
+    val badgeClicks = mutableListOf<FileEntryItem>()
+    val fileClicks = mutableListOf<FileEntryItem>()
+
+    composeTestRule.setContentWithTheme {
+      TestFilesHost(
+        onFileClick = { fileClicks.add(it) },
+        onBadgeClick = { badgeClicks.add(it) },
+      )
+    }
+
+    composeTestRule.onNodeWithContentDescription("Switch to grid view").performClick()
+    composeTestRule.onNodeWithText("Duplicate")
+      .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+      .performClick()
+    assertThat(badgeClicks.map { it.name }).containsExactly("StateFarm_Policy_2026.pdf")
+    assertThat(fileClicks).isEmpty()
+
+    // Enter selection mode in grid view; badge tap should select/toggle rather than invoke onBadgeClick.
+    composeTestRule.onNodeWithText("PayStub_Dec2026.pdf").performTouchInput { longClick() }
+    composeTestRule.onNodeWithText("Duplicate").performClick()
+    assertThat(badgeClicks).hasSize(1)
+    assertThat(fileClicks.map { it.name }).contains("StateFarm_Policy_2026.pdf")
+
+    // Clear selection to reveal view-mode toggle, switch to list view, then re-enter selection mode.
+    composeTestRule.onNodeWithContentDescription("Clear selection").performClick()
+    composeTestRule.onNodeWithContentDescription("Switch to list view").performClick()
+    composeTestRule.onNodeWithText("PayStub_Dec2026.pdf").performTouchInput { longClick() }
+    composeTestRule.onNodeWithText("Due in 12d").assertDoesNotExist()
+    assertThat(badgeClicks).hasSize(1)
+    assertThat(fileClicks.map { it.name }).containsExactly("StateFarm_Policy_2026.pdf")
+  }
+
+  @Test
+  fun filesContent_duplicateSheetOpenReviewAndCleanDismissesSheetAndPassesFocusId() {
+    val focusIds = mutableListOf<String?>()
+    val duplicateSheet = FileInsightSheetScreenshotTest.sampleDuplicateSheet(allSelected = false)
+    val initialState = sampleFilesUiState().copy(activeInsightSheet = duplicateSheet)
+
+    composeTestRule.setContentWithTheme {
+      TestFilesHost(
+        initialState = initialState,
+        onReviewReclaimable = { focusIds.add(it) },
+      )
+    }
+
+    composeTestRule.onNodeWithText("Open Review & clean").assertIsDisplayed().performClick()
+    composeTestRule.waitForIdle()
+
+    assertThat(focusIds).containsExactly(duplicateSheet.insightId.value)
+    composeTestRule.onNodeWithText("Open Review & clean").assertDoesNotExist()
+  }
+
+  @Test
+  fun fileInsightSheets_largeDuplicateGroupScrollsToBottomActions() {
+    var reviewClicks = 0
+    val members = (1..8).map { index ->
+      DuplicateSheetMember(
+        documentId = DocumentId("Documents/Folder$index/Policy_$index.pdf"),
+        displayName = "Policy_$index.pdf",
+        type = DocumentType.PDF,
+        sizeBytes = 2_000_000L,
+        sourceLabel = "Documents/Folder$index",
+        isSelectedForTrash = index > 1,
+        isSuggestedKeep = index == 1,
+      )
+    }
+    val largeSheet = ActiveFileInsightSheet.Duplicate(
+      insightId = dev.bongballe.libs.model.InsightId("dup:large"),
+      kind = dev.bongballe.libs.model.DuplicateKind.EXACT,
+      title = "Exact duplicate · 8 files",
+      rationale = "Identical file in 8 folders",
+      members = members,
+    )
+
+    composeTestRule.setContentWithTheme {
+      Box(modifier = Modifier.height(420.dp)) {
+        FileDuplicateInsightSheetContent(
+          sheet = largeSheet,
+          onToggleMember = {},
+          onOpenMember = {},
+          onIgnore = {},
+          onMoveSelectedToTrash = {},
+          onOpenReviewAndClean = { reviewClicks++ },
+        )
+      }
+    }
+
+    composeTestRule.onNodeWithText("Open Review & clean")
+      .performScrollTo()
+      .assertIsDisplayed()
+      .performClick()
+    assertThat(reviewClicks).isEqualTo(1)
+  }
+
   @Composable
   private fun TestFilesHost(
     initialState: FilesUiState = sampleFilesUiState(),
@@ -724,6 +826,7 @@ class FilesUiTest {
     onFileClick: (FileEntryItem) -> Unit = {},
     onBadgeClick: (FileEntryItem) -> Unit = {},
     onSheetInsightClick: (FileEntryItem) -> Unit = {},
+    onReviewReclaimable: (String?) -> Unit = {},
   ) {
     var state by remember { mutableStateOf(initialState) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -767,6 +870,7 @@ class FilesUiTest {
       onItemLongClick = { item -> state = state.copy(selectedPaths = setOf(item.relativePath)) },
       onMoreClick = { item -> state = state.copy(actionSheetItem = item, selectedPaths = emptySet()) },
       onBadgeClick = onBadgeClick,
+      onDismissInsightSheet = { state = state.copy(activeInsightSheet = null) },
       onClearSelection = { state = state.copy(selectedPaths = emptySet()) },
       onToggleSelectAll = {
         val all = state.visibleSelectableItems.map { it.relativePath }.toSet()
@@ -777,7 +881,7 @@ class FilesUiTest {
       onBatchCopy = {},
       onBatchTrash = onBatchTrash,
       onTypeSelect = {},
-      onReviewReclaimable = {},
+      onReviewReclaimable = onReviewReclaimable,
       onDossierClick = { dossier -> state = state.copy(activeDossierId = dossier.id) },
       onDossierBack = { state = state.copy(activeDossierId = null) },
       onDossierTogglePin = onPinToggle,

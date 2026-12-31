@@ -4,6 +4,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -28,44 +30,49 @@ internal fun FileDeadlineInsightSheetContent(
   onIgnore: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  SfmDeadlineCard(
+  Column(
     modifier = modifier
+      .fillMaxWidth()
+      .verticalScroll(rememberScrollState())
       .padding(horizontal = 16.dp)
       .padding(bottom = 24.dp),
-    eyebrow = {
-      SfmDeadlineCardDefaults.Eyebrow("Upcoming deadline · ${sheet.relativeDuePhrase}")
-    },
-    headerAction = {
-      SfmDeadlineCardDefaults.IgnoreAction(onClick = onIgnore)
-    },
-    title = {
-      SfmDeadlineCardDefaults.Title(sheet.title)
-    },
-    subtitle = if (sheet.contextSnippet.isNotBlank()) {
-      { SfmDeadlineCardDefaults.Subtitle(sheet.contextSnippet) }
-    } else {
-      null
-    },
-    dateBadge = {
-      SfmDeadlineCardDefaults.DateBadge(
-        monthShort = sheet.monthShort,
-        dayOfMonth = sheet.dayOfMonth,
-      )
-    },
-    supportingContent = {
-      SfmDeadlineCardDefaults.SourceFilePill(
-        fileName = sheet.sourceFileName,
-        iconRes = insightFileIcon(sheet.sourceType),
-        onClick = onOpenFile,
-      )
-    },
-    actionContent = {
-      SfmDeadlineCardDefaults.AddToCalendarButton(
-        onClick = onAddToCalendar,
-        modifier = Modifier.fillMaxWidth(),
-      )
-    },
-  )
+  ) {
+    SfmDeadlineCard(
+      eyebrow = {
+        SfmDeadlineCardDefaults.Eyebrow("Upcoming deadline · ${sheet.relativeDuePhrase}")
+      },
+      headerAction = {
+        SfmDeadlineCardDefaults.IgnoreAction(onClick = onIgnore)
+      },
+      title = {
+        SfmDeadlineCardDefaults.Title(sheet.title)
+      },
+      subtitle = if (sheet.contextSnippet.isNotBlank()) {
+        { SfmDeadlineCardDefaults.Subtitle(sheet.contextSnippet) }
+      } else {
+        null
+      },
+      dateBadge = {
+        SfmDeadlineCardDefaults.DateBadge(
+          monthShort = sheet.monthShort,
+          dayOfMonth = sheet.dayOfMonth,
+        )
+      },
+      supportingContent = {
+        SfmDeadlineCardDefaults.SourceFilePill(
+          fileName = sheet.sourceFileName,
+          iconRes = insightFileIcon(sheet.sourceType),
+          onClick = onOpenFile,
+        )
+      },
+      actionContent = {
+        SfmDeadlineCardDefaults.AddToCalendarButton(
+          onClick = onAddToCalendar,
+          modifier = Modifier.fillMaxWidth(),
+        )
+      },
+    )
+  }
 }
 
 @Composable
@@ -91,6 +98,7 @@ internal fun FileDuplicateInsightSheetContent(
   Column(
     modifier = modifier
       .fillMaxWidth()
+      .verticalScroll(rememberScrollState())
       .padding(horizontal = 16.dp)
       .padding(bottom = 24.dp),
     verticalArrangement = Arrangement.spacedBy(8.dp),

@@ -4,6 +4,7 @@ import dev.bongballe.libs.base.deriveSourceLabel
 import dev.bongballe.libs.base.formatByteSize
 import dev.bongballe.libs.base.formatDuplicateLocationLabels
 import dev.bongballe.libs.base.formatRelativeDuePhrase
+import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.Insight
 import dev.bongballe.libs.model.InsightId
 import dev.bongballe.libs.model.InsightStatus
@@ -166,7 +167,10 @@ internal object InsightNotificationPlanner {
           it.notifiedAtEpochMillis == null &&
           it.group.reclaimableBytes > 0L
       }
-      .sortedByDescending { it.group.reclaimableBytes }
+      .sortedWith(
+        compareByDescending<Insight.Duplicate> { it.group.reclaimableBytes }
+          .thenBy { it.id.value },
+      )
 
     if (eligible.isEmpty()) return emptyList()
     return if (eligible.size <= INDIVIDUAL_DUPLICATE_LIMIT) {
@@ -174,15 +178,23 @@ internal object InsightNotificationPlanner {
       val keep = dup.group.members.firstOrNull { it.id == dup.group.suggestedKeepId } ?: dup.group.members.first()
       val copies = dup.group.members
         .filter { it.id != keep.id }
-        .sortedByDescending { it.lastModifiedEpochMillis }
+        .sortedWith(
+          compareByDescending<DocumentMetadata> { it.lastModifiedEpochMillis }
+            .thenBy { it.id.relativePath },
+        )
       val newestCopy = copies.firstOrNull()
       val locationLabels = formatDuplicateLocationLabels(dup.group.members.map { it.id.relativePath })
       val keepLoc = locationLabels[keep.id.relativePath] ?: deriveSourceLabel(keep.id.relativePath)
       val copyLoc = newestCopy?.let { locationLabels[it.id.relativePath] ?: deriveSourceLabel(it.id.relativePath) }
+      val distinctCopyLoc = copies
+        .map { locationLabels[it.id.relativePath] ?: deriveSourceLabel(it.id.relativePath) }
+        .firstOrNull { it != keepLoc }
       val savings = formatByteSize(dup.group.reclaimableBytes)
       val body = when {
-        copies.size > 1 && copyLoc != null ->
-          "${copies.size} extra copies (including $copyLoc) match $keepLoc · Save $savings"
+        copies.size > 1 && distinctCopyLoc != null ->
+          "${copies.size} extra copies (including $distinctCopyLoc) match $keepLoc · Save $savings"
+        copies.size > 1 ->
+          "${dup.group.members.size} copies in $keepLoc · Save $savings"
         newestCopy != null && newestCopy.displayName != keep.displayName && copyLoc != null && copyLoc != keepLoc ->
           "${newestCopy.displayName} in $copyLoc matches $keepLoc · Save $savings"
         newestCopy != null && newestCopy.displayName != keep.displayName ->

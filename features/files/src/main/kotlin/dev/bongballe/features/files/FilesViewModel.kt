@@ -15,6 +15,8 @@ import dev.bongballe.data.index.InsightRepository
 import dev.bongballe.libs.base.DispatcherType
 import dev.bongballe.libs.base.deriveSourceLabel
 import dev.bongballe.libs.base.formatDueDateMonthDay
+import dev.bongballe.libs.base.formatDuplicateGroupRationale
+import dev.bongballe.libs.base.formatDuplicateGroupTitle
 import dev.bongballe.libs.base.formatDuplicateLocationLabels
 import dev.bongballe.libs.base.formatRelativeDuePhrase
 import dev.bongballe.libs.base.qualifier.WithDispatcherType
@@ -22,7 +24,6 @@ import dev.bongballe.libs.base.qualifier.WithScope
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.DocumentType
-import dev.bongballe.libs.model.DuplicateKind
 import dev.bongballe.libs.model.ExtractionStatus
 import dev.bongballe.libs.model.IndexProgress
 import dev.bongballe.libs.model.IndexSyncMode
@@ -855,6 +856,7 @@ class FilesViewModel internal constructor(
   fun resolveFile(documentId: DocumentId): File = fileStorage.resolveFile(documentId)
 
   fun openInsightSheet(item: FileEntryItem) {
+    _uiState.update { it.copy(actionSheetItem = null) }
     val badge = item.badge ?: return
     val insight = sources.value.semantic.insights.firstOrNull {
       it.id == badge.insightId && it.status != InsightStatus.DISMISSED && it.status != InsightStatus.DONE
@@ -874,16 +876,15 @@ class FilesViewModel internal constructor(
           monthShort = monthDay.first,
           dayOfMonth = monthDay.second,
           relativeDuePhrase = formatRelativeDuePhrase(insight.dueDateIso, now) ?: insight.dueDateIso,
-          documentId = insight.documentIds.first(),
+          documentId = item.documentId ?: insight.documentIds.first(),
           sourceFileName = item.name,
           sourceType = item.documentType,
           contextSnippet = insight.contextSnippet,
         )
       }
       is Insight.Duplicate -> {
-        val inFlightTrashIds = sources.value.mutations.pendingTrashOps.values
-          .flatMapTo(HashSet()) { it.targetIds }
-        val remainingMembers = insight.group.members.filter { it.id !in inFlightTrashIds }
+        val isHidden = sources.value.mutations.hiddenDocumentFilter()
+        val remainingMembers = insight.group.members.filterNot { isHidden(it.id) }
         if (remainingMembers.size < 2) {
           showMessage("Duplicate already resolved")
           return
@@ -910,8 +911,8 @@ class FilesViewModel internal constructor(
         ActiveFileInsightSheet.Duplicate(
           insightId = insight.id,
           kind = insight.group.kind,
-          title = formatDuplicateSheetTitle(insight.group.kind, members.size),
-          rationale = formatDuplicateSheetRationale(insight.group.kind, members),
+          title = formatDuplicateGroupTitle(insight.group.kind, members.size),
+          rationale = formatDuplicateGroupRationale(insight.group.kind, members.map { it.documentId.relativePath }),
           members = members,
         )
       }
@@ -920,7 +921,7 @@ class FilesViewModel internal constructor(
         return
       }
     }
-    _uiState.update { it.copy(actionSheetItem = null, activeInsightSheet = sheet) }
+    _uiState.update { it.copy(activeInsightSheet = sheet) }
   }
 
   fun dismissInsightSheet() {
@@ -1005,31 +1006,6 @@ class FilesViewModel internal constructor(
       insightToResolve = sheet.insightId to allMemberIds,
       onResolveInsights = onResolveInsights,
     )
-  }
-
-  private fun formatDuplicateSheetTitle(kind: DuplicateKind, memberCount: Int): String {
-    val label = when (kind) {
-      DuplicateKind.EXACT -> "Exact duplicate"
-      DuplicateKind.VERSION_CHAIN -> "Version chain"
-      DuplicateKind.NEAR -> "Similar files"
-    }
-    return "$label · $memberCount files"
-  }
-
-  private fun formatDuplicateSheetRationale(kind: DuplicateKind, members: List<DuplicateSheetMember>): String {
-    val folderCount = members
-      .map { it.documentId.relativePath.substringBeforeLast('/', "") }
-      .distinct()
-      .size
-    return when (kind) {
-      DuplicateKind.EXACT -> if (folderCount > 1) {
-        "Identical file in $folderCount folders"
-      } else {
-        "Identical file copies in the same folder"
-      }
-      DuplicateKind.VERSION_CHAIN -> "Same document family, keeping newest copy"
-      DuplicateKind.NEAR -> "Visually or closely matching files, keeping best copy"
-    }
   }
 
   fun openRenameDialog(item: FileEntryItem) {
@@ -1293,6 +1269,7 @@ class FilesViewModel internal constructor(
     trashJob?.cancel()
 
     _uiState.update { it.copy(selectedPaths = it.selectedPaths - targetPaths) }
+    val previouslyHidden = sources.value.mutations.hiddenDocumentFilter()
     val pendingOp = PendingTrashOp(
       opId = opId,
       targetIds = targetIds,
@@ -1332,7 +1309,8 @@ class FilesViewModel internal constructor(
           val resolvedInsights = mutableListOf<InsightId>()
           if (insightToResolve != null) {
             val (insightId, allMemberIds) = insightToResolve
-            if (allMemberIds.size >= 2 && (allMemberIds - trashedIdSet).size <= 1) {
+            val remainingCount = allMemberIds.count { it !in trashedIdSet && !previouslyHidden(it) }
+            if (allMemberIds.size >= 2 && trashedIdSet.isNotEmpty() && remainingCount <= 1) {
               insightRepository.updateStatus(insightId, InsightStatus.DONE)
               resolvedInsights.add(insightId)
               onResolveInsights(resolvedInsights)

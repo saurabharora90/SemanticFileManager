@@ -1299,6 +1299,167 @@ class FilesViewModelTest {
     assertThat(vm.uiState.value.files.first { it.name == "Policy.pdf" }.badge).isNull()
   }
 
+  @Test
+  fun openInsightSheet_clearsActionSheetItemEvenOnEarlyReturn() {
+    val fileA = File(storageRoot, "Documents/A.pdf").apply {
+      parentFile?.mkdirs()
+      writeText("same")
+    }
+    val fileB = File(storageRoot, "Download/B.pdf").apply {
+      parentFile?.mkdirs()
+      writeText("same")
+    }
+    val idA = DocumentId("Documents/A.pdf")
+    val idB = DocumentId("Download/B.pdf")
+    val dupId = InsightId("dup-early")
+    val metaA = DocumentMetadata(idA, "A.pdf", DocumentType.PDF, fileA.length(), nowMillis)
+    val metaB = DocumentMetadata(idB, "B.pdf", DocumentType.PDF, fileB.length(), nowMillis)
+    fakeInsights.insightsFlow.value = listOf(
+      Insight.Duplicate(
+        id = dupId,
+        status = InsightStatus.NEW,
+        createdAtEpochMillis = nowMillis,
+        group = DuplicateGroup(DuplicateKind.EXACT, idA, listOf(metaA, metaB)),
+      ),
+    )
+
+    val vm = createViewModel()
+    vm.navigateToDirectory(fileA.parentFile!!)
+    settle()
+
+    val itemA = vm.uiState.value.files.first { it.name == "A.pdf" }
+    // Case 1: insight dismissed before openInsightSheet runs.
+    vm.openActionSheet(itemA)
+    assertThat(vm.uiState.value.actionSheetItem).isNotNull()
+    fakeInsights.insightsFlow.value = fakeInsights.insightsFlow.value.map {
+      if (it is Insight.Duplicate) it.copy(status = InsightStatus.DISMISSED) else it
+    }
+    settle()
+    vm.openInsightSheet(itemA)
+    assertThat(vm.uiState.value.actionSheetItem).isNull()
+    assertThat(vm.uiState.value.activeInsightSheet).isNull()
+
+    // Case 2: duplicate has < 2 remaining members because B is already trashed.
+    fakeInsights.insightsFlow.value = fakeInsights.insightsFlow.value.map {
+      if (it is Insight.Duplicate) it.copy(status = InsightStatus.NEW) else it
+    }
+    settle()
+    val refreshedA = vm.uiState.value.files.first { it.name == "A.pdf" }
+    vm.navigateToDirectory(fileB.parentFile!!)
+    settle()
+    vm.trashItem(vm.uiState.value.files.first { it.name == "B.pdf" })
+    settle()
+    vm.openActionSheet(refreshedA)
+    assertThat(vm.uiState.value.actionSheetItem).isNotNull()
+    vm.openInsightSheet(refreshedA)
+    assertThat(vm.uiState.value.actionSheetItem).isNull()
+    assertThat(vm.uiState.value.activeInsightSheet).isNull()
+  }
+
+  @Test
+  fun openInsightSheet_deadlineUsesClickedItemDocumentIdForMultiDocumentDeadline() {
+    val firstDoc = File(storageRoot, "Download/First.pdf").apply {
+      parentFile?.mkdirs()
+      writeText("first")
+    }
+    val secondDoc = File(storageRoot, "Download/Second.pdf").apply {
+      parentFile?.mkdirs()
+      writeText("second")
+    }
+    val firstId = DocumentId("Download/First.pdf")
+    val secondId = DocumentId("Download/Second.pdf")
+    fakeInsights.insightsFlow.value = listOf(
+      Insight.Deadline(
+        id = InsightId("dl-multi"),
+        status = InsightStatus.NEW,
+        documentIds = listOf(firstId, secondId),
+        createdAtEpochMillis = nowMillis,
+        title = "Submit packet",
+        dueDateIso = "2027-01-05",
+        contextSnippet = "Two forms due.",
+      ),
+    )
+
+    val vm = createViewModel()
+    vm.navigateToDirectory(firstDoc.parentFile!!)
+    settle()
+
+    val clickedItem = vm.uiState.value.files.first { it.name == secondDoc.name }
+    vm.openInsightSheet(clickedItem)
+    val sheet = vm.uiState.value.activeInsightSheet as ActiveFileInsightSheet.Deadline
+    assertThat(sheet.documentId).isEqualTo(secondId)
+    assertThat(sheet.sourceFileName).isEqualTo("Second.pdf")
+  }
+
+  @Test
+  fun duplicateInsightSheet_excludesTrashedAndPurgedCopiesAndResolvesOnSecondStep() {
+    val fileA = File(storageRoot, "Documents/A/Policy.pdf").apply {
+      parentFile?.mkdirs()
+      writeText("same")
+    }
+    val fileB = File(storageRoot, "Documents/B/Policy.pdf").apply {
+      parentFile?.mkdirs()
+      writeText("same")
+    }
+    val fileC = File(storageRoot, "Documents/C/Policy.pdf").apply {
+      parentFile?.mkdirs()
+      writeText("same")
+    }
+    val idA = DocumentId("Documents/A/Policy.pdf")
+    val idB = DocumentId("Documents/B/Policy.pdf")
+    val idC = DocumentId("Documents/C/Policy.pdf")
+    val metaA = DocumentMetadata(idA, "Policy.pdf", DocumentType.PDF, fileA.length(), nowMillis)
+    val metaB = DocumentMetadata(idB, "Policy.pdf", DocumentType.PDF, fileB.length(), nowMillis - 1_000L)
+    val metaC = DocumentMetadata(idC, "Policy.pdf", DocumentType.PDF, fileC.length(), nowMillis - 2_000L)
+    val dupId = InsightId("dup-3-step")
+    fakeInsights.insightsFlow.value = listOf(
+      Insight.Duplicate(
+        id = dupId,
+        status = InsightStatus.NEW,
+        createdAtEpochMillis = nowMillis,
+        group = DuplicateGroup(DuplicateKind.EXACT, idA, listOf(metaA, metaB, metaC)),
+      ),
+    )
+
+    val vm = createViewModel()
+    vm.navigateToDirectory(fileB.parentFile!!)
+    settle()
+    vm.trashItem(vm.uiState.value.files.first { it.name == "Policy.pdf" })
+    settle()
+
+    // Reopening from C excludes already-trashed B (diskTrashed) before IndexWorker resyncs.
+    vm.navigateToDirectory(fileC.parentFile!!)
+    settle()
+    vm.openInsightSheet(vm.uiState.value.files.first { it.name == "Policy.pdf" })
+    val sheetAfterFirstTrash = vm.uiState.value.activeInsightSheet as ActiveFileInsightSheet.Duplicate
+    assertThat(sheetAfterFirstTrash.members.map { it.documentId }).containsExactly(idA, idC)
+    assertThat(sheetAfterFirstTrash.selectedCount).isEqualTo(1)
+
+    // Trashing C resolves the 3-copy insight on the second step and invokes onResolveInsights.
+    val resolved = mutableListOf<InsightId>()
+    vm.trashDuplicateSheetSelection { resolved.addAll(it) }
+    settle()
+    assertThat(fakeInsights.statusUpdates[dupId]).isEqualTo(InsightStatus.DONE)
+    assertThat(resolved).containsExactly(dupId)
+
+    // Also verify purgedDocIds are excluded when emptying trash before IndexWorker resyncs.
+    fakeInsights.insightsFlow.value = listOf(
+      Insight.Duplicate(
+        id = InsightId("dup-purged"),
+        status = InsightStatus.NEW,
+        createdAtEpochMillis = nowMillis,
+        group = DuplicateGroup(DuplicateKind.EXACT, idA, listOf(metaA, metaB)),
+      ),
+    )
+    vm.requestEmptyTrash()
+    vm.confirmEmptyTrash()
+    settle()
+    vm.navigateToDirectory(fileA.parentFile!!)
+    settle()
+    vm.openInsightSheet(vm.uiState.value.files.first { it.name == "Policy.pdf" })
+    assertThat(vm.uiState.value.activeInsightSheet).isNull()
+  }
+
   private class FakeInsightRepository : InsightRepository {
     val insightsFlow = MutableStateFlow<List<Insight>>(emptyList())
     val statusUpdates = mutableMapOf<InsightId, InsightStatus>()

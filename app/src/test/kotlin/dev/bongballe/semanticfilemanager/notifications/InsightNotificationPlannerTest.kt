@@ -281,6 +281,55 @@ class InsightNotificationPlannerTest {
     ).single() as PlannedNotification.SingleDuplicate
     assertThat(threeCopyPlanned.body).isEqualTo("2 extra copies (including WhatsApp) match Documents · Save 3.8 MB")
 
+    val dl1 = policyDownloads.copy(id = DocumentId("Download/policy.pdf"), lastModifiedEpochMillis = nowEpochMillis)
+    val dl2 = policyDownloads.copy(
+      id = DocumentId("Download/policy (1).pdf"),
+      lastModifiedEpochMillis = nowEpochMillis + 1_000L,
+    )
+    val dl3 = policyDownloads.copy(
+      id = DocumentId("Download/policy (2).pdf"),
+      lastModifiedEpochMillis = nowEpochMillis + 2_000L,
+    )
+    val threeSameFolder = InsightNotificationPlanner.plan(
+      insights = listOf(
+        Insight.Duplicate(
+          id = InsightId("dup:3-same"),
+          status = InsightStatus.NEW,
+          createdAtEpochMillis = nowEpochMillis,
+          group = DuplicateGroup(DuplicateKind.EXACT, dl1.id, listOf(dl1, dl2, dl3)),
+        ),
+      ),
+      preferences = UserPreferences(),
+      nowEpochMillis = nowEpochMillis,
+      zoneId = zoneId,
+    ).single() as PlannedNotification.SingleDuplicate
+    assertThat(threeSameFolder.body).isEqualTo("3 copies in Downloads · Save 3.8 MB")
+
+    val newerDocsCopy = policyDocs.copy(
+      id = DocumentId("Documents/policy (1).pdf"),
+      lastModifiedEpochMillis = nowEpochMillis + 10_000L,
+    )
+    val olderDownloadsCopy = policyDownloads.copy(lastModifiedEpochMillis = nowEpochMillis - 10_000L)
+    val threeMixedOldestDistinct = InsightNotificationPlanner.plan(
+      insights = listOf(
+        Insight.Duplicate(
+          id = InsightId("dup:3-mixed"),
+          status = InsightStatus.NEW,
+          createdAtEpochMillis = nowEpochMillis,
+          group = DuplicateGroup(
+            kind = DuplicateKind.EXACT,
+            suggestedKeepId = policyDocs.id,
+            members = listOf(policyDocs, newerDocsCopy, olderDownloadsCopy),
+          ),
+        ),
+      ),
+      preferences = UserPreferences(),
+      nowEpochMillis = nowEpochMillis,
+      zoneId = zoneId,
+    ).single() as PlannedNotification.SingleDuplicate
+    assertThat(threeMixedOldestDistinct.body)
+      .isEqualTo("2 extra copies (including Downloads) match Documents · Save 3.8 MB")
+
     val dupBig = duplicate("dup:big", "BigPolicy.pdf", 4_000_000L)
     val dupSmall = duplicate("dup:small", "Note.pdf", 1_000_000L)
     val batched = InsightNotificationPlanner.plan(
@@ -291,6 +340,23 @@ class InsightNotificationPlannerTest {
     ).single() as PlannedNotification.BatchedDuplicates
     assertThat(batched.title).isEqualTo("2 duplicate groups found")
     assertThat(batched.body).isEqualTo("Including BigPolicy.pdf · Free up 4.8 MB")
+
+    val tieA = duplicate("dup:a", "Alpha.pdf", 2_000_000L)
+    val tieB = duplicate("dup:b", "Beta.pdf", 2_000_000L)
+    val batchedOrder1 = InsightNotificationPlanner.plan(
+      insights = listOf(tieB, tieA),
+      preferences = UserPreferences(),
+      nowEpochMillis = nowEpochMillis,
+      zoneId = zoneId,
+    ).single() as PlannedNotification.BatchedDuplicates
+    val batchedOrder2 = InsightNotificationPlanner.plan(
+      insights = listOf(tieA, tieB),
+      preferences = UserPreferences(),
+      nowEpochMillis = nowEpochMillis,
+      zoneId = zoneId,
+    ).single() as PlannedNotification.BatchedDuplicates
+    assertThat(batchedOrder1.body).isEqualTo("Including Alpha.pdf · Free up 3.8 MB")
+    assertThat(batchedOrder2.body).isEqualTo(batchedOrder1.body)
   }
 
   @Test

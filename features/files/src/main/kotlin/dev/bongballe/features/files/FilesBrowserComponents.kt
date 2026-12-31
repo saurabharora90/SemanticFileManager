@@ -77,6 +77,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -1357,7 +1358,7 @@ private fun GridSemanticBadgePill(
     FileBadgeKind.DEADLINE -> colors.tertiaryContainer to colors.onTertiaryContainer
     FileBadgeKind.DUPLICATE -> colors.error to colors.onError
   }
-  val clickModifier = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
+  val clickModifier = if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier
   Surface(
     modifier = modifier,
     shape = CircleShape,

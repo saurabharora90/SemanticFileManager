@@ -272,7 +272,7 @@ internal fun FilesTestHost(state: FilesUiState) {
         onBatchCopy = {},
         onBatchTrash = {},
         onTypeSelect = {},
-        onReviewReclaimable = {},
+        onReviewReclaimable = { _ -> },
         onDossierClick = {},
         onDossierBack = {},
         onDossierTogglePin = {},

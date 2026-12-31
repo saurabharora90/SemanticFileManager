@@ -100,7 +100,7 @@ fun FilesScreen(
   onShareClean: (DocumentId) -> Unit,
   onSuppressBottomChromeChange: (Boolean) -> Unit,
   onAskAboutDossier: (String) -> Unit,
-  onReviewReclaimable: () -> Unit,
+  onReviewReclaimable: (String?) -> Unit,
   modifier: Modifier = Modifier,
   reselectTick: Int = 0,
   pendingNavigation: PendingFilesNavigation? = null,
@@ -267,6 +267,7 @@ fun FilesScreen(
       if (opened) {
         viewModel.markDeadlineAddedToCalendar(sheet.insightId, onResolveInsights)
       } else {
+        viewModel.dismissInsightSheet()
         viewModel.showMessage("No calendar app available")
       }
     },
@@ -317,7 +318,7 @@ internal fun FilesContent(
   onBatchCopy: () -> Unit,
   onBatchTrash: () -> Unit,
   onTypeSelect: (FileTypeCategory?) -> Unit,
-  onReviewReclaimable: () -> Unit,
+  onReviewReclaimable: (String?) -> Unit,
   onDossierClick: (DossierCardUiModel) -> Unit,
   onDossierBack: () -> Unit,
   onDossierTogglePin: () -> Unit,
@@ -444,7 +445,7 @@ internal fun FilesContent(
             onClearSelection = onClearSelection,
             onToggleSelectAll = onToggleSelectAll,
             onTypeSelect = onTypeSelect,
-            onReviewReclaimable = onReviewReclaimable,
+            onReviewReclaimable = { onReviewReclaimable(null) },
             onDossierClick = onDossierClick,
             onEmptyTrashRequest = onEmptyTrashRequest,
             onRestoreTrash = onRestoreTrash,
@@ -917,7 +918,7 @@ private fun FilesModalHosts(
   onInsightIgnore: (InsightId, FileBadgeKind) -> Unit,
   onInsightToggleDuplicateMember: (DocumentId) -> Unit,
   onInsightTrashDuplicateSelection: () -> Unit,
-  onReviewReclaimable: () -> Unit,
+  onReviewReclaimable: (String?) -> Unit,
   onRenameConfirm: (FileEntryItem, String) -> Unit,
   onRenameDismiss: () -> Unit,
   onDetailsDismiss: () -> Unit,
@@ -979,7 +980,12 @@ private fun FilesModalHosts(
           onOpenMember = onInsightOpenDocument,
           onIgnore = { dismissThen { onInsightIgnore(sheet.insightId, FileBadgeKind.DUPLICATE) } },
           onMoveSelectedToTrash = { dismissThen(onInsightTrashDuplicateSelection) },
-          onOpenReviewAndClean = { dismissThen(onReviewReclaimable) },
+          onOpenReviewAndClean = {
+            dismissThen {
+              onDismissInsightSheet()
+              onReviewReclaimable(sheet.insightId.value)
+            }
+          },
         )
       }
     }
