@@ -28,4 +28,8 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
 
       - name: Warm up cache
-        run: ./gradlew spotlessCheck lintDebug ciDetekt dependencyGuard assembleDebug globalCiUnitTest globalCiVerifyRoborazzi
+        run: |
+          ./gradlew \
+            -Dorg.gradle.jvmargs="-Xmx5g -Dfile.encoding=UTF-8" \
+            -Pkotlin.daemon.jvmargs="-Xmx3g" \
+            spotlessCheck lintDebug ciDetekt dependencyGuard assembleDebug globalCiUnitTest globalCiVerifyRoborazzi
