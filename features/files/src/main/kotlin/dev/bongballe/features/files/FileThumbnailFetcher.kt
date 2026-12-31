@@ -3,6 +3,7 @@ package dev.bongballe.features.files
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ImageDecoder
 import android.graphics.Paint
 import android.graphics.pdf.PdfRenderer
 import android.media.MediaMetadataRetriever
@@ -17,21 +18,29 @@ import androidx.core.graphics.withTranslation
 import coil3.ImageLoader
 import coil3.asImage
 import coil3.decode.DataSource
+import coil3.decode.ImageSource
+import coil3.disk.DiskCache
 import coil3.fetch.FetchResult
 import coil3.fetch.Fetcher
 import coil3.fetch.ImageFetchResult
+import coil3.fetch.SourceFetchResult
 import coil3.key.Keyer
 import coil3.request.Options
 import coil3.size.Dimension
 import dev.bongballe.libs.base.DispatcherType
 import dev.bongballe.libs.base.qualifier.WithDispatcherType
+import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
+import dev.zacsweers.metro.SingleIn
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
 import java.util.zip.ZipFile
 import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.coroutineContext
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import logcat.LogPriority
 import logcat.asLog
@@ -60,62 +69,153 @@ class FilePreviewKeyer : Keyer<FilePreviewRequest> {
 }
 
 /**
- * Coil [Fetcher] that renders miniature local previews for PDFs, videos, DOCX, HTML, and text files
- * strictly on-device on the injected IO context.
+ * Coil [Fetcher] that renders miniature local previews for images, PDFs, videos, DOCX, HTML, and
+ * text files strictly on-device with persistent disk caching and bounded render concurrency.
  */
 class FileThumbnailFetcher(
   private val request: FilePreviewRequest,
   private val options: Options,
-  private val ioContext: CoroutineContext,
+  private val renderContext: CoroutineContext,
+  private val diskIoContext: CoroutineContext,
+  private val diskCache: DiskCache? = null,
 ) : Fetcher {
 
-  override suspend fun fetch(): FetchResult? = withContext(ioContext) {
-    if (!request.file.isFile) return@withContext null
+  override suspend fun fetch(): FetchResult? {
     val targetPx = resolveTargetSizePx(options)
-    val bitmap = when (request.kind) {
-      FileVisualKind.PDF -> FilePreviewRenderer.renderPdfThumbnail(request.file, targetPx)
-      FileVisualKind.VIDEO -> FilePreviewRenderer.renderVideoThumbnail(request.file, targetPx)
-      FileVisualKind.DOCX -> FilePreviewRenderer.renderDocxThumbnail(request.file, targetPx)
-      FileVisualKind.HTML -> FilePreviewRenderer.renderHtmlThumbnail(request.file, targetPx)
-      FileVisualKind.TEXT -> FilePreviewRenderer.renderTextThumbnail(request.file, targetPx)
-      FileVisualKind.IMAGE,
-      FileVisualKind.AUDIO,
-      FileVisualKind.ARCHIVE,
-      FileVisualKind.OTHER,
-      -> null
-    } ?: return@withContext null
+    val baseDiskKey = options.diskCacheKey ?: request.cacheKey()
+    val diskKey = "$baseDiskKey:$targetPx"
 
-    ImageFetchResult(
+    if (options.diskCachePolicy.readEnabled && diskCache != null) {
+      val snapshot = withContext(diskIoContext) { openDiskCacheSnapshot(diskCache, diskKey) }
+      if (snapshot != null) {
+        var handedOff = false
+        try {
+          val source = ImageSource(
+            file = snapshot.data,
+            fileSystem = diskCache.fileSystem,
+            diskCacheKey = diskKey,
+            closeable = snapshot,
+          )
+          handedOff = true
+          return SourceFetchResult(
+            source = source,
+            mimeType = MIME_WEBP,
+            dataSource = DataSource.DISK,
+          )
+        } finally {
+          if (!handedOff) snapshot.close()
+        }
+      }
+    }
+
+    val bitmap = withContext(renderContext) {
+      coroutineContext.ensureActive()
+      if (!request.file.isFile) return@withContext null
+      when (request.kind) {
+        FileVisualKind.IMAGE -> FilePreviewRenderer.renderImageThumbnail(request.file, targetPx)
+        FileVisualKind.PDF -> FilePreviewRenderer.renderPdfThumbnail(request.file, targetPx)
+        FileVisualKind.VIDEO -> FilePreviewRenderer.renderVideoThumbnail(request.file, targetPx)
+        FileVisualKind.DOCX -> FilePreviewRenderer.renderDocxThumbnail(request.file, targetPx)
+        FileVisualKind.HTML -> FilePreviewRenderer.renderHtmlThumbnail(request.file, targetPx)
+        FileVisualKind.TEXT -> FilePreviewRenderer.renderTextThumbnail(request.file, targetPx)
+        FileVisualKind.AUDIO,
+        FileVisualKind.ARCHIVE,
+        FileVisualKind.OTHER,
+        -> null
+      }
+    } ?: return null
+
+    if (options.diskCachePolicy.writeEnabled && diskCache != null) {
+      withContext(diskIoContext) {
+        writeBitmapToDiskCache(diskCache, diskKey, bitmap)
+      }
+    }
+
+    return ImageFetchResult(
       image = bitmap.asImage(),
       isSampled = true,
       dataSource = DataSource.DISK,
     )
   }
 
+  private fun openDiskCacheSnapshot(cache: DiskCache, key: String): DiskCache.Snapshot? = try {
+    cache.openSnapshot(key)
+  } catch (e: IOException) {
+    logcat(LogPriority.DEBUG) { "Thumbnail disk cache read failed for ${request.file.name}: ${e.asLog()}" }
+    null
+  }
+
+  private fun writeBitmapToDiskCache(cache: DiskCache, key: String, bitmap: Bitmap) {
+    val editor = try {
+      cache.openEditor(key)
+    } catch (e: IOException) {
+      logcat(LogPriority.DEBUG) { "Thumbnail disk cache editor failed for ${request.file.name}: ${e.asLog()}" }
+      null
+    } ?: return
+
+    var committed = false
+    try {
+      var compressed = false
+      cache.fileSystem.write(editor.data) {
+        compressed = bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSY, THUMBNAIL_WEBP_QUALITY, outputStream())
+      }
+      if (compressed) {
+        editor.commit()
+        committed = true
+      }
+    } catch (e: IOException) {
+      logcat(LogPriority.DEBUG) { "Thumbnail disk cache write failed for ${request.file.name}: ${e.asLog()}" }
+    } finally {
+      if (!committed) {
+        try {
+          editor.abort()
+        } catch (e: IOException) {
+          logcat(LogPriority.DEBUG) { "Thumbnail disk cache abort failed for ${request.file.name}: ${e.asLog()}" }
+        }
+      }
+    }
+  }
+
   private fun resolveTargetSizePx(options: Options): Int {
     val width = (options.size.width as? Dimension.Pixels)?.px ?: DEFAULT_THUMBNAIL_PX
     val height = (options.size.height as? Dimension.Pixels)?.px ?: DEFAULT_THUMBNAIL_PX
-    return maxOf(width, height).coerceIn(MIN_THUMBNAIL_PX, MAX_THUMBNAIL_PX)
+    val requested = maxOf(width, height)
+    return if (requested <= DEFAULT_THUMBNAIL_PX) DEFAULT_THUMBNAIL_PX else MAX_THUMBNAIL_PX
   }
 
+  @SingleIn(AppScope::class)
   @Inject
-  class Factory(@WithDispatcherType(DispatcherType.IO) private val ioContext: CoroutineContext) :
+  class Factory(@WithDispatcherType(DispatcherType.IO) private val ioDispatcher: CoroutineDispatcher) :
     Fetcher.Factory<FilePreviewRequest> {
+    private val generalRenderContext: CoroutineContext =
+      ioDispatcher.limitedParallelism(MAX_CONCURRENT_GENERAL_RENDERS)
+    private val videoRenderContext: CoroutineContext =
+      ioDispatcher.limitedParallelism(MAX_CONCURRENT_VIDEO_RENDERS)
+
     override fun create(
       data: FilePreviewRequest,
       options: Options,
       imageLoader: ImageLoader,
-    ): Fetcher? = if (data.kind.supportsThumbnailPreview && data.kind != FileVisualKind.IMAGE) {
-      FileThumbnailFetcher(request = data, options = options, ioContext = ioContext)
+    ): Fetcher? = if (data.kind.supportsThumbnailPreview) {
+      FileThumbnailFetcher(
+        request = data,
+        options = options,
+        renderContext = if (data.kind == FileVisualKind.VIDEO) videoRenderContext else generalRenderContext,
+        diskIoContext = ioDispatcher,
+        diskCache = imageLoader.diskCache,
+      )
     } else {
       null
     }
   }
 
   private companion object {
-    const val MIN_THUMBNAIL_PX = 96
     const val DEFAULT_THUMBNAIL_PX = 256
     const val MAX_THUMBNAIL_PX = 512
+    const val MAX_CONCURRENT_GENERAL_RENDERS = 4
+    const val MAX_CONCURRENT_VIDEO_RENDERS = 2
+    const val THUMBNAIL_WEBP_QUALITY = 80
+    const val MIME_WEBP = "image/webp"
   }
 }
 
@@ -155,6 +255,32 @@ internal object FilePreviewRenderer {
       width = (safeW * scale).roundToInt().coerceAtLeast(1),
       height = (safeH * scale).roundToInt().coerceAtLeast(1),
     )
+  }
+
+  @Suppress("TooGenericExceptionCaught")
+  fun renderImageThumbnail(file: File, targetMaxPx: Int): Bitmap? {
+    if (!file.isFile) return null
+    return try {
+      val source = ImageDecoder.createSource(file)
+      ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        val srcW = info.size.width
+        val srcH = info.size.height
+        val longest = maxOf(srcW, srcH)
+        if (longest > targetMaxPx && srcW > 0 && srcH > 0) {
+          val scale = targetMaxPx.toFloat() / longest.toFloat()
+          val outW = (srcW * scale).roundToInt().coerceAtLeast(1)
+          val outH = (srcH * scale).roundToInt().coerceAtLeast(1)
+          decoder.setTargetSize(outW, outH)
+        }
+      }
+    } catch (e: IOException) {
+      logcat(LogPriority.DEBUG) { "Image thumbnail read failed for ${file.name}: ${e.asLog()}" }
+      null
+    } catch (e: RuntimeException) {
+      logcat(LogPriority.DEBUG) { "Image thumbnail decode failed for ${file.name}: ${e.asLog()}" }
+      null
+    }
   }
 
   fun renderPdfThumbnail(file: File, targetMaxPx: Int): Bitmap? = try {

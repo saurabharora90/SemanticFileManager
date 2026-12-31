@@ -14,7 +14,22 @@ interface FileStorageRepository {
     excludedRelativeDirs: Set<String> = DEFAULT_EXCLUDED_RELATIVE_DIRS,
   ): List<DocumentMetadata>
 
-  /** Resolves a [DocumentId] to its [File] on disk, rejecting path traversal attempts. */
+  /** Returns the shared in-memory storage snapshot, scanning only when empty, invalidated, or forced. */
+  suspend fun getScannedDocuments(forceRefresh: Boolean = false): List<DocumentMetadata> = scanDocuments()
+
+  /** Monotonically increasing version of the latest completed default-exclusion snapshot scan. */
+  val scannedDocumentsVersion: Long
+    get() = 0L
+
+  /** True when the shared default-exclusion snapshot is populated and has not been invalidated. */
+  val hasFreshScanSnapshot: Boolean
+    get() = false
+
+  /**
+   * Resolves a [DocumentId] to its [File] on disk, enforcing lexical path containment against the
+   * canonical storage root (avoiding per-file symlink resolution). Mutating operations
+   * (`trashDocument`, `restoreDocument`, `moveFile`, `copyFile`) verify canonical symlink containment.
+   */
   fun resolveFile(id: DocumentId): File
 
   suspend fun computeSha256(id: DocumentId): String

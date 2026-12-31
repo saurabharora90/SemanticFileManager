@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
@@ -91,6 +92,7 @@ internal fun DossiersLensContent(
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
   val motion = MaterialTheme.motionScheme
+  val restRows = remember(dossiers) { dossiers.drop(1).chunked(2) }
 
   LazyColumn(
     state = listState,
@@ -104,7 +106,7 @@ internal fun DossiersLensContent(
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
     if (reclaimableBytes > 0L) {
-      item(key = "reclaimable_banner") {
+      item(key = "reclaimable_banner", contentType = "reclaimable_banner") {
         Surface(
           onClick = onReviewReclaimable,
           modifier = Modifier
@@ -144,7 +146,12 @@ internal fun DossiersLensContent(
     }
 
     if (dossiers.isEmpty()) {
-      item(key = "empty_dossiers") {
+      val emptyContentType = if (indexProgress is IndexProgress.Scanning || indexProgress is IndexProgress.Indexing) {
+        "indexing_card"
+      } else {
+        "empty_state"
+      }
+      item(key = "empty_dossiers", contentType = emptyContentType) {
         if (indexProgress is IndexProgress.Scanning || indexProgress is IndexProgress.Indexing) {
           DossiersIndexingCard(
             progress = indexProgress,
@@ -169,7 +176,7 @@ internal fun DossiersLensContent(
       }
     } else {
       val featured = dossiers.first()
-      item(key = "featured:${featured.id}") {
+      item(key = "featured:${featured.id}", contentType = "featured_dossier") {
         FeaturedDossierCard(
           dossier = featured,
           onClick = { onDossierClick(featured) },
@@ -182,8 +189,11 @@ internal fun DossiersLensContent(
           animatedVisibilityScope = animatedVisibilityScope,
         )
       }
-      val restRows = dossiers.drop(1).chunked(2)
-      items(restRows, key = { pair -> "row:${pair.joinToString { it.id }}" }) { pair ->
+      itemsIndexed(
+        restRows,
+        key = { _, pair -> "row:${pair.joinToString { it.id }}" },
+        contentType = { _, pair -> if (pair.size == 1) "single_dossier_row" else "pair_dossier_row" },
+      ) { rowIndex, pair ->
         val itemModifier = Modifier.animateItem(
           fadeInSpec = motion.defaultEffectsSpec(),
           placementSpec = motion.defaultSpatialSpec(),
@@ -208,7 +218,8 @@ internal fun DossiersLensContent(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
           ) {
             pair.forEachIndexed { index, dossier ->
-              val container = when ((index + dossiers.indexOf(dossier)) % 3) {
+              val dossierIndex = 1 + rowIndex * 2 + index
+              val container = when ((index + dossierIndex) % 3) {
                 0 -> colors.secondaryContainer to colors.onSecondaryContainer
                 1 -> colors.tertiaryContainer to colors.onTertiaryContainer
                 else -> colors.primaryContainer to colors.onPrimaryContainer

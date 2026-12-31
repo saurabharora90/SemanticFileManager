@@ -344,13 +344,22 @@ internal fun FoldersLensList(
   storageSummary: StorageSummary? = null,
   showSortSelector: Boolean = true,
   listState: LazyListState = rememberLazyListState(),
+  isLoading: Boolean = false,
 ) {
   val motion = MaterialTheme.motionScheme
   val context = LocalContext.current
   val isPreview = LocalInspectionMode.current
   val isListMode = viewMode == FilesViewMode.LIST
-  val folderRows = remember(folders) { folders.chunked(GRID_COLUMN_COUNT) }
-  val fileRows = remember(files) { files.chunked(GRID_COLUMN_COUNT) }
+  val folderRows = if (viewMode == FilesViewMode.GRID) {
+    remember(folders) { folders.chunked(GRID_COLUMN_COUNT) }
+  } else {
+    emptyList()
+  }
+  val fileRows = if (viewMode == FilesViewMode.GRID) {
+    remember(files) { files.chunked(GRID_COLUMN_COUNT) }
+  } else {
+    emptyList()
+  }
 
   LazyColumn(
     state = listState,
@@ -543,7 +552,7 @@ internal fun FoldersLensList(
         }
       }
     }
-    if (folders.isEmpty() && files.isEmpty()) {
+    if (!isLoading && folders.isEmpty() && files.isEmpty()) {
       item(key = "empty_folder", contentType = "empty_state") {
         EmptyStateCard(
           iconRes = R.drawable.ic_files_folder_outlined,
@@ -1171,10 +1180,7 @@ internal fun FileGridCard(
     FileVisualKind.resolve(item.name, item.documentType)
   }
   val sizeBytes = item.sizeBytes ?: 0L
-  val fileExists = remember(item.file, item.lastModifiedEpochMillis, sizeBytes) {
-    item.file.exists()
-  }
-  val showAsyncPreview = !isPreview && visualKind.supportsThumbnailPreview && fileExists
+  val showAsyncPreview = !isPreview && visualKind.supportsThumbnailPreview
   var previewLoaded by remember(item.relativePath, item.lastModifiedEpochMillis, sizeBytes) {
     mutableStateOf(false)
   }
@@ -1362,22 +1368,18 @@ private fun rememberFilePreviewRequest(
 ): ImageRequest {
   val sizeBytes = item.sizeBytes ?: 0L
   return remember(context, item.file, visualKind, item.lastModifiedEpochMillis, sizeBytes, cacheTier) {
-    val data: Any = if (visualKind == FileVisualKind.IMAGE) {
-      item.file
-    } else {
-      FilePreviewRequest(
-        file = item.file,
-        kind = visualKind,
-        lastModifiedEpochMillis = item.lastModifiedEpochMillis,
-        sizeBytes = sizeBytes,
-        sizeTier = cacheTier,
-      )
-    }
-    val cacheKey =
-      "preview:${visualKind.name}:${item.file.absolutePath}:${item.lastModifiedEpochMillis}:$sizeBytes:$cacheTier"
+    val previewRequest = FilePreviewRequest(
+      file = item.file,
+      kind = visualKind,
+      lastModifiedEpochMillis = item.lastModifiedEpochMillis,
+      sizeBytes = sizeBytes,
+      sizeTier = cacheTier,
+    )
+    val cacheKey = previewRequest.cacheKey()
     ImageRequest.Builder(context)
-      .data(data)
+      .data(previewRequest)
       .memoryCacheKey(cacheKey)
+      .diskCacheKey(cacheKey)
       .crossfade(true)
       .build()
   }
@@ -1396,10 +1398,7 @@ internal fun FileThumbnailOrIcon(
     FileVisualKind.resolve(item.name, item.documentType)
   }
   val sizeBytes = item.sizeBytes ?: 0L
-  val fileExists = remember(item.file, item.lastModifiedEpochMillis, sizeBytes) {
-    item.file.exists()
-  }
-  val showAsyncPreview = !isPreview && visualKind.supportsThumbnailPreview && fileExists
+  val showAsyncPreview = !isPreview && visualKind.supportsThumbnailPreview
   var previewLoaded by remember(item.relativePath, item.lastModifiedEpochMillis, sizeBytes) {
     mutableStateOf(false)
   }

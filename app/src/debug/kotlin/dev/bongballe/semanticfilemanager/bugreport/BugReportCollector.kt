@@ -2,8 +2,11 @@ package dev.bongballe.semanticfilemanager.bugreport
 
 import android.app.ActivityManager
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.Environment
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import dev.bongballe.libs.base.AppConfig
 import dev.bongballe.libs.model.IndexProgress
 import java.io.IOException
@@ -48,6 +51,8 @@ internal data class BugReportDraft(
   val appLogLines: List<String>,
   val systemLogcat: SystemLogcatResult,
   val logPreviewLines: List<String>,
+  val baseLogBytes: Long? = null,
+  val screenshotPreview: ImageBitmap? = null,
 ) {
   val totalLogLineCount: Int
     get() = appLogLines.size + ((systemLogcat as? SystemLogcatResult.Captured)?.lines?.size ?: 0)
@@ -58,6 +63,7 @@ internal object BugReportCollector {
   private const val MAX_SYSTEM_LOG_BYTES = 1_500_000
   private const val LOGCAT_TIMEOUT_MS = 5_000L
   private const val PREVIEW_TAIL_LINES = 6
+  private const val SCREENSHOT_PREVIEW_TARGET_WIDTH_PX = 480
 
   private val FILE_TIMESTAMP_FORMATTER: DateTimeFormatter =
     DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").withZone(ZoneOffset.UTC)
@@ -73,7 +79,7 @@ internal object BugReportCollector {
     ioContext: CoroutineContext,
     nowInstant: Instant = Instant.now(),
     allFilesAccessChecker: () -> Boolean = { Environment.isExternalStorageManager() },
-  ): BugReportDraft {
+  ): BugReportDraft = withContext(ioContext) {
     val reportId = FILE_TIMESTAMP_FORMATTER.format(nowInstant)
     val metadata = collectMetadata(context, appConfig, indexProgress, nowInstant, allFilesAccessChecker)
     val appLogs = inMemoryLogger.snapshotFormatted()
@@ -84,7 +90,14 @@ internal object BugReportCollector {
         systemLogcat is SystemLogcatResult.Captured -> systemLogcat.lines
         else -> emptyList()
       }
-    return BugReportDraft(
+    val baseLogBytes = formatBugReportLog(
+      metadata = metadata,
+      note = "",
+      appLogs = appLogs,
+      systemLogcat = systemLogcat,
+    ).toByteArray(Charsets.UTF_8).size.toLong()
+    val screenshotPreview = screenshot?.pngBytes?.let(::decodeDownsampledPreview)
+    BugReportDraft(
       reportId = reportId,
       screenshotFileName = "sfm-bug-$reportId-screenshot.png",
       logFileName = "sfm-bug-$reportId-logcat.txt",
@@ -93,7 +106,21 @@ internal object BugReportCollector {
       appLogLines = appLogs,
       systemLogcat = systemLogcat,
       logPreviewLines = previewSource.takeLast(PREVIEW_TAIL_LINES),
+      baseLogBytes = baseLogBytes,
+      screenshotPreview = screenshotPreview,
     )
+  }
+
+  private fun decodeDownsampledPreview(bytes: ByteArray): ImageBitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sampleSize = 1
+    while (bounds.outWidth / (sampleSize * 2) >= SCREENSHOT_PREVIEW_TARGET_WIDTH_PX) {
+      sampleSize *= 2
+    }
+    val decodeOptions = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOptions)?.asImageBitmap()
   }
 
   suspend fun collectSystemLogcat(ioContext: CoroutineContext): SystemLogcatResult =

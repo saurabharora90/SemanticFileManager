@@ -31,6 +31,9 @@ interface AppGraph :
   val workerFactory: SemanticFileManagerWorkerFactory
   val fileThumbnailFetcherFactory: FileThumbnailFetcher.Factory
 
+  @WithDispatcherType(DispatcherType.IO)
+  fun ioDispatcher(): CoroutineDispatcher
+
   @Provides
   fun provideApplicationContext(application: Application): Context = application
 

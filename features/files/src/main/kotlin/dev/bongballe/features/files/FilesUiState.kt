@@ -138,6 +138,7 @@ data class FilesUiState(
   val typeSummaries: List<BucketSummary<FileTypeCategory>> = emptyList(),
   val selectedType: FileTypeCategory? = null,
   val typeFiles: List<FileEntryItem> = emptyList(),
+  val isLoadingTypeFiles: Boolean = false,
   val trashedItems: List<TrashedEntryItem> = emptyList(),
   val totalTrashBytes: Long = 0L,
   val dossiers: List<DossierCardUiModel> = emptyList(),

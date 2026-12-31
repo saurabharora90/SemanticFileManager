@@ -1189,4 +1189,35 @@ class DocumentIndexPipelineTest {
     assertThat(store.readFingerprint()?.dossierVersion).isEqualTo(DefaultDocumentIndexer.CURRENT_DOSSIER_VERSION)
     assertThat(store.getAllDossiers()).isEmpty()
   }
+
+  @Test
+  fun lazyInit_doesNotOpenDatabaseUntilFirstAccessAndGetIndexedMetadataReturnsPersistedMetadata(): Unit = runBlocking {
+    val lazyDir = tempFolder.newFolder("lazy_objectbox_db")
+    val lazyStore = ObjectBoxIndexStore(lazyDir, Dispatchers.Unconfined)
+    try {
+      // Constructing ObjectBoxIndexStore must not create ObjectBox database files on disk.
+      assertThat(lazyDir.listFiles().orEmpty()).isEmpty()
+
+      val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
+      File(docsDir, "lazy.txt").writeText("Lazy store verification text.")
+      val lazyIndexer = DefaultDocumentIndexer(
+        fileStorage = fileStorage,
+        extractor = DefaultDocumentExtractor(Dispatchers.Unconfined),
+        chunker = TextChunker(),
+        embedder = DeterministicHashEmbedder(),
+        store = lazyStore,
+        deadlineExtractor = DeadlineExtractor(),
+        duplicateDetector = DuplicateDetector(),
+        dossierClusterer = EmbeddingDossierClusterer(),
+        ioContext = Dispatchers.Unconfined,
+      )
+      lazyIndexer.sync(nowEpochMillis = 1_000L)
+
+      assertThat(lazyDir.listFiles().orEmpty()).isNotEmpty()
+      val metadata = lazyIndexer.getIndexedMetadata()
+      assertThat(metadata.map { it.id.relativePath }).containsExactly("Documents/lazy.txt")
+    } finally {
+      lazyStore.close()
+    }
+  }
 }

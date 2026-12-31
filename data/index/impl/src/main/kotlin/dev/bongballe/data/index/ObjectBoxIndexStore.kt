@@ -59,7 +59,7 @@ class IndexStoreHolder(context: Context, @WithDispatcherType(DispatcherType.IO) 
  * `MyObjectBox.builder().baseDirectory(dir)` in JVM tests.
  */
 internal class ObjectBoxIndexStore private constructor(
-  private val boxStore: BoxStore,
+  private val boxStoreFactory: () -> BoxStore,
   private val ioContext: CoroutineContext,
 ) : IndexStore,
   Closeable {
@@ -68,10 +68,12 @@ internal class ObjectBoxIndexStore private constructor(
     context: Context,
     ioContext: CoroutineContext = Dispatchers.IO,
   ) : this(
-    boxStore = MyObjectBox.builder()
-      .androidContext(context.applicationContext)
-      .name(STORE_NAME)
-      .build(),
+    boxStoreFactory = {
+      MyObjectBox.builder()
+        .androidContext(context.applicationContext)
+        .name(STORE_NAME)
+        .build()
+    },
     ioContext = ioContext,
   )
 
@@ -79,22 +81,28 @@ internal class ObjectBoxIndexStore private constructor(
     baseDirectory: File,
     ioContext: CoroutineContext = Dispatchers.IO,
   ) : this(
-    boxStore = MyObjectBox.builder()
-      .baseDirectory(baseDirectory)
-      .build(),
+    boxStoreFactory = {
+      MyObjectBox.builder()
+        .baseDirectory(baseDirectory)
+        .build()
+    },
     ioContext = ioContext,
   )
 
-  init {
-    logcat(LogPriority.INFO) { "Opened ObjectBoxIndexStore" }
+  private val lazyBoxStore: Lazy<BoxStore> = lazy {
+    boxStoreFactory().also {
+      logcat(LogPriority.INFO) { "Opened ObjectBoxIndexStore" }
+    }
   }
+  private val boxStore: BoxStore
+    get() = lazyBoxStore.value
 
   private val json = Json { ignoreUnknownKeys = true }
-  private val fingerprintBox: Box<FingerprintEntity> = boxStore.boxFor()
-  private val documentBox: Box<DocumentEntity> = boxStore.boxFor()
-  private val chunkBox: Box<ChunkEntity> = boxStore.boxFor()
-  private val insightBox: Box<InsightEntity> = boxStore.boxFor()
-  private val dossierBox: Box<DossierEntity> = boxStore.boxFor()
+  private val fingerprintBox: Box<FingerprintEntity> by lazy { boxStore.boxFor() }
+  private val documentBox: Box<DocumentEntity> by lazy { boxStore.boxFor() }
+  private val chunkBox: Box<ChunkEntity> by lazy { boxStore.boxFor() }
+  private val insightBox: Box<InsightEntity> by lazy { boxStore.boxFor() }
+  private val dossierBox: Box<DossierEntity> by lazy { boxStore.boxFor() }
 
   override fun readFingerprint(): IndexFingerprint? =
     fingerprintBox.all.firstOrNull()?.let { entity ->
@@ -111,6 +119,11 @@ internal class ObjectBoxIndexStore private constructor(
 
   override fun getAllDocuments(): List<IndexedDocument> =
     documentBox.all.map(::toIndexedDocument)
+
+  override fun getAllDocumentMetadata(): List<DocumentMetadata> =
+    documentBox.query().build().use { query ->
+      query.property(DocumentEntity_.metadataJson).findStrings()
+    }.map { json.decodeFromString<DocumentMetadata>(it) }
 
   override fun getDocument(id: DocumentId): IndexedDocument? =
     documentBox.query(DocumentEntity_.relativePath.equal(id.relativePath)).build().use { query ->
@@ -475,8 +488,10 @@ internal class ObjectBoxIndexStore private constructor(
   }
 
   override fun close() {
-    logcat(LogPriority.INFO) { "Closing ObjectBoxIndexStore" }
-    boxStore.close()
+    if (lazyBoxStore.isInitialized()) {
+      logcat(LogPriority.INFO) { "Closing ObjectBoxIndexStore" }
+      lazyBoxStore.value.close()
+    }
   }
 
   private fun readInsightsFromDb(): List<Insight> =

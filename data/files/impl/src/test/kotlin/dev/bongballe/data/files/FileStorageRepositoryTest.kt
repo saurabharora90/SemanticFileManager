@@ -5,6 +5,7 @@ import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentType
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertThrows
 import org.junit.Before
@@ -225,5 +226,185 @@ class FileStorageRepositoryTest {
     assertThrows(IllegalArgumentException::class.java) {
       runBlocking { repoWithNestedTrash.trashDocument(DocumentId("AppFolder")) }
     }
+  }
+
+  @Test
+  fun getScannedDocuments_cachesSnapshotSharesScanDocumentsAndInvalidatesOnMutations(): Unit = runBlocking {
+    val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
+    val archiveDir = File(storageRoot, "Archive").apply { mkdirs() }
+    val first = File(docsDir, "first.pdf").apply { writeText("one") }
+
+    assertThat(repository.hasFreshScanSnapshot).isFalse()
+    assertThat(repository.scannedDocumentsVersion).isEqualTo(0L)
+
+    val initial = repository.getScannedDocuments()
+    assertThat(initial.map { it.id.relativePath }).containsExactly("Documents/first.pdf")
+    val v1 = repository.scannedDocumentsVersion
+    assertThat(v1).isGreaterThan(0L)
+    assertThat(repository.hasFreshScanSnapshot).isTrue()
+
+    // Adding a file externally does not re-walk while the snapshot is fresh.
+    File(docsDir, "external.pdf").writeText("two")
+    val cached = repository.getScannedDocuments()
+    assertThat(cached.map { it.id.relativePath }).containsExactly("Documents/first.pdf")
+    assertThat(repository.scannedDocumentsVersion).isEqualTo(v1)
+
+    // scanDocuments() with default exclusions refreshes and updates the shared snapshot.
+    val refreshedByScan = repository.scanDocuments()
+    assertThat(refreshedByScan.map { it.id.relativePath })
+      .containsExactly("Documents/first.pdf", "Documents/external.pdf")
+    val v2 = repository.scannedDocumentsVersion
+    assertThat(v2).isGreaterThan(v1)
+    assertThat(repository.getScannedDocuments().map { it.id.relativePath })
+      .containsExactly("Documents/first.pdf", "Documents/external.pdf")
+
+    // Mutations invalidate the snapshot so the next read reflects the change.
+    val renamed = repository.renameFile(first, "renamed.pdf")!!
+    assertThat(repository.hasFreshScanSnapshot).isFalse()
+    assertThat(repository.getScannedDocuments().map { it.id.relativePath })
+      .containsExactly("Documents/renamed.pdf", "Documents/external.pdf")
+
+    val copied = repository.copyFile(renamed, archiveDir)!!
+    assertThat(repository.hasFreshScanSnapshot).isFalse()
+    assertThat(repository.getScannedDocuments().map { it.id.relativePath })
+      .containsExactly("Documents/renamed.pdf", "Documents/external.pdf", "Archive/renamed.pdf")
+
+    repository.moveFile(copied, docsDir)!!
+    assertThat(repository.hasFreshScanSnapshot).isFalse()
+    assertThat(repository.getScannedDocuments().map { it.id.relativePath })
+      .containsExactly("Documents/renamed.pdf", "Documents/external.pdf", "Documents/renamed (1).pdf")
+
+    repository.trashDocument(DocumentId("Documents/external.pdf"), nowEpochMillis = 1_000L)
+    assertThat(repository.hasFreshScanSnapshot).isFalse()
+    assertThat(repository.getScannedDocuments().map { it.id.relativePath })
+      .containsExactly("Documents/renamed.pdf", "Documents/renamed (1).pdf")
+
+    assertThat(repository.restoreDocument(DocumentId("Documents/external.pdf"))).isTrue()
+    assertThat(repository.hasFreshScanSnapshot).isFalse()
+    assertThat(repository.getScannedDocuments().map { it.id.relativePath })
+      .containsExactly("Documents/renamed.pdf", "Documents/external.pdf", "Documents/renamed (1).pdf")
+
+    // Non-default exclusion scan does not overwrite the unfiltered snapshot.
+    val filtered = repository.scanDocuments(excludedRelativeDirs = setOf("Documents"))
+    assertThat(filtered).isEmpty()
+    assertThat(repository.hasFreshScanSnapshot).isFalse()
+    assertThat(repository.getScannedDocuments()).hasSize(3)
+  }
+
+  @Test
+  fun getScannedDocuments_coalescesConcurrentCalls(): Unit = runBlocking {
+    val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
+    repeat(25) { idx ->
+      File(docsDir, "file_$idx.txt").writeText("data $idx")
+    }
+    val ioRepo = DefaultFileStorageRepository(
+      rootProvider = object : StorageRootProvider {
+        override val externalStorageRoot: File = storageRoot
+        override val trashDirectory: File = trashDir
+      },
+      fileHasher = FileHasher(),
+      imageFingerprinter = object : ImageFingerprinter {
+        override fun fingerprint(file: File): ImageFingerprint? = null
+      },
+      ioContext = kotlinx.coroutines.Dispatchers.IO,
+    )
+
+    val (first, second) = kotlinx.coroutines.coroutineScope {
+      val a = this.async { ioRepo.getScannedDocuments() }
+      val b = this.async { ioRepo.getScannedDocuments() }
+      a.await() to b.await()
+    }
+    assertThat(first).hasSize(25)
+    assertThat(second).isEqualTo(first)
+    assertThat(ioRepo.hasFreshScanSnapshot).isTrue()
+  }
+
+  @Test
+  fun scanDocuments_skipsSymlinksPointingOutsideStorageRoot(): Unit = runBlocking {
+    val outsideDir = tempFolder.newFolder("outside")
+    val outsideFile = File(outsideDir, "secret.txt").apply { writeText("outside secret") }
+    val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
+    File(docsDir, "inside.txt").writeText("inside ok")
+    java.nio.file.Files.createSymbolicLink(File(docsDir, "link_file.txt").toPath(), outsideFile.toPath())
+    java.nio.file.Files.createSymbolicLink(File(docsDir, "link_dir").toPath(), outsideDir.toPath())
+
+    val scanned = repository.scanDocuments()
+    assertThat(scanned.map { it.id.relativePath }).containsExactly("Documents/inside.txt")
+  }
+
+  @Test
+  fun getScannedDocuments_doesNotReturnPreMutationSnapshotWhenMutationInterleavesInFlightScan(): Unit = runBlocking {
+    val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
+    val first = File(docsDir, "first.pdf").apply { writeText("one") }
+    val walkCount = java.util.concurrent.atomic.AtomicInteger(0)
+    val firstWalkStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val releaseFirstWalk = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val ioRepo = DefaultFileStorageRepository(
+      rootProvider = object : StorageRootProvider {
+        override val externalStorageRoot: File = storageRoot
+        override val trashDirectory: File = trashDir
+      },
+      fileHasher = FileHasher(),
+      imageFingerprinter = object : ImageFingerprinter {
+        override fun fingerprint(file: File): ImageFingerprint? = null
+      },
+      ioContext = Dispatchers.IO,
+      onBeforeWalk = {
+        if (walkCount.incrementAndGet() == 1) {
+          firstWalkStarted.complete(Unit)
+          releaseFirstWalk.await()
+        }
+      },
+    )
+
+    kotlinx.coroutines.coroutineScope {
+      val caller1 = async { ioRepo.getScannedDocuments(forceRefresh = false) }
+      firstWalkStarted.await()
+
+      assertThat(ioRepo.renameFile(first, "renamed.pdf")).isNotNull()
+
+      val caller2 = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+        ioRepo.getScannedDocuments(forceRefresh = false)
+      }
+      kotlinx.coroutines.yield()
+      releaseFirstWalk.complete(Unit)
+
+      caller1.await()
+      val caller2Docs = caller2.await()
+      assertThat(caller2Docs.map { it.id.relativePath }).containsExactly("Documents/renamed.pdf")
+      assertThat(ioRepo.hasFreshScanSnapshot).isTrue()
+    }
+  }
+
+  @Test
+  fun getScannedDocuments_mutationRightBeforeSnapshotCommitLeavesHasFreshFalseAndForcesRescan(): Unit = runBlocking {
+    val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
+    val first = File(docsDir, "first.pdf").apply { writeText("one") }
+    val walkCount = java.util.concurrent.atomic.AtomicInteger(0)
+    lateinit var ioRepo: DefaultFileStorageRepository
+    ioRepo = DefaultFileStorageRepository(
+      rootProvider = object : StorageRootProvider {
+        override val externalStorageRoot: File = storageRoot
+        override val trashDirectory: File = trashDir
+      },
+      fileHasher = FileHasher(),
+      imageFingerprinter = object : ImageFingerprinter {
+        override fun fingerprint(file: File): ImageFingerprint? = null
+      },
+      ioContext = Dispatchers.IO,
+      onAfterWalk = {
+        if (walkCount.incrementAndGet() == 1) {
+          assertThat(ioRepo.renameFile(first, "renamed.pdf")).isNotNull()
+        }
+      },
+    )
+
+    ioRepo.getScannedDocuments(forceRefresh = false)
+    assertThat(ioRepo.hasFreshScanSnapshot).isFalse()
+
+    val rescanned = ioRepo.getScannedDocuments(forceRefresh = false)
+    assertThat(rescanned.map { it.id.relativePath }).containsExactly("Documents/renamed.pdf")
+    assertThat(ioRepo.hasFreshScanSnapshot).isTrue()
+    assertThat(walkCount.get()).isEqualTo(2)
   }
 }

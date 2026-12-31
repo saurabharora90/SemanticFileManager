@@ -39,8 +39,8 @@ class IndexWorker(
   private val documentIndexer: DocumentIndexer,
   private val fileStorage: FileStorageRepository,
   private val userPreferences: UserPreferencesRepository,
-  private val onRescheduleObserver: () -> Unit,
-  private val onEnsureObserver: () -> Unit = {},
+  private val onRescheduleObserver: suspend () -> Unit,
+  private val onEnsureObserver: suspend () -> Unit = {},
   private val permissionChecker: () -> Boolean = { Environment.isExternalStorageManager() },
   private val clockMillis: () -> Long = { System.currentTimeMillis() },
 ) : CoroutineWorker(appContext, workerParams) {

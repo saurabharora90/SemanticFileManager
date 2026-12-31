@@ -28,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
@@ -186,6 +187,7 @@ private fun ReadySection(
   ) {
     ScreenshotAttachmentCard(
       screenshot = state.draft.screenshot,
+      screenshotPreview = state.draft.screenshotPreview,
       checked = state.includeScreenshot && state.draft.screenshot != null,
       enabled = state.draft.screenshot != null && !state.isSaving,
       onCheckedChange = onToggleScreenshot,
@@ -301,14 +303,15 @@ private fun ReadySection(
 @Composable
 private fun ScreenshotAttachmentCard(
   screenshot: CapturedScreenshot?,
+  screenshotPreview: ImageBitmap?,
   checked: Boolean,
   enabled: Boolean,
   onCheckedChange: (Boolean) -> Unit,
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
-  val decodedBitmap = remember(screenshot?.pngBytes) {
-    screenshot?.pngBytes?.let { bytes ->
+  val decodedBitmap = remember(screenshotPreview, screenshot?.pngBytes) {
+    screenshotPreview ?: screenshot?.pngBytes?.let { bytes ->
       BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
     }
   }
@@ -388,7 +391,7 @@ private fun LogsAttachmentCard(
   val typography = MaterialTheme.typography
   val systemLineCount = (draft.systemLogcat as? SystemLogcatResult.Captured)?.lines?.size ?: 0
   val baseLogBytes = remember(draft) {
-    BugReportCollector.formatBugReportLog(
+    draft.baseLogBytes ?: BugReportCollector.formatBugReportLog(
       metadata = draft.metadata,
       note = "",
       appLogs = draft.appLogLines,

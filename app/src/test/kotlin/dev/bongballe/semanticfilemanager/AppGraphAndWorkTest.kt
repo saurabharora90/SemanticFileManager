@@ -44,7 +44,14 @@ import dev.bongballe.semanticfilemanager.work.IndexWorkScheduler
 import dev.bongballe.semanticfilemanager.work.IndexWorker
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -129,21 +136,55 @@ class AppGraphAndWorkTest {
   @Test
   fun workScheduler_enqueuesWorkUsesKeepAndUpdatePoliciesAndMarksPendingResync() {
     val indexer = FakeDocumentIndexer()
-    val scheduler = IndexWorkScheduler(app, indexer)
-    scheduler.requestImmediateSync()
-    scheduler.requestImmediateSync()
-    scheduler.enqueueFullSync()
-    scheduler.schedulePeriodicSync()
-    scheduler.schedulePeriodicSync()
-    scheduler.ensureMediaStoreObserverScheduled()
-    scheduler.ensureMediaStoreObserverScheduled()
+    val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+    try {
+      val scheduler = IndexWorkScheduler(app, indexer, testScope, Dispatchers.Unconfined)
+      scheduler.requestImmediateSync()
+      scheduler.requestImmediateSync()
+      scheduler.enqueueFullSync()
+      scheduler.schedulePeriodicSync()
+      scheduler.schedulePeriodicSync()
+      scheduler.ensureMediaStoreObserverScheduled()
+      scheduler.ensureMediaStoreObserverScheduled()
 
-    val workManager = WorkManager.getInstance(app)
-    assertThat(indexer.pendingResyncCalls).isEqualTo(2)
-    assertThat(workManager.getWorkInfosForUniqueWork(IndexWorkScheduler.UNIQUE_IMMEDIATE_SYNC).get()).hasSize(1)
-    assertThat(workManager.getWorkInfosForUniqueWork(IndexWorkScheduler.UNIQUE_MANUAL_FULL_SYNC).get()).hasSize(1)
-    assertThat(workManager.getWorkInfosForUniqueWork(IndexWorkScheduler.UNIQUE_PERIODIC_SYNC).get()).hasSize(1)
-    assertThat(workManager.getWorkInfosForUniqueWork(IndexWorkScheduler.UNIQUE_MEDIA_OBSERVER).get()).hasSize(1)
+      val workManager = WorkManager.getInstance(app)
+      assertThat(indexer.pendingResyncCalls).isEqualTo(2)
+      assertThat(workManager.getWorkInfosForUniqueWork(IndexWorkScheduler.UNIQUE_IMMEDIATE_SYNC).get()).hasSize(1)
+      assertThat(workManager.getWorkInfosForUniqueWork(IndexWorkScheduler.UNIQUE_MANUAL_FULL_SYNC).get()).hasSize(1)
+      assertThat(workManager.getWorkInfosForUniqueWork(IndexWorkScheduler.UNIQUE_PERIODIC_SYNC).get()).hasSize(1)
+      assertThat(workManager.getWorkInfosForUniqueWork(IndexWorkScheduler.UNIQUE_MEDIA_OBSERVER).get()).hasSize(1)
+    } finally {
+      testScope.cancel()
+    }
+  }
+
+  @Test
+  fun workScheduler_dispatchesEnqueueOntoInjectedIoContext(): Unit = runBlocking {
+    val mainThreadName = Thread.currentThread().name
+    val workerThreadName = AtomicReference<String?>(null)
+    val workerExecutor = Executors.newSingleThreadExecutor { runnable ->
+      Thread {
+        workerThreadName.set(Thread.currentThread().name)
+        runnable.run()
+      }.apply { name = "sfm-scheduler-io-test" }
+    }
+    val workerDispatcher = workerExecutor.asCoroutineDispatcher()
+    val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+    try {
+      val indexer = FakeDocumentIndexer()
+      val scheduler = IndexWorkScheduler(app, indexer, testScope, workerDispatcher)
+      scheduler.ensureMediaStoreObserverScheduledNow()
+
+      assertThat(workerThreadName.get()).isEqualTo("sfm-scheduler-io-test")
+      assertThat(workerThreadName.get()).isNotEqualTo(mainThreadName)
+      assertThat(
+        WorkManager.getInstance(app).getWorkInfosForUniqueWork(IndexWorkScheduler.UNIQUE_MEDIA_OBSERVER).get(),
+      ).hasSize(1)
+    } finally {
+      testScope.cancel()
+      workerDispatcher.close()
+      workerExecutor.shutdownNow()
+    }
   }
 
   @Test
@@ -455,8 +496,8 @@ class AppGraphAndWorkTest {
     rescheduleObserver: Boolean,
     ensureObserver: Boolean = false,
     syncMode: IndexSyncMode = IndexSyncMode.IMMEDIATE,
-    onReschedule: () -> Unit,
-    onEnsure: () -> Unit = {},
+    onReschedule: suspend () -> Unit,
+    onEnsure: suspend () -> Unit = {},
     foregroundUpdater: ForegroundUpdater? = null,
     clockMillis: () -> Long = { 1_750_000_000_000L },
   ): IndexWorker {

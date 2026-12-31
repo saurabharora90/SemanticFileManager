@@ -9,10 +9,12 @@ import java.io.IOException
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -104,6 +106,54 @@ class BugReportCollectorAndExporterTest {
     assertThat(draft.metadata.indexProgressSummary).isEqualTo("Indexing(3/10)")
     assertThat(draft.appLogLines).hasSize(1)
     assertThat(draft.logPreviewLines.single()).contains("MainActivity")
+    assertThat(draft.baseLogBytes).isGreaterThan(0L)
+  }
+
+  @Test
+  fun collectDraft_runsOnInjectedIoContext(): Unit = runBlocking {
+    val mainThreadName = Thread.currentThread().name
+    val workerExecutor = Executors.newSingleThreadExecutor { runnable ->
+      Thread(runnable, "sfm-bugreport-io-test")
+    }
+    val workerDispatcher = workerExecutor.asCoroutineDispatcher()
+    try {
+      val context = RuntimeEnvironment.getApplication()
+      val logger = InMemoryLogcatLogger(clockMillis = { 1_700_000_000_000L })
+      logger.log(LogPriority.INFO, "MainActivity", "Launched")
+      var checkerThread = ""
+      val draft = BugReportCollector.collectDraft(
+        context = context,
+        appConfig = FakeAppConfig(
+          isDebug = true,
+          applicationId = "dev.bongballe.custom.dev",
+          buildType = "debug",
+          versionName = "1.0",
+          versionCode = 1,
+        ),
+        inMemoryLogger = logger,
+        indexProgress = IndexProgress.Idle,
+        screenshot = null,
+        ioContext = workerDispatcher,
+        nowInstant = Instant.parse("2026-12-28T08:15:30Z"),
+        allFilesAccessChecker = {
+          checkerThread = Thread.currentThread().name
+          true
+        },
+      )
+
+      assertThat(checkerThread).startsWith("sfm-bugreport-io-test")
+      assertThat(checkerThread).isNotEqualTo(mainThreadName)
+      val expectedBytes = BugReportCollector.formatBugReportLog(
+        metadata = draft.metadata,
+        note = "",
+        appLogs = draft.appLogLines,
+        systemLogcat = draft.systemLogcat,
+      ).toByteArray(Charsets.UTF_8).size.toLong()
+      assertThat(draft.baseLogBytes).isEqualTo(expectedBytes)
+    } finally {
+      workerDispatcher.close()
+      workerExecutor.shutdownNow()
+    }
   }
 
   @Test
