@@ -121,6 +121,8 @@ class NowUiTest {
     composeTestRule.onNodeWithText("Review & clean").performScrollTo().performClick()
     assertThat(reviewClicked).isTrue()
 
+    composeTestRule.onNodeWithText("Always undoable", substring = true, ignoreCase = true).assertDoesNotExist()
+    composeTestRule.onNodeWithText("Pinned collections").performScrollTo().assertIsDisplayed()
     composeTestRule.onNodeWithText("Apartment").performScrollTo().performClick()
     assertThat(openedDossierId).isEqualTo("dos-apt")
 

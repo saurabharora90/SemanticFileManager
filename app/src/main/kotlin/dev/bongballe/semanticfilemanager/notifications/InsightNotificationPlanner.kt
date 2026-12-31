@@ -263,12 +263,12 @@ internal object InsightNotificationPlanner {
         val noun = if (savings.staleFileCount == 1) "file" else "files"
         add("${savings.staleFileCount} large untouched $noun")
       }
-      add("Always undoable")
     }
+    val body = bodyParts.joinToString(" · ").ifEmpty { "Tap to review and free up space" }
     return PlannedNotification.WeeklyStorageDigest(
       insightId = savings.id,
       title = title,
-      body = bodyParts.joinToString(" · "),
+      body = body,
     )
   }
 }

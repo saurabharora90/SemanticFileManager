@@ -37,7 +37,7 @@ internal fun resolveInitialOnboardingStep(
 
 internal fun formatIndexingStatusPillText(indexProgress: IndexProgress): String = when (indexProgress) {
   is IndexProgress.Indexing if indexProgress.totalCount > 0 ->
-    "Indexing ${indexProgress.processedCount} of ${indexProgress.totalCount} documents..."
-  is IndexProgress.Completed -> "Documents indexed locally"
-  else -> "Indexing your documents locally..."
+    "Scanning ${indexProgress.processedCount} of ${indexProgress.totalCount} files..."
+  is IndexProgress.Completed -> "Files ready to search"
+  else -> "Scanning your files..."
 }

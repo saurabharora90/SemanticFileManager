@@ -114,7 +114,6 @@ internal fun NowStorageSavingsHeroCard(
       val noun = if (savings.staleFileCount == 1) "file" else "files"
       add("${savings.staleFileCount} large untouched $noun")
     }
-    add("Always undoable")
   }.joinToString(" · ")
 
   SfmHeroCard(
@@ -123,7 +122,7 @@ internal fun NowStorageSavingsHeroCard(
     contentColor = colors.onTertiaryContainer,
     eyebrow = { SfmHeroCardDefaults.Eyebrow("Storage cleanup") },
     title = { SfmHeroCardDefaults.Title(title) },
-    subtitle = { SfmHeroCardDefaults.Subtitle(details) },
+    subtitle = details.takeIf { it.isNotEmpty() }?.let { { SfmHeroCardDefaults.Subtitle(it) } },
     supportingContent = savings.topDuplicateFileName?.let { fileName ->
       {
         Surface(
@@ -191,7 +190,7 @@ internal fun NowDossiersStrip(
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
-  val heading = if (hasPinnedDossiers) "Pinned dossiers" else "Living dossiers"
+  val heading = if (hasPinnedDossiers) "Pinned collections" else "Collections"
 
   Column(
     modifier = modifier.fillMaxWidth(),

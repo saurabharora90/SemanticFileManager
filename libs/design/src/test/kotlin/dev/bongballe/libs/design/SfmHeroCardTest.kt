@@ -102,7 +102,7 @@ class SfmHeroCardTest {
           containerColor = colors.tertiaryContainer,
           contentColor = colors.onTertiaryContainer,
           title = { SfmHeroCardDefaults.DisplayMetric("340 MB") },
-          subtitle = { SfmHeroCardDefaults.Subtitle("12 duplicates & older versions selected · Always undoable") },
+          subtitle = { SfmHeroCardDefaults.Subtitle("12 duplicates & older versions selected") },
         )
       }
     }

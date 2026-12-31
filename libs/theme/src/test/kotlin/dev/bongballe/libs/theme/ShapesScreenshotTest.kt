@@ -85,7 +85,7 @@ class ShapesScreenshotTest {
           horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
           FilterChip(selected = true, onClick = {}, label = { Text("Folders") })
-          FilterChip(selected = false, onClick = {}, label = { Text("Dossiers") })
+          FilterChip(selected = false, onClick = {}, label = { Text("Collections") })
           Spacer(modifier = Modifier.weight(1f))
           Switch(checked = true, onCheckedChange = {})
         }

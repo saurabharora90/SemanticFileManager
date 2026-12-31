@@ -65,7 +65,7 @@ Touch exploration (TalkBack) keeps the dock expanded.
        `Add to calendar` chip and clickable source file pill.
      - **Storage & Duplicates (`StorageSavingsCard` / `DuplicateGroup`):** Reclaimable MB, real
        large/stale file count, keep-best default, and 1-tap `Move others to Trash` (with Undo snackbar).
-  2. **Pinned Living Dossiers Strip:** Horizontal scroll of top/pinned Dossiers named dynamically
+  2. **Pinned Collections Strip:** Horizontal scroll of top/pinned Collections named dynamically
      from each cluster's contents via c-TF-IDF (or user-renamed labels) showing file count + alert dot.
   3. **Recent Activity:** Clean list of newly indexed documents and images with path-derived source
      badges (`WhatsApp`, `Telegram`, `Screenshots`, top-level folder name, or `Storage`).
@@ -78,11 +78,11 @@ header (which collapses smoothly on scroll via an `enterAlways` nested scroll he
 navigation strip pinned):
 - **V1 Lenses:**
   - `Folders`: Full primary storage hierarchy (skipping `Android/data`, `Android/obb`, and hidden dot-prefixed entries). Shows a scrollable **Internal storage** summary card (`free`, `used of total`, progress bar) at root and a full-width sliding breadcrumb pill with a pinned home button and edge fade masks. Drilling into any subfolder enters **Subfolder focus mode**: the Lens chips and bottom dock hide in favor of a compact `[<-] [Folder Name] [View | Sort]` bar plus the breadcrumb pill. List rows sit in tighter, grouped Material 3 Expressive segmented containers.
-  - `Dossiers`: Living Dossiers (zero-move virtual binders grouped by embeddings or TF-IDF fallback). Tapping a Dossier opens its header (active deadlines + duplicate count) and all member files across folders.
+  - `Collections`: Related files grouped across folders without moving anything on disk (grouped by embeddings or TF-IDF fallback). Tapping a Collection opens its header (active deadlines + duplicate count) and all member files across folders.
   - `Types`: `PDFs`, `Images`, `Word Docs`, `Text`, `Large Files`, headed by the same **Internal storage** summary card with `% used` footer.
-  - `Trash`: Undoable soft-deleted files and folders with 30-day retention countdown and 1-tap Restore.
+  - `Trash`: Soft-deleted files and folders kept for 30 days with countdown badges and 1-tap Restore.
 - **V4 addition:** Adds a single biometric-locked `Vault` chip to the lens bar.
-- **Safe deletion:** `:features:files` delete dialogs read **"Move to Trash"** (*"It can be restored for 30 days."*) and route both files and folders through `FileStorageRepository.trashDocument()`.
+- **Safe deletion:** `:features:files` and `:features:cleanup` route both files and folders immediately through `FileStorageRepository.trashDocument()` and show an Undo snackbar stating that items are kept in Trash for 30 days (no blocking delete confirmation modal or redundant "Always undoable" labels).
 - **Deferred indexing status (`IndexStatusCard`):** While `IMMEDIATE` sync runs, cards show *"Indexing local documents"* (or *"Indexing photos & documents"* on `FULL` passes). When camera photos or OCR model downloads are deferred, `Completed` reads *"Documents up to date"*, notes the queued charging+idle scan count, and offers a **"Scan photos now"** action.
 
 **Inline Contextual Nudges (even with notifications off):**
@@ -91,9 +91,9 @@ navigation strip pinned):
 
 **Adaptive Contextual Action Bars:**
 - **Single-item action sheet:**
-  - **V1:** File quick actions `Share Clean` · `Share`; list actions `Rename` · `Move` · `Copy` · `Add to Dossier` (files only) · `Details` · `Trash` (files and folders)
+  - **V1:** File quick actions `Share Clean` · `Share`; list actions `Rename` · `Move` · `Copy` · `Add to collection` (files only) · `Details` · `Trash` (files and folders)
   - **V3:** Built-in viewer adds an **`X-Ray`** toggle in the top bar (overlays highlighted dates,
-    amounts, and obligations + a "Related in Dossier" bottom sheet).
+    amounts, and obligations + a "Related in Collection" bottom sheet).
 - **Multi-select (2+ files):**
   - **V1:** `Move` · `Copy` · `Share Clean` · `Trash`
   - **V2 (when 2 documents selected):** `Compare` lights up automatically.
@@ -101,7 +101,7 @@ navigation strip pinned):
 
 ### 3.3 Floating Universal Command Bar (3-Speed Progressive UX)
 Tapping the floating pill expands a focused bottom-sheet / overlay that responds at **three speeds**:
-1. **Layer 1: Instant (0 ms, while typing):** matching filenames, paths, and Dossier names (including `METADATA_ONLY` and `FAILED` files).
+1. **Layer 1: Instant (0 ms, while typing):** matching filenames, paths, and Collection names (including `METADATA_ONLY` and `FAILED` files).
 2. **Layer 2: Hybrid Semantic & Keyword (~50 ms):** dual-path candidate-chunk BM25 + ObjectBox HNSW fused via RRF (degrading seamlessly to candidate-chunk BM25 when AICore is unavailable).
 3. **Layer 3: Ask RAG & Interactive UI (~2 to 5 s):** native Compose cards from the shared component catalog with clickable page-level source chips.
 
@@ -121,19 +121,19 @@ Tapping the floating pill expands a focused bottom-sheet / overlay that responds
 3. Tapping a deadline notification deep-links into `Now` carrying only `insightId`; tapping a duplicate or weekly storage digest notification deep-links into `Review & clean` (`Cleanup`). Acting on an insight or swiping away an individual notification updates `InsightStatus` in sync across both surfaces.
 
 ### 4.3 Onboarding & On-Device Privacy Flow
-- **Feature slides (swipeable 3-page pager with `Skip` and no visible Back button):**
-  1. **Hybrid semantic + OCR:** searching PDFs and screenshots offline (`espresso-manual.pdf` + `IMG_receipt_scan.jpg`).
-  2. **Share Clean:** global-by-default redaction (IDs, bank numbers, phones), diagonal watermark, and stripped metadata.
-  3. **Living Dossiers:** zero-move grouping across `WhatsApp`, `Downloads`, and `Screenshots`.
-- **Step 1 (`All files access`):**
-  - Progress bar (when notification step will follow on first run), hero illustration, **"Allow access to your files"**, rationale cards (**"All files access"** and **"Private on-device AI"**), **"Grant file access"**, and **"Learn how permissions work"** explainer sheet (*Files on your device*, *Documents stay on device*, *Safe by default*).
+- **Feature slides (swipeable 3-page pager with `Skip` and no visible Back button, `On your phone` badge):**
+  1. **Instant search:** searching inside PDFs, documents, and screenshots offline (`espresso-manual.pdf` + `IMG_receipt_scan.jpg`, `Photo` badge).
+  2. **Share Clean:** hiding private details (IDs, bank details, phone numbers) with an optional watermark and `"Hidden info removed"` pill.
+  3. **Collections:** grouping related files across `WhatsApp`, `Downloads`, and `Screenshots` without moving anything on the phone.
+- **Step 1 (`STEP 1 OF 2`):**
+  - Progress bar (when notification step will follow on first run), hero illustration, **"Allow access to your files"**, rationale cards (**"All your folders"** and **"100% on your phone"**), **"Allow file access"**, and **"About permissions"** explainer sheet (*Only your personal files*, *Everything stays on your phone*, *Your folders stay untouched*).
   - Returning users who already completed onboarding and later revoke storage access jump straight here without replaying the slides.
-- **Step 2 (`Notifications`, optional, API 33+ when not yet granted):**
-  - Progress bar (2/2, no back arrow), live indexing status pill (sync begins immediately on storage grant), stacked notification previews (deadline reminder and quiet indexing progress), **"Stay ahead, never spammed."**, calm `Now`-tab fallback note, **"Allow notifications"**, and **"Not now"**.
+- **Step 2 (`STEP 2 OF 2 · OPTIONAL`, API 33+ when not yet granted):**
+  - Progress bar (2/2, no back arrow), live scan status pill (sync begins immediately on storage grant), stacked notification previews (deadline reminder and quiet indexing progress), **"Helpful reminders, no spam"**, calm `Now`-tab note, **"Allow notifications"**, and **"Not now"**.
   - `onboardingCompleted` is persisted in `UserPreferences` once the user accepts, declines, or skips notifications (or automatically on API < 33 / already-granted notifications).
 - **Settings (`:features:settings`):**
   - Hero card: **"On-device privacy"** (*"Your files, OCR text, and local index stay on this device. Cloud backup is disabled and documents are never uploaded."*) with no internet permission copy or permissions button.
-  - Grouped sections for **On-device intelligence** (Local AI model status and setup for shared Gemini Nano via Android AICore, OCR toggle, Smart dossier labels toggle), **Index & folders** (Index inspector with live counts and full-scan trigger, Excluded folders picker, Wipe AI index), and **Proactive insights** (Deadline reminders, Duplicate alerts, Weekly storage digest toggles, plus an Android 13+ notification-off banner), followed by a quiet centered version footer on debug builds.
+  - Grouped sections for **On-device intelligence** (Local AI model status and setup for shared Gemini Nano via Android AICore, OCR toggle, Smart collection names toggle), **Index & folders** (Index inspector with live counts and full-scan trigger, Excluded folders picker, Wipe AI index), and **Proactive insights** (Deadline reminders, Duplicate alerts, Weekly storage digest toggles, plus an Android 13+ notification-off banner), followed by a quiet centered version footer on debug builds.
 
 ---
 

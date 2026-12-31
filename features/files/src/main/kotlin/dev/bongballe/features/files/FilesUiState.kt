@@ -10,7 +10,7 @@ import java.io.File
 
 enum class FilesLens(val label: String) {
   FOLDERS("Folders"),
-  DOSSIERS("Dossiers"),
+  DOSSIERS("Collections"),
   TYPES("Types"),
   TRASH("Trash"),
 }

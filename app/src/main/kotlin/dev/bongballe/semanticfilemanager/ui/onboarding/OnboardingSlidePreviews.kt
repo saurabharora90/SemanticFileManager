@@ -368,7 +368,7 @@ internal fun SearchAndOcrPreviewCard(
         iconRes = R.drawable.ic_onboarding_image,
         iconTint = colors.tertiary,
         fileName = "IMG_receipt_scan.jpg",
-        badgeText = "OCR",
+        badgeText = "Photo",
         badgeContainerColor = colors.tertiaryContainer,
         badgeContentColor = colors.onTertiaryContainer,
         badgeScaleProvider = { ocrBadgeScale.value },
@@ -382,7 +382,7 @@ internal fun SearchAndOcrPreviewCard(
         },
       ) {
         Text(
-          text = "Matched text inside photo · Downloads",
+          text = "Text found in photo · Downloads",
           style = typography.bodySmall,
           color = colors.onSurfaceVariant,
         )
@@ -751,7 +751,7 @@ internal fun ShareCleanPreviewCard(
             modifier = Modifier.size(16.dp),
           )
           Text(
-            text = "Metadata & hidden text stripped",
+            text = "Hidden info removed",
             style = typography.labelMediumEmphasized,
           )
         }
@@ -1072,7 +1072,7 @@ internal fun LivingDossiersPreviewCard(
       }
 
       Text(
-        text = "Original folders stay untouched",
+        text = "Nothing gets moved on your phone",
         style = typography.bodySmall,
         color = colors.onSurfaceVariant,
         textAlign = TextAlign.Center,
@@ -1094,7 +1094,7 @@ private fun ConvergingArrows(
 ) {
   Box(
     modifier = modifier
-      .semantics { contentDescription = "Sources converge into dossier" }
+      .semantics { contentDescription = "Sources grouped into collection" }
       .drawWithCache {
         val strokeWidth = 2.dp.toPx()
         val stroke = Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)

@@ -39,6 +39,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.bongballe.libs.base.formatByteSize
+import dev.bongballe.libs.base.formatTrashUndoMessage
 import dev.bongballe.libs.base.openFileNatively
 import dev.bongballe.libs.design.SfmChipRow
 import dev.bongballe.libs.design.SfmEmptyStateCard
@@ -83,11 +84,11 @@ fun CleanupScreen(
         snackbarHostState.showSnackbar(message = event.text, duration = SnackbarDuration.Short)
       }
       is CleanupSnackbarEvent.UndoTrash -> {
-        val label = if (event.trashedItems.size == 1) {
-          "Moved ${event.trashedItems.first().second} to Trash"
-        } else {
-          "Moved ${event.trashedItems.size} files to Trash"
-        }
+        val label = formatTrashUndoMessage(
+          count = event.trashedItems.size,
+          singleItemName = event.trashedItems.firstOrNull()?.second,
+          pluralNoun = "files",
+        )
         val result = snackbarHostState.showSnackbar(
           message = label,
           actionLabel = "Undo",

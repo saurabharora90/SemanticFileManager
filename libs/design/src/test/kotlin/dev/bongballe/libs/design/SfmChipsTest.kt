@@ -51,7 +51,7 @@ class SfmChipsTest {
 
   @Test
   fun chip_row_selected_and_unselected() {
-    val chips = listOf("Folders", "Dossiers", "Types", "Trash")
+    val chips = listOf("Folders", "Collections", "Types", "Trash")
     composeTestRule.setContentWithTheme {
       SfmChipRow(contentPadding = PaddingValues(16.dp)) {
         items(chips) { label ->

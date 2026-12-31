@@ -117,22 +117,22 @@ class OnboardingFlowTest {
   @Test
   fun formatIndexingStatusPillText_formatsIdleIndexingAndCompletedStates() {
     assertThat(formatIndexingStatusPillText(IndexProgress.Idle))
-      .isEqualTo("Indexing your documents locally...")
+      .isEqualTo("Scanning your files...")
     assertThat(
       formatIndexingStatusPillText(
         IndexProgress.Indexing(processedCount = 18, totalCount = 42, currentDocumentName = "a.pdf"),
       ),
-    ).isEqualTo("Indexing 18 of 42 documents...")
+    ).isEqualTo("Scanning 18 of 42 files...")
     assertThat(
       formatIndexingStatusPillText(
         IndexProgress.Indexing(processedCount = 0, totalCount = 0, currentDocumentName = null),
       ),
-    ).isEqualTo("Indexing your documents locally...")
+    ).isEqualTo("Scanning your files...")
     assertThat(
       formatIndexingStatusPillText(
         IndexProgress.Completed(indexedCount = 42, skippedCount = 3, removedCount = 0),
       ),
-    ).isEqualTo("Documents indexed locally")
+    ).isEqualTo("Files ready to search")
   }
 
   @Test
@@ -149,26 +149,26 @@ class OnboardingFlowTest {
       )
     }
 
-    composeTestRule.onNodeWithText("Search what's inside\nevery file").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Search inside\nevery file").assertIsDisplayed()
     composeTestRule.onNodeWithText("Back").assertDoesNotExist()
 
     composeTestRule.onNodeWithText("Next").performClick()
-    composeTestRule.onNodeWithText("Share Clean protects\nsensitive info").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Hide private details\nbefore you share").assertIsDisplayed()
     composeTestRule.onNodeWithText("ID / Tax number").assertIsDisplayed()
     composeTestRule.onNodeWithText("Back").assertDoesNotExist()
 
     // Swiping right navigates back naturally without a Back button.
     composeTestRule.onRoot().performTouchInput { swipeRight() }
-    composeTestRule.onNodeWithText("Search what's inside\nevery file").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Search inside\nevery file").assertIsDisplayed()
 
     composeTestRule.onNodeWithText("Next").performClick()
     composeTestRule.onNodeWithText("Next").performClick()
-    composeTestRule.onNodeWithText("Living Dossiers without\nmoving files").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Related files, grouped\nfor you").assertIsDisplayed()
     composeTestRule.onNodeWithText("Back").assertDoesNotExist()
 
     composeTestRule.onNodeWithText("Continue").performClick()
     composeTestRule.onNodeWithText("Allow access to your files").performScrollTo().assertIsDisplayed()
-    composeTestRule.onNodeWithText("STEP 1 OF 2 · STORAGE").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithText("STEP 1 OF 2").performScrollTo().assertIsDisplayed()
     composeTestRule.onNodeWithText("Back").assertDoesNotExist()
   }
 
@@ -189,13 +189,13 @@ class OnboardingFlowTest {
 
     composeTestRule.onNodeWithText("Skip").performClick()
     composeTestRule.onNodeWithText("Allow access to your files").performScrollTo().assertIsDisplayed()
-    composeTestRule.onNodeWithText("STEP 1 OF 2 · STORAGE").assertDoesNotExist()
+    composeTestRule.onNodeWithText("STEP 1 OF 2").assertDoesNotExist()
 
-    composeTestRule.onNodeWithText("Learn how permissions work").performClick()
+    composeTestRule.onNodeWithText("About permissions").performClick()
     composeTestRule.onNodeWithText("How permissions work").assertIsDisplayed()
     composeTestRule.onNodeWithText("Got it").performClick()
 
-    composeTestRule.onNodeWithText("Grant file access").performClick()
+    composeTestRule.onNodeWithText("Allow file access").performClick()
     assertThat(grantClicks).isEqualTo(1)
   }
 
@@ -230,8 +230,8 @@ class OnboardingFlowTest {
       )
     }
 
-    composeTestRule.onNodeWithText("Stay ahead,\nnever spammed.").performScrollTo().assertIsDisplayed()
-    composeTestRule.onNodeWithText("Indexing 12 of 40 documents...").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithText("Helpful reminders,\nno spam").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithText("Scanning 12 of 40 files...").performScrollTo().assertIsDisplayed()
     composeTestRule.onNodeWithText("Back").assertDoesNotExist()
 
     composeTestRule.onNodeWithText("Allow notifications").performClick()
@@ -281,7 +281,7 @@ class OnboardingFlowTest {
     composeTestRule.onNodeWithText("0210-00482").assertDoesNotExist()
     composeTestRule.onNodeWithText("4,850.00").assertIsDisplayed()
     composeTestRule.onNodeWithText("LANDLORD COPY").assertIsDisplayed()
-    composeTestRule.onNodeWithText("Metadata & hidden text stripped").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Hidden info removed").assertIsDisplayed()
     composeTestRule.onAllNodesWithContentDescription("Redacted", useUnmergedTree = true).assertCountEquals(2)
   }
 
@@ -340,7 +340,7 @@ class OnboardingFlowTest {
 
       composeTestRule.runOnIdle { page = 1 }
       composeTestRule.onAllNodesWithContentDescription("Redacted").assertCountEquals(2)
-      composeTestRule.onNodeWithText("Metadata & hidden text stripped").assertIsDisplayed()
+      composeTestRule.onNodeWithText("Hidden info removed").assertIsDisplayed()
 
       composeTestRule.runOnIdle { page = 2 }
       composeTestRule.onNodeWithText("5 files").assertIsDisplayed()

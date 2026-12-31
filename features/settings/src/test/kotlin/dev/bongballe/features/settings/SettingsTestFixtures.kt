@@ -60,7 +60,7 @@ internal object SettingsTestFixtures {
     localModel = formatLocalModelSummary(
       LlmAvailability.Unavailable(
         "Gemini Nano via Android AICore is not supported on this device. " +
-          "Keyword search, OCR, and dossiers still run on-device.",
+          "Keyword search, OCR, and collections still run on-device.",
       ),
     ),
     embedderStatus = EmbedderStatus.Unavailable,
