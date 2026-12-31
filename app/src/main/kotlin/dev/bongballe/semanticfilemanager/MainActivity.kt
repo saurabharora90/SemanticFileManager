@@ -371,13 +371,7 @@ class MainActivity(
                       }
                       .distinctUntilChanged()
                   }
-                  val isIndexReady by isIndexReadyFlow.collectAsStateWithLifecycle(
-                    initialValue = documentIndexer.progress.value.let { progress ->
-                      progress !is IndexProgress.Scanning &&
-                        progress !is IndexProgress.Indexing &&
-                        progress !is IndexProgress.Failed
-                    },
-                  )
+                  val isIndexReady by isIndexReadyFlow.collectAsStateWithLifecycle(initialValue = false)
                   hasSearchableFiles && isIndexReady
                 } else {
                   false
