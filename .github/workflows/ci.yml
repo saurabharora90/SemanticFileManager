@@ -9,11 +9,12 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+env:
+  GRADLE_OPTS: "-Dorg.gradle.daemon=true -Dorg.gradle.parallel=true -Dorg.gradle.caching=true"
+
 jobs:
-  build:
+  checks:
     runs-on: ubuntu-latest
-    env:
-      GRADLE_OPTS: "-Dorg.gradle.daemon=true -Dorg.gradle.parallel=true -Dorg.gradle.caching=true"
 
     steps:
       - name: Checkout repository
@@ -30,11 +31,12 @@ jobs:
         with:
           cache-read-only: true
 
-      - name: Run checks (spotless, lint, detekt, dependency guard)
-        run: ./gradlew spotlessCheck lintDebug ciDetekt dependencyGuard
-
-      - name: Assemble debug build
-        run: ./gradlew assembleDebug
+      - name: Run static checks and assemble debug APK
+        run: |
+          ./gradlew \
+            -Dorg.gradle.jvmargs="-Xmx6g -Dfile.encoding=UTF-8" \
+            -Pkotlin.daemon.jvmargs="-Xmx3g" \
+            spotlessCheck ciDetekt dependencyGuard assembleDebug
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v7
@@ -44,8 +46,62 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
+  lint:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: true
+
+      - name: Run Android Lint
+        run: |
+          ./gradlew \
+            -Dorg.gradle.jvmargs="-Xmx6g -Dfile.encoding=UTF-8" \
+            -Pkotlin.daemon.jvmargs="-Xmx3g" \
+            lintDebug
+
+      - name: Upload lint reports (HTML)
+        uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: lint-reports
+          path: '**/build/reports/lint-results-*.html'
+
+  tests:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: true
+
       - name: Run unit and screenshot tests
-        run: ./gradlew globalCiUnitTest globalCiVerifyRoborazzi
+        run: |
+          ./gradlew \
+            -Dorg.gradle.jvmargs="-Xmx4g -Dfile.encoding=UTF-8" \
+            -Pkotlin.daemon.jvmargs="-Xmx3g" \
+            globalCiUnitTest globalCiVerifyRoborazzi
 
       - name: Test Summary
         uses: test-summary/action@v2
@@ -67,9 +123,20 @@ jobs:
           name: roborazzi-failures
           path: "**/build/outputs/roborazzi/**"
 
-      - name: Upload lint reports (HTML)
-        uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: lint-reports
-          path: '**/build/reports/lint-results-*.html'
+  build:
+    name: build
+    needs: [checks, lint, tests]
+    if: always()
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Verify all PR checks passed
+        env:
+          CHECKS_RESULT: ${{ needs.checks.result }}
+          LINT_RESULT: ${{ needs.lint.result }}
+          TESTS_RESULT: ${{ needs.tests.result }}
+        run: |
+          if [[ "$CHECKS_RESULT" != "success" || "$LINT_RESULT" != "success" || "$TESTS_RESULT" != "success" ]]; then
+            echo "::error::One or more required jobs did not succeed (checks=$CHECKS_RESULT, lint=$LINT_RESULT, tests=$TESTS_RESULT)."
+            exit 1
+          fi

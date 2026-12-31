@@ -20,6 +20,7 @@ plugins {
 subprojects {
     // Foundry passes this to silence warnings on JDK 24+, but JDK 21 refuses to start with it
     tasks.withType<Test>().configureEach {
+        maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
         systemProperty(
             "robolectric.dependency.repo.url",
             System.getProperty("robolectric.dependency.repo.url")
