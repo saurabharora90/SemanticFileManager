@@ -112,10 +112,14 @@ object SfmDeadlineCardDefaults {
   fun Title(
     text: String,
     modifier: Modifier = Modifier,
+    maxLines: Int = 2,
+    overflow: TextOverflow = TextOverflow.Ellipsis,
   ) {
     Text(
       text = text,
       style = MaterialTheme.typography.titleLargeEmphasized,
+      maxLines = maxLines,
+      overflow = overflow,
       modifier = modifier,
     )
   }
@@ -124,11 +128,15 @@ object SfmDeadlineCardDefaults {
   fun Subtitle(
     text: String,
     modifier: Modifier = Modifier,
+    maxLines: Int = 3,
+    overflow: TextOverflow = TextOverflow.Ellipsis,
   ) {
     Text(
       text = text,
       style = MaterialTheme.typography.bodyMedium,
       color = LocalContentColor.current.copy(alpha = 0.88f),
+      maxLines = maxLines,
+      overflow = overflow,
       modifier = modifier,
     )
   }

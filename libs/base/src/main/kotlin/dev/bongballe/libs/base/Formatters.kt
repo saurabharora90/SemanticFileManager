@@ -15,7 +15,7 @@ import logcat.logcat
 private const val BYTES_PER_KB = 1_024.0
 private const val BYTES_PER_MB = BYTES_PER_KB * 1_024.0
 private const val BYTES_PER_GB = BYTES_PER_MB * 1_024.0
-private const val DEADLINE_WINDOW_DAYS = 60L
+const val UPCOMING_DEADLINE_WINDOW_DAYS = 60L
 private val MONTH_DAY_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d", Locale.US)
 private val MONTH_SHORT_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM", Locale.US)
 
@@ -47,6 +47,34 @@ fun formatRelativeDate(
   }
 }
 
+fun parseDeadlineDateOrNull(dueDateIso: String): LocalDate? = try {
+  LocalDate.parse(dueDateIso)
+} catch (e: DateTimeParseException) {
+  logcat("Formatters", LogPriority.WARN) { "Invalid deadline ISO date '$dueDateIso': ${e.asLog()}" }
+  null
+}
+
+fun isFutureOrTodayDeadline(dueDateIso: String, today: LocalDate): Boolean =
+  parseDeadlineDateOrNull(dueDateIso)?.let { !it.isBefore(today) } == true
+
+fun isUpcomingDeadline(
+  dueDateIso: String,
+  today: LocalDate,
+  windowDays: Long = UPCOMING_DEADLINE_WINDOW_DAYS,
+): Boolean {
+  val dueDate = parseDeadlineDateOrNull(dueDateIso) ?: return false
+  return ChronoUnit.DAYS.between(today, dueDate) in 0L..windowDays
+}
+
+fun isRedundantDeadlineSubtitle(title: String, subtitle: String): Boolean {
+  val normalizedTitle = normalizeDeadlineComparisonText(title)
+  val normalizedSubtitle = normalizeDeadlineComparisonText(subtitle)
+  return normalizedSubtitle.isEmpty() || normalizedSubtitle == normalizedTitle
+}
+
+private fun normalizeDeadlineComparisonText(text: String): String =
+  text.trim().trimEnd('.', ':', ',', '!').trim().lowercase(Locale.ROOT)
+
 fun formatDeadlineBadge(
   dueDateIso: String,
   nowEpochMillis: Long,
@@ -57,18 +85,18 @@ fun formatDeadlineBadge(
 }
 
 fun formatDeadlineBadgeForDate(dueDateIso: String, today: LocalDate): String? {
-  val dueDate = parseIsoDateOrNull(dueDateIso) ?: return null
+  val dueDate = parseDeadlineDateOrNull(dueDateIso) ?: return null
   val daysUntil = ChronoUnit.DAYS.between(today, dueDate)
   return when {
-    daysUntil < 0L -> "Overdue"
+    daysUntil < 0L -> null
     daysUntil == 0L -> "Due today"
-    daysUntil <= DEADLINE_WINDOW_DAYS -> "Due in ${daysUntil}d"
+    daysUntil <= UPCOMING_DEADLINE_WINDOW_DAYS -> "Due in ${daysUntil}d"
     else -> null
   }
 }
 
 fun formatDueDateMonthDay(dueDateIso: String): Pair<String, String>? {
-  val dueDate = parseIsoDateOrNull(dueDateIso) ?: return null
+  val dueDate = parseDeadlineDateOrNull(dueDateIso) ?: return null
   return MONTH_SHORT_FORMATTER.format(dueDate).uppercase(Locale.US) to dueDate.dayOfMonth.toString()
 }
 
@@ -77,15 +105,15 @@ fun formatRelativeDuePhrase(
   nowEpochMillis: Long,
   zoneId: ZoneId = ZoneId.systemDefault(),
 ): String? {
-  val dueDate = parseIsoDateOrNull(dueDateIso) ?: return null
+  val dueDate = parseDeadlineDateOrNull(dueDateIso) ?: return null
   val today = Instant.ofEpochMilli(nowEpochMillis).atZone(zoneId).toLocalDate()
   val daysUntil = ChronoUnit.DAYS.between(today, dueDate)
   return when {
-    daysUntil < 0L -> "Overdue"
+    daysUntil < 0L -> null
     daysUntil == 0L -> "Due today"
     daysUntil == 1L -> "Due tomorrow"
     daysUntil < 14L -> "In $daysUntil days"
-    daysUntil <= DEADLINE_WINDOW_DAYS -> {
+    daysUntil <= UPCOMING_DEADLINE_WINDOW_DAYS -> {
       val weeks = (daysUntil + 3L) / 7L
       if (weeks <= 1L) "In 1 week" else "In $weeks weeks"
     }
@@ -255,11 +283,4 @@ fun formatDuplicateGroupRationale(kind: DuplicateKind, relativePaths: List<Strin
     DuplicateKind.VERSION_CHAIN -> "Same document family, keeping newest copy"
     DuplicateKind.NEAR -> "Visually or closely matching files, keeping best copy"
   }
-}
-
-private fun parseIsoDateOrNull(isoDate: String): LocalDate? = try {
-  LocalDate.parse(isoDate)
-} catch (e: DateTimeParseException) {
-  logcat("Formatters", LogPriority.WARN) { "Invalid deadline ISO date '$isoDate': ${e.asLog()}" }
-  null
 }
