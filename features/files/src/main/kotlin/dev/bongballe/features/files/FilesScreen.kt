@@ -800,7 +800,7 @@ private fun FilesMainColumn(
         FilesLens.FOLDERS -> {
           val folderPage = FolderPageKey(
             path = currentPath,
-            depth = state.breadcrumbs.size,
+            depth = state.breadcrumbs.size.coerceAtLeast(1),
           )
           Column(
             modifier = Modifier.fillMaxSize(),

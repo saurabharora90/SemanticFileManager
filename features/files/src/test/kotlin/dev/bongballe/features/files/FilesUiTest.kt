@@ -13,6 +13,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.semantics.Role
@@ -46,11 +47,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.core.graphics.createBitmap
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import coil3.EventListener
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import coil3.annotation.DelicateCoilApi
-import coil3.fetch.Fetcher
-import coil3.request.Options
+import coil3.request.ImageRequest
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.Truth.assertWithMessage
 import dev.bongballe.libs.design.FilePreviewKeyer
@@ -825,8 +826,8 @@ class FilesUiTest {
   @Test
   fun filesContent_foldersGridDeletePreservesLoadedImagesWithoutReloadOrAlphaBlink() {
     val tempDir = Files.createTempDirectory("sfm_grid_delete_flicker").toFile()
-    val fetchCounts = ConcurrentHashMap<String, AtomicInteger>()
-    val imageLoader = createCountingImageLoader(fetchCounts)
+    val requestCounts = ConcurrentHashMap<String, AtomicInteger>()
+    val imageLoader = createCountingImageLoader(requestCounts)
     SingletonImageLoader.setUnsafe(imageLoader)
     try {
       val imageItems = (1..6).map { index -> createSolidRedPngItem(tempDir, "Photo_$index.png") }
@@ -847,7 +848,7 @@ class FilesUiTest {
       }
 
       val allNames = imageItems.map { it.name }
-      waitForLoadedImages(allNames, fetchCounts)
+      waitForLoadedImages(allNames, requestCounts)
 
       composeTestRule.onNodeWithContentDescription("Photo_1.png").performTouchInput { longClick() }
       composeTestRule.onNodeWithText("1 selected").assertIsDisplayed()
@@ -894,7 +895,7 @@ class FilesUiTest {
       assertThat(b6.left.value).isGreaterThan(b5.left.value)
 
       for (name in survivors) {
-        assertThat(fetchCounts[name]?.get()).isEqualTo(1)
+        assertThat(requestCounts[name]?.get()).isEqualTo(1)
       }
     } finally {
       SingletonImageLoader.reset()
@@ -907,8 +908,8 @@ class FilesUiTest {
   @Test
   fun filesContent_typesGridDeletePreservesSurvivingImagesAndHeaderCollapsesOnScroll() {
     val tempDir = Files.createTempDirectory("sfm_types_grid_delete").toFile()
-    val fetchCounts = ConcurrentHashMap<String, AtomicInteger>()
-    val imageLoader = createCountingImageLoader(fetchCounts)
+    val requestCounts = ConcurrentHashMap<String, AtomicInteger>()
+    val imageLoader = createCountingImageLoader(requestCounts)
     SingletonImageLoader.setUnsafe(imageLoader)
     try {
       val imageItems = (1..6).map { index -> createSolidRedPngItem(tempDir, "Photo_$index.png") }
@@ -946,20 +947,36 @@ class FilesUiTest {
       }
 
       val allNames = imageItems.map { it.name }
-      waitForLoadedImages(allNames, fetchCounts)
+      waitForLoadedImages(allNames, requestCounts)
 
       composeTestRule.onNodeWithContentDescription("Photo_1.png").performTouchInput { longClick() }
       composeTestRule.onNodeWithText("1 selected").assertIsDisplayed()
-      composeTestRule.onNodeWithContentDescription("Move selected to Trash").performClick()
+      val survivors = allNames.drop(1)
+      composeTestRule.mainClock.autoAdvance = false
+      try {
+        composeTestRule.onNodeWithContentDescription("Move selected to Trash").performClick()
+
+        for (frame in 0..10) {
+          if (frame > 0) {
+            composeTestRule.mainClock.advanceTimeBy(16L)
+          }
+          for (name in survivors) {
+            composeTestRule.onAllNodesWithText(name).assertCountEquals(0)
+            composeTestRule.onNodeWithContentDescription(name).assertExists()
+          }
+        }
+      } finally {
+        composeTestRule.mainClock.autoAdvance = true
+      }
       composeTestRule.waitForIdle()
 
       assertThat(
         composeTestRule.onAllNodesWithContentDescription("Photo_1.png").fetchSemanticsNodes(),
       ).isEmpty()
-      for (name in allNames.drop(1)) {
+      for (name in survivors) {
         composeTestRule.onAllNodesWithText(name).assertCountEquals(0)
         composeTestRule.onNodeWithContentDescription(name).assertIsDisplayed()
-        assertThat(fetchCounts[name]?.get()).isEqualTo(1)
+        assertThat(requestCounts[name]?.get()).isEqualTo(1)
       }
 
       composeTestRule.onNodeWithText("Folders").performClick()
@@ -981,25 +998,243 @@ class FilesUiTest {
     }
   }
 
-  private fun createCountingImageLoader(
-    fetchCounts: ConcurrentHashMap<String, AtomicInteger>,
-  ): ImageLoader {
-    val delegate = FileThumbnailFetcher.Factory(Dispatchers.IO)
-    val countingFactory = Fetcher.Factory<FilePreviewRequest> { data, options: Options, loader ->
-      val inner = delegate.create(data, options, loader) ?: return@Factory null
-      Fetcher {
-        fetchCounts.computeIfAbsent(data.file.name) { AtomicInteger(0) }.incrementAndGet()
-        inner.fetch()
-      }
+  @Test
+  fun filesContent_coldStartBreadcrumbsDoNotSlideAndDrilldownPreservesOutgoingSnapshot() {
+    val root = File("/storage/emulated/0")
+    val taxDir = File(root, "Tax Returns")
+    val rootFile = FileEntryItem(
+      file = File(root, "RootContract.pdf"),
+      documentId = DocumentId("RootContract.pdf"),
+      name = "RootContract.pdf",
+      isDirectory = false,
+      documentType = DocumentType.PDF,
+      sizeBytes = 512_000L,
+      childCount = null,
+      lastModifiedEpochMillis = TEST_NOW_MILLIS,
+      parentLabel = "Internal storage",
+      relativePath = "RootContract.pdf",
+    )
+    val childFile = FileEntryItem(
+      file = File(taxDir, "Return_2026.pdf"),
+      documentId = DocumentId("Tax Returns/Return_2026.pdf"),
+      name = "Return_2026.pdf",
+      isDirectory = false,
+      documentType = DocumentType.PDF,
+      sizeBytes = 1_024_000L,
+      childCount = null,
+      lastModifiedEpochMillis = TEST_NOW_MILLIS,
+      parentLabel = "Tax Returns",
+      relativePath = "Tax Returns/Return_2026.pdf",
+    )
+    val stateHolder = TestFilesStateHolder(
+      sampleFilesUiState(
+        isAtStorageRoot = true,
+        currentDirectory = root,
+        breadcrumbs = emptyList(),
+      ).copy(
+        folders = listOf(sampleFolders().first()),
+        files = listOf(rootFile),
+      ),
+    )
+
+    composeTestRule.setContentWithTheme {
+      TestFilesHost(stateOverride = stateHolder)
     }
-    return ImageLoader.Builder(RuntimeEnvironment.getApplication())
-      .diskCache { null }
-      .components {
-        add(FilePreviewKeyer())
-        add(countingFactory)
+
+    val rootBoundsBefore = composeTestRule.onNodeWithText("RootContract.pdf").getBoundsInRoot()
+
+    composeTestRule.mainClock.autoAdvance = false
+    try {
+      composeTestRule.runOnUiThread {
+        stateHolder.value = stateHolder.value.copy(
+          breadcrumbs = listOf(BreadcrumbSegment("Internal storage", root)),
+        )
+        Snapshot.sendApplyNotifications()
       }
-      .build()
+      composeTestRule.mainClock.advanceTimeByFrame()
+      for (frame in 0..8) {
+        if (frame > 0) {
+          composeTestRule.mainClock.advanceTimeBy(16L)
+        }
+        composeTestRule.onAllNodesWithText("RootContract.pdf").assertCountEquals(1)
+        val bounds = composeTestRule.onNodeWithText("RootContract.pdf").getBoundsInRoot()
+        assertWithMessage("RootContract.pdf left at frame $frame")
+          .that(bounds.left)
+          .isEqualTo(rootBoundsBefore.left)
+      }
+    } finally {
+      composeTestRule.mainClock.autoAdvance = true
+    }
+    composeTestRule.waitForIdle()
+
+    composeTestRule.mainClock.autoAdvance = false
+    try {
+      composeTestRule.runOnUiThread {
+        stateHolder.value = stateHolder.value.copy(
+          isAtStorageRoot = false,
+          currentDirectory = taxDir,
+          breadcrumbs = listOf(
+            BreadcrumbSegment("Internal storage", root),
+            BreadcrumbSegment("Tax Returns", taxDir),
+          ),
+          folders = emptyList(),
+          files = listOf(childFile),
+        )
+        Snapshot.sendApplyNotifications()
+      }
+      composeTestRule.mainClock.advanceTimeByFrame()
+      composeTestRule.mainClock.advanceTimeBy(16L)
+      composeTestRule.onAllNodesWithText("RootContract.pdf").assertCountEquals(1)
+      composeTestRule.onAllNodesWithText("Return_2026.pdf").assertCountEquals(1)
+    } finally {
+      composeTestRule.mainClock.autoAdvance = true
+    }
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithText("Return_2026.pdf").assertIsDisplayed()
+    composeTestRule.onNodeWithText("RootContract.pdf").assertDoesNotExist()
   }
+
+  @Test
+  fun filesContent_dossierInPlaceMutationDoesNotReenterAndBackPreservesOutgoingSnapshot() {
+    val leaseFile = FileEntryItem(
+      file = File("/storage/emulated/0/Download/Lease_2027.pdf"),
+      documentId = DocumentId("Download/Lease_2027.pdf"),
+      name = "Lease_2027.pdf",
+      isDirectory = false,
+      documentType = DocumentType.PDF,
+      sizeBytes = 2_000_000L,
+      childCount = null,
+      lastModifiedEpochMillis = TEST_NOW_MILLIS,
+      parentLabel = "Download",
+      relativePath = "Download/Lease_2027.pdf",
+    )
+    val depositFile = FileEntryItem(
+      file = File("/storage/emulated/0/Download/Deposit_Receipt.pdf"),
+      documentId = DocumentId("Download/Deposit_Receipt.pdf"),
+      name = "Deposit_Receipt.pdf",
+      isDirectory = false,
+      documentType = DocumentType.PDF,
+      sizeBytes = 400_000L,
+      childCount = null,
+      lastModifiedEpochMillis = TEST_NOW_MILLIS,
+      parentLabel = "Download",
+      relativePath = "Download/Deposit_Receipt.pdf",
+    )
+    val taxFile = FileEntryItem(
+      file = File("/storage/emulated/0/Download/Return_2026.pdf"),
+      documentId = DocumentId("Download/Return_2026.pdf"),
+      name = "Return_2026.pdf",
+      isDirectory = false,
+      documentType = DocumentType.PDF,
+      sizeBytes = 800_000L,
+      childCount = null,
+      lastModifiedEpochMillis = TEST_NOW_MILLIS,
+      parentLabel = "Download",
+      relativePath = "Download/Return_2026.pdf",
+    )
+    val apartment = DossierCardUiModel(
+      id = "dos-apt",
+      name = "Apartment",
+      isPinned = true,
+      fileCount = 2,
+      folderCount = 1,
+      sourceLabels = listOf("Download"),
+      deadline = null,
+      files = listOf(leaseFile, depositFile),
+    )
+    val taxes = DossierCardUiModel(
+      id = "dos-tax",
+      name = "2026 Taxes",
+      isPinned = false,
+      fileCount = 1,
+      folderCount = 1,
+      sourceLabels = listOf("Download"),
+      deadline = null,
+      files = listOf(taxFile),
+    )
+    val stateHolder = TestFilesStateHolder(
+      sampleFilesUiState(
+        activeLens = FilesLens.DOSSIERS,
+        activeDossierId = apartment.id,
+      ).copy(dossiers = listOf(apartment, taxes)),
+    )
+
+    composeTestRule.setContentWithTheme {
+      TestFilesHost(stateOverride = stateHolder)
+    }
+
+    composeTestRule.onNodeWithText("Lease_2027.pdf").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Deposit_Receipt.pdf").assertIsDisplayed()
+    composeTestRule.onNodeWithContentDescription("Unpin dossier").assertIsDisplayed()
+
+    composeTestRule.mainClock.autoAdvance = false
+    try {
+      val updatedApartment = apartment.copy(
+        name = "Apartment 2027",
+        isPinned = false,
+        fileCount = 1,
+        files = listOf(leaseFile),
+      )
+      composeTestRule.runOnUiThread {
+        stateHolder.value = stateHolder.value.copy(
+          dossiers = listOf(updatedApartment, taxes),
+        )
+        Snapshot.sendApplyNotifications()
+      }
+      composeTestRule.mainClock.advanceTimeByFrame()
+      for (frame in 0..8) {
+        if (frame > 0) {
+          composeTestRule.mainClock.advanceTimeBy(16L)
+        }
+        composeTestRule.onAllNodesWithText("Lease_2027.pdf").assertCountEquals(1)
+        composeTestRule.onAllNodesWithText("Apartment 2027").assertCountEquals(1)
+        composeTestRule.onAllNodesWithText("Apartment").assertCountEquals(0)
+        composeTestRule.onAllNodesWithText("Deposit_Receipt.pdf").assertCountEquals(0)
+        composeTestRule.onAllNodesWithContentDescription("Pin dossier").assertCountEquals(1)
+      }
+    } finally {
+      composeTestRule.mainClock.autoAdvance = true
+    }
+    composeTestRule.waitForIdle()
+
+    composeTestRule.mainClock.autoAdvance = false
+    try {
+      composeTestRule.runOnUiThread {
+        stateHolder.value = stateHolder.value.copy(activeDossierId = null)
+        Snapshot.sendApplyNotifications()
+      }
+      composeTestRule.mainClock.advanceTimeByFrame()
+      composeTestRule.mainClock.advanceTimeBy(16L)
+      composeTestRule.onAllNodesWithContentDescription("Back to dossiers").assertCountEquals(1)
+      composeTestRule.onAllNodesWithText("Lease_2027.pdf").assertCountEquals(1)
+      composeTestRule.onAllNodesWithText("2026 Taxes").assertCountEquals(1)
+    } finally {
+      composeTestRule.mainClock.autoAdvance = true
+    }
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithContentDescription("Back to dossiers").assertDoesNotExist()
+    composeTestRule.onNodeWithText("2026 Taxes").assertIsDisplayed()
+  }
+
+  private fun createCountingImageLoader(
+    requestCounts: ConcurrentHashMap<String, AtomicInteger>,
+  ): ImageLoader = ImageLoader.Builder(RuntimeEnvironment.getApplication())
+    .diskCache { null }
+    .eventListener(
+      object : EventListener() {
+        override fun onStart(request: ImageRequest) {
+          val preview = request.data as? FilePreviewRequest ?: return
+          requestCounts.computeIfAbsent(preview.file.name) { AtomicInteger(0) }.incrementAndGet()
+        }
+      },
+    )
+    .components {
+      add(FilePreviewKeyer())
+      add(FileThumbnailFetcher.Factory(Dispatchers.IO))
+    }
+    .build()
 
   private fun createSolidRedPngItem(tempDir: File, fileName: String): FileEntryItem {
     val pngFile = File(tempDir, fileName)
@@ -1023,7 +1258,7 @@ class FilesUiTest {
 
   private fun waitForLoadedImages(
     names: List<String>,
-    fetchCounts: ConcurrentHashMap<String, AtomicInteger>,
+    requestCounts: ConcurrentHashMap<String, AtomicInteger>,
   ) {
     composeTestRule.waitUntil(timeoutMillis = 5_000L) {
       names.all { name ->
@@ -1032,7 +1267,7 @@ class FilesUiTest {
     }
     for (name in names) {
       composeTestRule.onAllNodesWithText(name).assertCountEquals(0)
-      assertThat(fetchCounts[name]?.get()).isEqualTo(1)
+      assertThat(requestCounts[name]?.get()).isEqualTo(1)
     }
   }
 
@@ -1053,9 +1288,15 @@ class FilesUiTest {
       .isLessThan(0.1f)
   }
 
+  private class TestFilesStateHolder(initialState: FilesUiState) {
+    val backing = mutableStateOf(initialState)
+    var value: FilesUiState by backing
+  }
+
   @Composable
   private fun TestFilesHost(
     initialState: FilesUiState = sampleFilesUiState(),
+    stateOverride: TestFilesStateHolder? = null,
     applyTrashToState: Boolean = false,
     onNavigateUp: () -> Unit = {},
     onBreadcrumbClick: (File) -> Unit = {},
@@ -1072,7 +1313,8 @@ class FilesUiTest {
     onSheetInsightClick: (FileEntryItem) -> Unit = {},
     onReviewReclaimable: (String?) -> Unit = {},
   ) {
-    var state by remember { mutableStateOf(initialState) }
+    val internalHolder = remember { TestFilesStateHolder(initialState) }
+    var state by (stateOverride ?: internalHolder).backing
     val snackbarHostState = remember { SnackbarHostState() }
     FilesContent(
       state = state,
