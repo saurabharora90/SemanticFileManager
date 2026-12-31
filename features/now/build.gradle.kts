@@ -23,6 +23,7 @@ dependencies {
   implementation(platform(libs.compose.bom))
   implementation(project(":data:files:api"))
   implementation(project(":data:index:api"))
+  implementation(project(":data:preferences:api"))
   implementation(project(":libs:base"))
   implementation(project(":libs:design"))
   implementation(project(":libs:model"))

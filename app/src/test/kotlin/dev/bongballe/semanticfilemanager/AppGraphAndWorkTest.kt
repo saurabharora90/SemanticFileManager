@@ -509,6 +509,7 @@ class AppGraphAndWorkTest {
       completed: IndexProgress.Completed,
       notifyOnComplete: Boolean,
       insightNotificationsPosted: Int,
+      isAppInForeground: Boolean = false,
     ): Int {
       var completeCalls = 0
       val publisher = object : InsightNotificationPublisher {
@@ -528,6 +529,7 @@ class AppGraphAndWorkTest {
         notifyOnComplete = notifyOnComplete,
         onReschedule = {},
         notificationPublisher = publisher,
+        isAppInForeground = { isAppInForeground },
       )
       assertThat(worker.doWork()).isEqualTo(ListenableWorker.Result.success())
       return completeCalls
@@ -546,6 +548,21 @@ class AppGraphAndWorkTest {
         insightNotificationsPosted = 0,
       ),
     ).isEqualTo(1)
+
+    // Initial sync in the foreground skips completion notification.
+    assertThat(
+      runCase(
+        completed = IndexProgress.Completed(
+          indexedCount = 3,
+          skippedCount = 0,
+          removedCount = 0,
+          isInitialIndex = true,
+        ),
+        notifyOnComplete = false,
+        insightNotificationsPosted = 0,
+        isAppInForeground = true,
+      ),
+    ).isEqualTo(0)
 
     // Initial sync when insight notifications were already posted skips completion notification.
     assertThat(
@@ -588,6 +605,21 @@ class AppGraphAndWorkTest {
         insightNotificationsPosted = 0,
       ),
     ).isEqualTo(1)
+
+    // Manual full sync in the foreground skips completion notification.
+    assertThat(
+      runCase(
+        completed = IndexProgress.Completed(
+          indexedCount = 4,
+          skippedCount = 5,
+          removedCount = 0,
+          isInitialIndex = false,
+        ),
+        notifyOnComplete = true,
+        insightNotificationsPosted = 0,
+        isAppInForeground = true,
+      ),
+    ).isEqualTo(0)
 
     // Manual full sync with 0 newly indexed files skips completion notification.
     assertThat(
@@ -635,6 +667,7 @@ class AppGraphAndWorkTest {
     notificationPublisher: InsightNotificationPublisher = NoOpInsightNotificationPublisher,
     foregroundUpdater: ForegroundUpdater? = null,
     clockMillis: () -> Long = { 1_750_000_000_000L },
+    isAppInForeground: () -> Boolean = { false },
   ): IndexWorker {
     val factory = object : WorkerFactory() {
       override fun createWorker(
@@ -653,6 +686,7 @@ class AppGraphAndWorkTest {
           notificationPublisher = notificationPublisher,
           permissionChecker = { hasPermission },
           clockMillis = clockMillis,
+          isAppInForeground = isAppInForeground,
         )
     }
 

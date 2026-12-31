@@ -67,10 +67,15 @@ Touch exploration (TalkBack) keeps the dock expanded.
        large/stale file count, keep-best default, and 1-tap `Move others to Trash` (with Undo snackbar).
   2. **Pinned Collections Strip:** Horizontal scroll of top/pinned Collections named dynamically
      from each cluster's contents via c-TF-IDF (or user-renamed labels) showing file count + alert dot.
-  3. **Indexing Waiting State:** While scanning or indexing runs with no insights or collections yet,
-     `Now` shows the indexing status card and a waiting card explaining that insights appear once
-     indexing completes, with notification status (or an enable hook) and a nudge to explore the
-     `Files` tab.
+  3. **Indexing Waiting State & Ready-to-Search Activation:** While scanning or indexing runs with no
+     insights or Collections yet, `Now` shows the indexing status card and a waiting card
+     foreshadowing on-device Search (with notification status or an enable hook, plus a nudge to
+     explore `Files`). Once indexing completes with searchable files and before the user's first
+     search (or dismissal), `Now` replaces the idle status card with a **Ready to search** card
+     showing searchable file counts and personalized 1-tap query chips (full hero when empty,
+     compact horizontal strip when deadlines are present), and softly spotlights the bottom
+     `Search / Ask` pill with a one-time `"Tap anytime to search"` callout. Background completion
+     notifications use Search-forward copy and are suppressed while the app is in the foreground.
 
 ### 3.2 `Files`: The Power File Manager (Lens-Based)
 *Purpose: Fast, full-control browsing and file operations across primary shared storage.*
@@ -101,11 +106,13 @@ navigation strip pinned):
   - **V2 (when 2 documents selected):** `Compare` lights up automatically.
   - **V3 (when 2+ files selected):** `Build Packet` lights up automatically.
 
-### 3.3 Floating Universal Command Bar (3-Speed Progressive UX)
-Tapping the floating pill expands a focused bottom-sheet / overlay that responds at **three speeds**:
+### 3.3 Floating Universal Command Bar (`:features:search`, 3-Speed Progressive UX)
+Tapping the floating pill (or any suggestion chip on `Now`) opens `SearchBottomSheet`, which
+shows personalized zero-query suggestions plus an on-device privacy summary and responds at **three
+speeds**:
 1. **Layer 1: Instant (0 ms, while typing):** matching filenames, paths, and Collection names (including `METADATA_ONLY` and `FAILED` files).
-2. **Layer 2: Hybrid Semantic & Keyword (~50 ms):** dual-path candidate-chunk BM25 + ObjectBox HNSW fused via RRF (degrading seamlessly to candidate-chunk BM25 when AICore is unavailable).
-3. **Layer 3: Ask RAG & Interactive UI (~2 to 5 s):** native Compose cards from the shared component catalog with clickable page-level source chips.
+2. **Layer 2: Hybrid Semantic & Keyword (~50 ms):** dual-path candidate-chunk BM25 + ObjectBox HNSW fused via RRF (degrading seamlessly to candidate-chunk BM25 when AICore is unavailable), with highlighted snippets and `Page N` / `OCR` badges.
+3. **Layer 3: Ask RAG & Interactive UI (~2 to 5 s):** grounded on-device Gemini Nano answer cards (when AICore is ready) with highlights and clickable page-level source chips.
 
 ---
 

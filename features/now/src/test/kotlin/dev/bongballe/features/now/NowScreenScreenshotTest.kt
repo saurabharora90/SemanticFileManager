@@ -10,6 +10,8 @@ import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentType
 import dev.bongballe.libs.model.IndexProgress
 import dev.bongballe.libs.model.InsightId
+import dev.bongballe.libs.model.SearchSuggestion
+import dev.bongballe.libs.model.SearchSuggestionSource
 import dev.bongballe.libs.screenshot.BongBalleRoborazziRule
 import dev.bongballe.libs.theme.SemanticFileManagerTheme
 import org.junit.Rule
@@ -191,6 +193,158 @@ class NowScreenScreenshotTest {
             onOpenDossier = {},
             onSeeAllDossiers = {},
             notificationsEnabled = false,
+          )
+        }
+      }
+    }
+    composeTestRule.onRoot().captureRoboImage()
+  }
+
+  @Test
+  fun now_screen_ready_to_search_empty() {
+    val state = NowUiState(
+      loaded = true,
+      indexProgress = IndexProgress.Completed(
+        indexedCount = 52,
+        skippedCount = 0,
+        removedCount = 0,
+        deferredCameraCount = 47,
+      ),
+      searchNudge = NowSearchNudgeUiModel(
+        searchableDocumentCount = 38,
+        searchableImageCount = 14,
+        suggestions = listOf(
+          SearchSuggestion(query = "Apartment & Lease", source = SearchSuggestionSource.COLLECTION),
+          SearchSuggestion(query = "wifi password", source = SearchSuggestionSource.OCR_IMAGE),
+          SearchSuggestion(query = "2026 Taxes", source = SearchSuggestionSource.COLLECTION),
+          SearchSuggestion(query = "warranty", source = SearchSuggestionSource.DOCUMENT),
+        ),
+        deferredCameraCount = 47,
+        isCompact = false,
+      ),
+    )
+
+    composeTestRule.setContent {
+      CompositionLocalProvider(LocalInspectionMode provides true) {
+        SemanticFileManagerTheme(dynamicColor = false) {
+          NowScreenContent(
+            uiState = state,
+            onOpenSettings = {},
+            onScanPhotosNow = {},
+            onAddDeadlineToCalendar = {},
+            onOpenDocument = {},
+            onDismissDeadline = {},
+            onReviewCleanup = {},
+            onOpenDossier = {},
+            onSeeAllDossiers = {},
+          )
+        }
+      }
+    }
+    composeTestRule.onRoot().captureRoboImage()
+  }
+
+  @Test
+  fun now_screen_ready_to_search_populated() {
+    val state = NowUiState(
+      loaded = true,
+      indexProgress = IndexProgress.Completed(
+        indexedCount = 52,
+        skippedCount = 0,
+        removedCount = 0,
+        deferredCameraCount = 47,
+      ),
+      searchNudge = NowSearchNudgeUiModel(
+        searchableDocumentCount = 38,
+        searchableImageCount = 14,
+        suggestions = listOf(
+          SearchSuggestion(query = "Apartment & Lease", source = SearchSuggestionSource.COLLECTION),
+          SearchSuggestion(query = "wifi password", source = SearchSuggestionSource.OCR_IMAGE),
+          SearchSuggestion(query = "2026 Taxes", source = SearchSuggestionSource.COLLECTION),
+          SearchSuggestion(query = "warranty", source = SearchSuggestionSource.DOCUMENT),
+        ),
+        deferredCameraCount = 47,
+        isCompact = true,
+      ),
+      deadlines = listOf(
+        NowDeadlineCardUiModel(
+          insightId = InsightId("deadline:lease"),
+          title = "Sign apartment lease renewal",
+          dueDateIso = "2026-11-15",
+          monthShort = "NOV",
+          dayOfMonth = "15",
+          relativeDuePhrase = "In 2 weeks",
+          documentId = DocumentId("Documents/Lease_2027_Renewal.pdf"),
+          sourceFileName = "Lease_2027_Renewal.pdf",
+          sourceType = DocumentType.PDF,
+          contextSnippet = "Renewal signature requested before Nov 15.",
+          isHighlighted = false,
+        ),
+      ),
+      dossiers = listOf(
+        NowDossierCardUiModel(
+          id = "dos-apt",
+          name = "Apartment & Lease",
+          fileCount = 8,
+          isPinned = true,
+          hasActiveAlert = true,
+        ),
+        NowDossierCardUiModel(
+          id = "dos-tax",
+          name = "2026 Taxes",
+          fileCount = 12,
+          isPinned = true,
+          hasActiveAlert = false,
+        ),
+      ),
+    )
+
+    composeTestRule.setContent {
+      CompositionLocalProvider(LocalInspectionMode provides true) {
+        SemanticFileManagerTheme(dynamicColor = false) {
+          NowScreenContent(
+            uiState = state,
+            onOpenSettings = {},
+            onScanPhotosNow = {},
+            onAddDeadlineToCalendar = {},
+            onOpenDocument = {},
+            onDismissDeadline = {},
+            onReviewCleanup = {},
+            onOpenDossier = {},
+            onSeeAllDossiers = {},
+          )
+        }
+      }
+    }
+    composeTestRule.onRoot().captureRoboImage()
+  }
+
+  @Test
+  fun now_screen_graduated_empty() {
+    val state = NowUiState(
+      loaded = true,
+      indexProgress = IndexProgress.Completed(indexedCount = 52, skippedCount = 0, removedCount = 0),
+      searchNudge = null,
+      emptyStateSuggestions = listOf(
+        SearchSuggestion(query = "Apartment & Lease", source = SearchSuggestionSource.COLLECTION),
+        SearchSuggestion(query = "wifi password", source = SearchSuggestionSource.OCR_IMAGE),
+        SearchSuggestion(query = "warranty", source = SearchSuggestionSource.DOCUMENT),
+      ),
+    )
+
+    composeTestRule.setContent {
+      CompositionLocalProvider(LocalInspectionMode provides true) {
+        SemanticFileManagerTheme(dynamicColor = false) {
+          NowScreenContent(
+            uiState = state,
+            onOpenSettings = {},
+            onScanPhotosNow = {},
+            onAddDeadlineToCalendar = {},
+            onOpenDocument = {},
+            onDismissDeadline = {},
+            onReviewCleanup = {},
+            onOpenDossier = {},
+            onSeeAllDossiers = {},
           )
         }
       }

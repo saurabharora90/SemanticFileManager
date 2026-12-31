@@ -47,6 +47,7 @@ class IndexWorker(
   private val notificationPublisher: InsightNotificationPublisher = NoOpInsightNotificationPublisher,
   private val permissionChecker: () -> Boolean = { Environment.isExternalStorageManager() },
   private val clockMillis: () -> Long = { System.currentTimeMillis() },
+  private val isAppInForeground: () -> Boolean = { false },
 ) : CoroutineWorker(appContext, workerParams) {
 
   override suspend fun doWork(): Result {
@@ -100,9 +101,13 @@ class IndexWorker(
         val shouldNotifyComplete =
           (completed.isInitialIndex && (completed.indexedCount + completed.skippedCount) > 0) ||
             (notifyOnComplete && completed.indexedCount > 0)
-        val completionNotified = if (insightNotifications == 0 && shouldNotifyComplete) {
+        val appInForeground = isAppInForeground()
+        val completionNotified = if (insightNotifications == 0 && shouldNotifyComplete && !appInForeground) {
           notificationPublisher.publishIndexingComplete()
         } else {
+          if (insightNotifications == 0 && shouldNotifyComplete && appInForeground) {
+            logcat(LogPriority.DEBUG) { "Skipping indexing complete notification: app is in foreground" }
+          }
           false
         }
         insightNotifications + if (completionNotified) 1 else 0

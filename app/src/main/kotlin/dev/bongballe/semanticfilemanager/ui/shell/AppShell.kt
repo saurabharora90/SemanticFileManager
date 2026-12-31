@@ -2,6 +2,7 @@ package dev.bongballe.semanticfilemanager.ui.shell
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDp
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.updateTransition
@@ -41,8 +42,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -94,6 +98,9 @@ fun AppShell(
   modifier: Modifier = Modifier,
   cleanupContent: @Composable (String?, () -> Unit, Modifier) -> Unit = { _, _, _ -> },
   hideBottomChrome: Boolean = false,
+  highlightCommandBar: Boolean = false,
+  showSearchCallout: Boolean = false,
+  onDismissSearchCallout: () -> Unit = {},
   dockScrollState: FloatingDockScrollState = rememberFloatingDockScrollState(
     enabled = navigationState.isTopLevelRoute && !hideBottomChrome,
   ),
@@ -124,6 +131,12 @@ fun AppShell(
       dockScrollState.expand()
     }
   }
+  val latestOnDismissSearchCallout by rememberUpdatedState(onDismissSearchCallout)
+  LaunchedEffect(dockScrollState.isCollapsed, showSearchCallout) {
+    if (dockScrollState.isCollapsed && showSearchCallout) {
+      latestOnDismissSearchCallout()
+    }
+  }
 
   SfmNestedScaffold(
     modifier = modifier.fillMaxSize(),
@@ -143,9 +156,14 @@ fun AppShell(
         FloatingAppDock(
           selectedTab = navigationState.selectedTab,
           onSelectTab = navigationState::selectTab,
-          onOpenCommandSearch = onOpenCommandSearch,
+          onOpenCommandSearch = {
+            if (showSearchCallout) onDismissSearchCallout()
+            onOpenCommandSearch()
+          },
           collapsed = dockScrollState.isCollapsed,
           onExpandDock = dockScrollState::expand,
+          highlightCommandBar = highlightCommandBar,
+          showSearchCallout = showSearchCallout && !dockScrollState.isCollapsed,
         )
       }
     },
@@ -231,8 +249,11 @@ private fun FloatingAppDock(
   modifier: Modifier = Modifier,
   collapsed: Boolean = false,
   onExpandDock: () -> Unit = {},
+  highlightCommandBar: Boolean = false,
+  showSearchCallout: Boolean = false,
 ) {
-  val surfaceColor = MaterialTheme.colorScheme.surface
+  val colors = MaterialTheme.colorScheme
+  val surfaceColor = colors.surface
   val motion = MaterialTheme.motionScheme
   val density = LocalDensity.current
   val collapsedElevationPx = with(density) { 4.dp.toPx() }
@@ -258,83 +279,125 @@ private fun FloatingAppDock(
   }
 
   Layout(
-    modifier = modifier
-      .fillMaxWidth()
-      .drawWithCache {
-        val scrimBrush = Brush.verticalGradient(
-          colors = listOf(Color.Transparent, surfaceColor),
-        )
-        onDrawBehind {
-          val alpha = scrimAlpha.value
-          if (alpha > 0.001f) {
-            drawRect(brush = scrimBrush, alpha = alpha.coerceIn(0f, 1f))
+    modifier = modifier.fillMaxWidth(),
+    content = {
+      Layout(
+        modifier = Modifier
+          .fillMaxWidth()
+          .drawWithCache {
+            val scrimBrush = Brush.verticalGradient(
+              colors = listOf(Color.Transparent, surfaceColor),
+            )
+            onDrawBehind {
+              val alpha = scrimAlpha.value
+              if (alpha > 0.001f) {
+                drawRect(brush = scrimBrush, alpha = alpha.coerceIn(0f, 1f))
+              }
+            }
           }
+          .navigationBarsPadding()
+          .padding(horizontal = 16.dp)
+          .padding(top = 8.dp, bottom = 12.dp),
+        content = {
+          AppBottomBar(
+            selectedTab = selectedTab,
+            onSelectTab = onSelectTab,
+            collapsed = collapsed,
+            shadowElevation = 0.dp,
+            onExpand = onExpandDock,
+            modifier = Modifier.graphicsLayer {
+              shadowElevation = dockElevationPx.value
+              shape = CircleShape
+              clip = false
+            },
+          )
+          FloatingCommandBar(
+            onClick = onOpenCommandSearch,
+            collapsed = collapsed,
+            shadowElevation = 0.dp,
+            highlighted = highlightCommandBar,
+            modifier = Modifier.graphicsLayer {
+              shadowElevation = dockElevationPx.value
+              shape = CircleShape
+              clip = false
+            },
+          )
+        },
+      ) { measurables, constraints ->
+        val collapsedSizePx = SfmCommandBarDefaults.Height.roundToPx()
+        val gapPx = 10.dp.roundToPx()
+        val tabsMaxWidth = if (constraints.hasBoundedWidth) {
+          (constraints.maxWidth - collapsedSizePx - gapPx).coerceAtLeast(collapsedSizePx)
+        } else {
+          constraints.maxWidth
+        }
+        val tabsPlaceable = measurables[0].measure(
+          constraints.copy(minWidth = 0, maxWidth = tabsMaxWidth),
+        )
+        val totalWidth = if (constraints.hasBoundedWidth) {
+          constraints.maxWidth
+        } else {
+          tabsPlaceable.width + gapPx + collapsedSizePx
+        }
+        val maxSearchWidth = (totalWidth - tabsPlaceable.width - gapPx).coerceAtLeast(collapsedSizePx)
+        val fraction = expandFraction.value.coerceIn(0f, 1f)
+        val searchWidth = (collapsedSizePx + (maxSearchWidth - collapsedSizePx) * fraction).roundToInt()
+        val searchPlaceable = measurables[1].measure(
+          Constraints(
+            minWidth = searchWidth,
+            maxWidth = searchWidth,
+            minHeight = 0,
+            maxHeight = constraints.maxHeight,
+          ),
+        )
+        val layoutHeight = maxOf(tabsPlaceable.height, searchPlaceable.height)
+        layout(totalWidth, layoutHeight) {
+          tabsPlaceable.placeRelative(
+            x = 0,
+            y = (layoutHeight - tabsPlaceable.height) / 2,
+          )
+          searchPlaceable.placeRelative(
+            x = totalWidth - searchPlaceable.width,
+            y = (layoutHeight - searchPlaceable.height) / 2,
+          )
         }
       }
-      .navigationBarsPadding()
-      .padding(horizontal = 16.dp)
-      .padding(top = 8.dp, bottom = 12.dp),
-    content = {
-      AppBottomBar(
-        selectedTab = selectedTab,
-        onSelectTab = onSelectTab,
-        collapsed = collapsed,
-        shadowElevation = 0.dp,
-        onExpand = onExpandDock,
-        modifier = Modifier.graphicsLayer {
-          shadowElevation = dockElevationPx.value
-          shape = CircleShape
-          clip = false
-        },
-      )
-      FloatingCommandBar(
-        onClick = onOpenCommandSearch,
-        collapsed = collapsed,
-        shadowElevation = 0.dp,
-        modifier = Modifier.graphicsLayer {
-          shadowElevation = dockElevationPx.value
-          shape = CircleShape
-          clip = false
-        },
-      )
+
+      AnimatedVisibility(
+        visible = showSearchCallout,
+        enter = fadeIn(motion.defaultEffectsSpec()) +
+          slideInVertically(motion.defaultSpatialSpec()) { it / 2 },
+        exit = fadeOut(motion.fastEffectsSpec()),
+        label = "searchCalloutVisibility",
+      ) {
+        Surface(
+          onClick = onOpenCommandSearch,
+          shape = CircleShape,
+          color = colors.primary,
+          contentColor = colors.onPrimary,
+          shadowElevation = 4.dp,
+        ) {
+          Text(
+            text = "Tap anytime to search",
+            style = MaterialTheme.typography.labelMediumEmphasized,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+          )
+        }
+      }
     },
   ) { measurables, constraints ->
-    val collapsedSizePx = SfmCommandBarDefaults.Height.roundToPx()
-    val gapPx = 10.dp.roundToPx()
-    val tabsMaxWidth = if (constraints.hasBoundedWidth) {
-      (constraints.maxWidth - collapsedSizePx - gapPx).coerceAtLeast(collapsedSizePx)
-    } else {
-      constraints.maxWidth
-    }
-    val tabsPlaceable = measurables[0].measure(
-      constraints.copy(minWidth = 0, maxWidth = tabsMaxWidth),
-    )
-    val totalWidth = if (constraints.hasBoundedWidth) {
-      constraints.maxWidth
-    } else {
-      tabsPlaceable.width + gapPx + collapsedSizePx
-    }
-    val maxSearchWidth = (totalWidth - tabsPlaceable.width - gapPx).coerceAtLeast(collapsedSizePx)
-    val fraction = expandFraction.value.coerceIn(0f, 1f)
-    val searchWidth = (collapsedSizePx + (maxSearchWidth - collapsedSizePx) * fraction).roundToInt()
-    val searchPlaceable = measurables[1].measure(
-      Constraints(
-        minWidth = searchWidth,
-        maxWidth = searchWidth,
-        minHeight = 0,
-        maxHeight = constraints.maxHeight,
-      ),
-    )
-    val layoutHeight = maxOf(tabsPlaceable.height, searchPlaceable.height)
-    layout(totalWidth, layoutHeight) {
-      tabsPlaceable.placeRelative(
-        x = 0,
-        y = (layoutHeight - tabsPlaceable.height) / 2,
-      )
-      searchPlaceable.placeRelative(
-        x = totalWidth - searchPlaceable.width,
-        y = (layoutHeight - searchPlaceable.height) / 2,
-      )
+    val dockPlaceable = measurables[0].measure(constraints)
+    val calloutPlaceable = measurables.getOrNull(1)?.measure(constraints.copy(minWidth = 0, minHeight = 0))
+    val endInsetPx = 16.dp.roundToPx()
+    layout(dockPlaceable.width, dockPlaceable.height) {
+      dockPlaceable.placeRelative(x = 0, y = 0)
+      if (calloutPlaceable != null) {
+        calloutPlaceable.placeRelative(
+          x = (dockPlaceable.width - calloutPlaceable.width - endInsetPx).coerceAtLeast(0),
+          y = -calloutPlaceable.height,
+        )
+      }
     }
   }
 }
@@ -345,14 +408,38 @@ fun FloatingCommandBar(
   modifier: Modifier = Modifier,
   collapsed: Boolean = false,
   shadowElevation: Dp = 3.dp,
+  highlighted: Boolean = false,
 ) {
+  val colors = MaterialTheme.colorScheme
+  val motion = MaterialTheme.motionScheme
+  val spotlightScale = remember { Animatable(1f) }
+  LaunchedEffect(highlighted) {
+    if (highlighted) {
+      spotlightScale.snapTo(0.95f)
+      spotlightScale.animateTo(1f, motion.defaultSpatialSpec())
+    }
+  }
+  val containerColor = if (highlighted) colors.primaryContainer else colors.surfaceContainerLowest
+  val contentColor = if (highlighted) colors.onPrimaryContainer else colors.onSurfaceVariant
+  val border = if (highlighted) {
+    BorderStroke(1.5.dp, colors.primary)
+  } else {
+    BorderStroke(1.dp, colors.outlineVariant)
+  }
+
   SfmCommandBar(
     onClick = onClick,
-    modifier = modifier,
+    modifier = modifier.graphicsLayer {
+      scaleX = spotlightScale.value
+      scaleY = spotlightScale.value
+    },
     expanded = !collapsed,
     contentPadding = PaddingValues(horizontal = 14.dp),
     horizontalSpacing = 8.dp,
     shadowElevation = shadowElevation,
+    containerColor = containerColor,
+    contentColor = contentColor,
+    border = border,
     leadingContent = { SfmCommandBarDefaults.SearchIcon(modifier = Modifier.size(20.dp)) },
     trailingContent = { SfmCommandBarDefaults.SparkleIcon(modifier = Modifier.size(18.dp)) },
     collapsedContent = {

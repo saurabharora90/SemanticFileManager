@@ -13,6 +13,8 @@ import dev.bongballe.data.index.DossierLabelContext
 import dev.bongballe.data.index.DossierRepository
 import dev.bongballe.data.index.IndexSyncTrigger
 import dev.bongballe.data.index.InsightRepository
+import dev.bongballe.data.index.SearchRepository
+import dev.bongballe.data.preferences.UserPreferencesRepository
 import dev.bongballe.libs.base.formatByteSize
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
@@ -26,6 +28,10 @@ import dev.bongballe.libs.model.IndexSyncMode
 import dev.bongballe.libs.model.Insight
 import dev.bongballe.libs.model.InsightId
 import dev.bongballe.libs.model.InsightStatus
+import dev.bongballe.libs.model.SearchDiscoverySnapshot
+import dev.bongballe.libs.model.SearchHit
+import dev.bongballe.libs.model.SearchSuggestion
+import dev.bongballe.libs.model.SearchSuggestionSource
 import dev.bongballe.libs.model.TrashedDocument
 import dev.bongballe.libs.model.UserPreferences
 import java.io.File
@@ -59,6 +65,8 @@ class NowViewModelTest {
   private lateinit var fakeInsights: FakeInsightRepository
   private lateinit var fakeDossiers: FakeDossierRepository
   private lateinit var fakeCatalog: FakeDocumentCatalogRepository
+  private lateinit var fakeSearch: FakeSearchRepository
+  private lateinit var fakePrefs: FakeUserPreferencesRepository
   private lateinit var fakeTrigger: FakeIndexSyncTrigger
   private val nowEpochMillis: Long = LocalDate.of(2026, 11, 1)
     .atStartOfDay(ZoneId.systemDefault())
@@ -73,6 +81,8 @@ class NowViewModelTest {
     fakeInsights = FakeInsightRepository()
     fakeDossiers = FakeDossierRepository()
     fakeCatalog = FakeDocumentCatalogRepository()
+    fakeSearch = FakeSearchRepository()
+    fakePrefs = FakeUserPreferencesRepository()
     fakeTrigger = FakeIndexSyncTrigger()
   }
 
@@ -87,6 +97,8 @@ class NowViewModelTest {
     insightRepository = fakeInsights,
     dossierRepository = fakeDossiers,
     documentCatalogRepository = fakeCatalog,
+    searchRepository = fakeSearch,
+    userPreferencesRepository = fakePrefs,
     fileStorage = FakeFileStorageRepository(),
     indexSyncTrigger = fakeTrigger,
     appScope = appScope,
@@ -528,6 +540,8 @@ class NowViewModelTest {
       insightRepository = fakeInsights,
       dossierRepository = fakeDossiers,
       documentCatalogRepository = fakeCatalog,
+      searchRepository = fakeSearch,
+      userPreferencesRepository = fakePrefs,
       fileStorage = FakeFileStorageRepository(),
       indexSyncTrigger = fakeTrigger,
       appScope = appScope,
@@ -605,6 +619,94 @@ class NowViewModelTest {
     assertThat(vm.uiState.value.imageViewer).isNull()
   }
 
+  @Test
+  fun searchNudge_showsHeroWhenReadyWithSearchableDocsAndSuppressesIndexStatusCard() {
+    fakeSearch.discoveryFlow.value = SearchDiscoverySnapshot(
+      searchableDocumentCount = 10,
+      searchableImageCount = 2,
+      suggestions = listOf(
+        SearchSuggestion("Taxes", SearchSuggestionSource.COLLECTION),
+        SearchSuggestion("receipt", SearchSuggestionSource.OCR_IMAGE),
+      ),
+    )
+    fakeIndexer.progressFlow.value = IndexProgress.Completed(
+      indexedCount = 12,
+      skippedCount = 0,
+      removedCount = 0,
+      deferredCameraCount = 8,
+      pendingOcrModelCount = 1,
+    )
+
+    val vm = createViewModel()
+    val state = vm.uiState.value
+    val nudge = checkNotNull(state.searchNudge)
+    assertThat(nudge.searchableDocumentCount).isEqualTo(10)
+    assertThat(nudge.searchableImageCount).isEqualTo(2)
+    assertThat(nudge.totalSearchableCount).isEqualTo(12)
+    assertThat(nudge.deferredCameraCount).isEqualTo(8)
+    assertThat(nudge.pendingOcrModelCount).isEqualTo(1)
+    assertThat(nudge.isCompact).isFalse()
+    assertThat(state.showIndexStatusCard).isFalse()
+    assertThat(state.showEmptyState).isFalse()
+  }
+
+  @Test
+  fun searchNudge_usesCompactVariantWhenFeedHasContentAndHidesDuringIndexingOrFailure() {
+    fakeSearch.discoveryFlow.value = SearchDiscoverySnapshot(
+      searchableDocumentCount = 8,
+      searchableImageCount = 4,
+      suggestions = listOf(SearchSuggestion("Lease", SearchSuggestionSource.DOCUMENT)),
+    )
+    fakeDossiers.dossiersFlow.value = listOf(
+      Dossier(id = "dos-apt", name = "Apartment", documentIds = listOf(DocumentId("Documents/lease.pdf"))),
+    )
+    fakeIndexer.progressFlow.value = IndexProgress.Completed(indexedCount = 12, skippedCount = 0, removedCount = 0)
+
+    val vm = createViewModel()
+    assertThat(vm.uiState.value.searchNudge?.isCompact).isTrue()
+
+    fakeIndexer.progressFlow.value = IndexProgress.Scanning(discoveredCount = 5)
+    assertThat(vm.uiState.value.searchNudge).isNull()
+
+    fakeIndexer.progressFlow.value =
+      IndexProgress.Indexing(processedCount = 2, totalCount = 5, currentDocumentName = "a.pdf")
+    assertThat(vm.uiState.value.searchNudge).isNull()
+
+    fakeIndexer.progressFlow.value = IndexProgress.Failed(message = "Failed")
+    assertThat(vm.uiState.value.searchNudge).isNull()
+  }
+
+  @Test
+  fun searchNudge_hidesAfterDismissOrFirstSearchAndExposesUpToThreeEmptySuggestions() {
+    fakeSearch.discoveryFlow.value = SearchDiscoverySnapshot(
+      searchableDocumentCount = 15,
+      searchableImageCount = 5,
+      suggestions = listOf(
+        SearchSuggestion("Taxes", SearchSuggestionSource.COLLECTION),
+        SearchSuggestion("receipt", SearchSuggestionSource.OCR_IMAGE),
+        SearchSuggestion("warranty", SearchSuggestionSource.DOCUMENT),
+        SearchSuggestion("passport", SearchSuggestionSource.OCR_IMAGE),
+      ),
+    )
+    fakeIndexer.progressFlow.value = IndexProgress.Completed(indexedCount = 20, skippedCount = 0, removedCount = 0)
+
+    val vm = createViewModel()
+    assertThat(vm.uiState.value.searchNudge).isNotNull()
+
+    vm.dismissSearchNudge()
+    assertThat(fakePrefs.prefsFlow.value.searchNudgeDismissed).isTrue()
+    assertThat(vm.uiState.value.searchNudge).isNull()
+    assertThat(vm.uiState.value.showEmptyState).isTrue()
+    assertThat(vm.uiState.value.emptyStateSuggestions).hasSize(3)
+
+    fakePrefs.prefsFlow.value = UserPreferences(hasCompletedFirstSearch = true, searchNudgeDismissed = false)
+    assertThat(vm.uiState.value.searchNudge).isNull()
+    assertThat(vm.uiState.value.showEmptyState).isTrue()
+    assertThat(vm.uiState.value.emptyStateSuggestions.map { it.query })
+      .containsExactly("Taxes", "receipt", "warranty")
+      .inOrder()
+  }
+
   private fun metadata(
     path: String,
     name: String,
@@ -677,6 +779,43 @@ class NowViewModelTest {
     override suspend fun getMetadataByIds(ids: Set<DocumentId>): Map<DocumentId, DocumentMetadata> {
       getMetadataByIdsCalls++
       return metadataById.filterKeys { it in ids }
+    }
+  }
+
+  private class FakeSearchRepository : SearchRepository {
+    val discoveryFlow = MutableStateFlow(SearchDiscoverySnapshot())
+    override suspend fun instantSearch(
+      query: String,
+      limit: Int,
+      dossierId: String?,
+    ): List<DocumentMetadata> = emptyList()
+    override suspend fun search(
+      query: String,
+      limit: Int,
+      minScore: Float,
+      dossierId: String?,
+    ): List<SearchHit> = emptyList()
+    override fun observeSearchDiscovery(maxSuggestions: Int): Flow<SearchDiscoverySnapshot> = discoveryFlow
+  }
+
+  private class FakeUserPreferencesRepository : UserPreferencesRepository {
+    val prefsFlow = MutableStateFlow(UserPreferences())
+    override val preferences: Flow<UserPreferences> = prefsFlow
+    override suspend fun getPreferences(): UserPreferences = prefsFlow.value
+    override suspend fun addExcludedDir(relativeDir: String) = Unit
+    override suspend fun removeExcludedDir(relativeDir: String) = Unit
+    override suspend fun setOcrEnabled(enabled: Boolean) = Unit
+    override suspend fun setSmartDossierLabelsEnabled(enabled: Boolean) = Unit
+    override suspend fun setDeadlineRemindersEnabled(enabled: Boolean) = Unit
+    override suspend fun setDuplicateAlertsEnabled(enabled: Boolean) = Unit
+    override suspend fun setWeeklyStorageDigestEnabled(enabled: Boolean) = Unit
+    override suspend fun setOnboardingCompleted(completed: Boolean) = Unit
+    override suspend fun setLastStorageDigestNotifiedEpochMillis(epochMillis: Long) = Unit
+    override suspend fun setHasCompletedFirstSearch(completed: Boolean) {
+      prefsFlow.value = prefsFlow.value.copy(hasCompletedFirstSearch = completed)
+    }
+    override suspend fun setSearchNudgeDismissed(dismissed: Boolean) {
+      prefsFlow.value = prefsFlow.value.copy(searchNudgeDismissed = dismissed)
     }
   }
 

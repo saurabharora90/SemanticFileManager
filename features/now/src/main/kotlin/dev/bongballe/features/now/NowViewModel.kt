@@ -8,6 +8,8 @@ import dev.bongballe.data.index.DocumentIndexer
 import dev.bongballe.data.index.DossierRepository
 import dev.bongballe.data.index.IndexSyncTrigger
 import dev.bongballe.data.index.InsightRepository
+import dev.bongballe.data.index.SearchRepository
+import dev.bongballe.data.preferences.UserPreferencesRepository
 import dev.bongballe.libs.base.DispatcherType
 import dev.bongballe.libs.base.deriveSourceLabel
 import dev.bongballe.libs.base.formatByteSize
@@ -24,6 +26,7 @@ import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.DocumentType
 import dev.bongballe.libs.model.Dossier
+import dev.bongballe.libs.model.IndexProgress
 import dev.bongballe.libs.model.Insight
 import dev.bongballe.libs.model.InsightId
 import dev.bongballe.libs.model.InsightStatus
@@ -59,6 +62,8 @@ class NowViewModel internal constructor(
   private val insightRepository: InsightRepository,
   private val dossierRepository: DossierRepository,
   private val documentCatalogRepository: DocumentCatalogRepository,
+  private val searchRepository: SearchRepository,
+  private val userPreferencesRepository: UserPreferencesRepository,
   private val fileStorage: FileStorageRepository,
   private val indexSyncTrigger: IndexSyncTrigger,
   private val appScope: CoroutineScope,
@@ -74,6 +79,8 @@ class NowViewModel internal constructor(
     insightRepository: InsightRepository,
     dossierRepository: DossierRepository,
     documentCatalogRepository: DocumentCatalogRepository,
+    searchRepository: SearchRepository,
+    userPreferencesRepository: UserPreferencesRepository,
     fileStorage: FileStorageRepository,
     indexSyncTrigger: IndexSyncTrigger,
     @WithDispatcherType(DispatcherType.IO) ioDispatcher: CoroutineDispatcher,
@@ -83,6 +90,8 @@ class NowViewModel internal constructor(
     insightRepository = insightRepository,
     dossierRepository = dossierRepository,
     documentCatalogRepository = documentCatalogRepository,
+    searchRepository = searchRepository,
+    userPreferencesRepository = userPreferencesRepository,
     fileStorage = fileStorage,
     indexSyncTrigger = indexSyncTrigger,
     appScope = appScope,
@@ -127,13 +136,41 @@ class NowViewModel internal constructor(
       combine(
         projectedDbFeed,
         documentIndexer.progress,
-      ) { projected, progress ->
+        searchRepository.observeSearchDiscovery(),
+        userPreferencesRepository.preferences,
+      ) { projected, progress, discovery, prefs ->
+        val hasFeedContent = projected.deadlines.isNotEmpty() ||
+          projected.storageSavings != null ||
+          projected.dossiers.isNotEmpty()
+        val isReadyProgress = progress !is IndexProgress.Scanning &&
+          progress !is IndexProgress.Indexing &&
+          progress !is IndexProgress.Failed
+        val completed = progress as? IndexProgress.Completed
+        val searchNudge = if (
+          isReadyProgress &&
+          discovery.totalSearchableCount > 0 &&
+          !prefs.hasCompletedFirstSearch &&
+          !prefs.searchNudgeDismissed
+        ) {
+          NowSearchNudgeUiModel(
+            searchableDocumentCount = discovery.searchableDocumentCount,
+            searchableImageCount = discovery.searchableImageCount,
+            suggestions = discovery.suggestions,
+            deferredCameraCount = completed?.deferredCameraCount ?: 0,
+            pendingOcrModelCount = completed?.pendingOcrModelCount ?: 0,
+            isCompact = hasFeedContent,
+          )
+        } else {
+          null
+        }
         NowUiState(
           loaded = true,
           indexProgress = progress,
           deadlines = projected.deadlines,
           storageSavings = projected.storageSavings,
           dossiers = projected.dossiers,
+          searchNudge = searchNudge,
+          emptyStateSuggestions = discovery.suggestions.take(MAX_EMPTY_SUGGESTIONS),
           focusInsightId = projected.focusInsightId,
         )
       }.collect { state ->
@@ -320,6 +357,13 @@ class NowViewModel internal constructor(
     indexSyncTrigger.requestFullSync()
   }
 
+  fun dismissSearchNudge() {
+    appScope.launch {
+      userPreferencesRepository.setSearchNudgeDismissed(true)
+      logcat(LOG_TAG, LogPriority.INFO) { "Dismissed ready-to-search nudge on Now" }
+    }
+  }
+
   fun resolveFile(documentId: DocumentId): File = fileStorage.resolveFile(documentId)
 
   fun tryOpenDeadlineImage(documentId: DocumentId): Boolean {
@@ -389,6 +433,7 @@ class NowViewModel internal constructor(
     const val LOG_TAG = "NowViewModel"
     const val MAX_VISIBLE_DEADLINES = 5
     const val MAX_VISIBLE_DOSSIERS = 6
+    const val MAX_EMPTY_SUGGESTIONS = 3
     const val FALLBACK_SAVINGS_INSIGHT_ID = "savings:global"
   }
 }

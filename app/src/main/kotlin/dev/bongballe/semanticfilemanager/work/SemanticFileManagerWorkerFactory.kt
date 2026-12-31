@@ -7,6 +7,8 @@ import androidx.work.WorkerParameters
 import dev.bongballe.data.files.FileStorageRepository
 import dev.bongballe.data.index.DocumentIndexer
 import dev.bongballe.data.preferences.UserPreferencesRepository
+import dev.bongballe.libs.base.AppLifecycleMonitor
+import dev.bongballe.libs.base.AppLifecycleState
 import dev.bongballe.semanticfilemanager.notifications.InsightNotificationPublisher
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
@@ -22,6 +24,7 @@ class SemanticFileManagerWorkerFactory(
   private val userPreferences: UserPreferencesRepository,
   private val workScheduler: IndexWorkScheduler,
   private val notificationPublisher: InsightNotificationPublisher,
+  private val appLifecycleMonitor: AppLifecycleMonitor,
 ) : WorkerFactory() {
 
   override fun createWorker(
@@ -41,6 +44,7 @@ class SemanticFileManagerWorkerFactory(
           onRescheduleObserver = { workScheduler.rescheduleMediaStoreObserverNow() },
           onEnsureObserver = { workScheduler.ensureMediaStoreObserverScheduledNow() },
           notificationPublisher = notificationPublisher,
+          isAppInForeground = { appLifecycleMonitor.state.value == AppLifecycleState.FOREGROUND },
         )
       }
       else -> {
