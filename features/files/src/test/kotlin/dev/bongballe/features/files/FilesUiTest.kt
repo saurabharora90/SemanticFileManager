@@ -1218,6 +1218,76 @@ class FilesUiTest {
     composeTestRule.onNodeWithText("2026 Taxes").assertIsDisplayed()
   }
 
+  @Test
+  fun filesContent_multiSelectListThumbnailsOpenFileWithoutTogglingSelection() {
+    val fileClicks = mutableListOf<String>()
+    val openedFiles = mutableListOf<String>()
+
+    composeTestRule.setContentWithTheme {
+      TestFilesHost(
+        onFileClick = { fileClicks.add(it.name) },
+        onOpenFile = { openedFiles.add(it.name) },
+      )
+    }
+
+    // Outside selection mode, thumbnail has no separate Open node so row tap handles opening.
+    composeTestRule.onNodeWithContentDescription("Open PayStub_Dec2026.pdf").assertDoesNotExist()
+
+    // Enter multi-select mode in Folders list.
+    composeTestRule.onNodeWithText("Lease_2027_Final.pdf").performTouchInput { longClick() }
+    composeTestRule.onNodeWithText("1 selected").assertIsDisplayed()
+
+    // Tapping a thumbnail opens that file without changing selection.
+    composeTestRule.onNodeWithContentDescription("Open PayStub_Dec2026.pdf").performClick()
+    assertThat(openedFiles).containsExactly("PayStub_Dec2026.pdf")
+    assertThat(fileClicks).isEmpty()
+    composeTestRule.onNodeWithText("1 selected").assertIsDisplayed()
+
+    // Tapping the filename toggles selection without opening the file.
+    composeTestRule.onNodeWithText("PayStub_Dec2026.pdf").performClick()
+    assertThat(fileClicks).containsExactly("PayStub_Dec2026.pdf")
+    assertThat(openedFiles).containsExactly("PayStub_Dec2026.pdf")
+    composeTestRule.onNodeWithText("2 selected").assertIsDisplayed()
+
+    // Verify Dossier detail list multi-select behaves identically.
+    composeTestRule.onNodeWithContentDescription("Clear selection").performClick()
+    composeTestRule.onNodeWithText("Dossiers").performClick()
+    composeTestRule.onNodeWithText("Apartment").performClick()
+    composeTestRule.onNodeWithText("Lease_2027_Final.pdf").performTouchInput { longClick() }
+    composeTestRule.onNodeWithText("1 selected").assertIsDisplayed()
+
+    composeTestRule.onNodeWithContentDescription("Open StateFarm_Policy_2026.pdf").performClick()
+    assertThat(openedFiles).containsExactly("PayStub_Dec2026.pdf", "StateFarm_Policy_2026.pdf")
+    assertThat(fileClicks).containsExactly("PayStub_Dec2026.pdf")
+    composeTestRule.onNodeWithText("1 selected").assertIsDisplayed()
+  }
+
+  @Test
+  fun fileDuplicateInsightSheet_thumbnailOpensMemberWithoutTogglingSelection() {
+    val openedIds = mutableListOf<DocumentId>()
+    val toggledIds = mutableListOf<DocumentId>()
+    val sheet = FileInsightSheetScreenshotTest.sampleDuplicateSheet(allSelected = false)
+
+    composeTestRule.setContentWithTheme {
+      FileDuplicateInsightSheetContent(
+        sheet = sheet,
+        onToggleMember = { toggledIds.add(it) },
+        onOpenMember = { openedIds.add(it) },
+        onIgnore = {},
+        onMoveSelectedToTrash = {},
+        onOpenReviewAndClean = {},
+      )
+    }
+
+    composeTestRule.onAllNodesWithContentDescription("Open StateFarm_Policy_2026.pdf")[0].performClick()
+    assertThat(openedIds).containsExactly(sheet.members[0].documentId)
+    assertThat(toggledIds).isEmpty()
+
+    composeTestRule.onAllNodesWithText("StateFarm_Policy_2026.pdf")[0].performClick()
+    assertThat(toggledIds).containsExactly(sheet.members[0].documentId)
+    assertThat(openedIds).containsExactly(sheet.members[0].documentId)
+  }
+
   private fun createCountingImageLoader(
     requestCounts: ConcurrentHashMap<String, AtomicInteger>,
   ): ImageLoader = ImageLoader.Builder(RuntimeEnvironment.getApplication())
@@ -1309,6 +1379,7 @@ class FilesUiTest {
     onAskDossier: () -> Unit = {},
     onSortSelect: (FilesSortOrder) -> Unit = {},
     onFileClick: (FileEntryItem) -> Unit = {},
+    onOpenFile: (FileEntryItem) -> Unit = {},
     onBadgeClick: (FileEntryItem) -> Unit = {},
     onSheetInsightClick: (FileEntryItem) -> Unit = {},
     onReviewReclaimable: (String?) -> Unit = {},
@@ -1353,6 +1424,7 @@ class FilesUiTest {
           state = state.copy(selectedPaths = next)
         }
       },
+      onOpenFile = onOpenFile,
       onItemLongClick = { item -> state = state.copy(selectedPaths = setOf(item.relativePath)) },
       onMoreClick = { item -> state = state.copy(actionSheetItem = item, selectedPaths = emptySet()) },
       onBadgeClick = onBadgeClick,

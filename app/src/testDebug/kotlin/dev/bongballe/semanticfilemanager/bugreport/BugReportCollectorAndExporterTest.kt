@@ -53,12 +53,15 @@ class BugReportCollectorAndExporterTest {
       note = "Search returned no results after sync.",
       appLogs = listOf("2026-12-28 08:00:00.000 I/App: Ready"),
       systemLogcat = SystemLogcatResult.Unavailable("permission denied"),
+      performanceSummary = "Frames: total=10, janky=2 (20.0%)\nMemory: jvmHeap=40/256 MB, nativeHeap=12 MB",
     )
 
     assertThat(formattedWithNote).contains("=== Semantic File Manager Debug Bug Report ===")
     assertThat(formattedWithNote).contains("User Notes:\nSearch returned no results after sync.")
     assertThat(formattedWithNote).contains("App: dev.bongballe.semanticfilemanager.dev v1.0 (1) buildType=debug")
     assertThat(formattedWithNote).contains("allFilesAccess=true, indexProgress=")
+    assertThat(formattedWithNote).contains("=== Frame Performance Summary ===")
+    assertThat(formattedWithNote).contains("Frames: total=10, janky=2 (20.0%)")
     assertThat(formattedWithNote).contains("=== In-App Log Buffer (1 entries) ===")
     assertThat(formattedWithNote).contains("=== System Logcat (unavailable) ===")
     assertThat(formattedWithNote).contains("permission denied")
@@ -70,6 +73,7 @@ class BugReportCollectorAndExporterTest {
       systemLogcat = SystemLogcatResult.Captured(listOf("12-28 08:00:00.000 D/Test: hi")),
     )
     assertThat(formattedWithoutNote).doesNotContain("User Notes:")
+    assertThat(formattedWithoutNote).doesNotContain("=== Frame Performance Summary ===")
     assertThat(formattedWithoutNote).contains("=== System Logcat (1 lines) ===")
   }
 

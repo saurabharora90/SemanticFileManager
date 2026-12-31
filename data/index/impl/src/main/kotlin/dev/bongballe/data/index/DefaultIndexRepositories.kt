@@ -338,9 +338,8 @@ internal constructor(
     staleDurationMillis: Long,
   ): List<DocumentMetadata> =
     withContext(ioContext) {
-      store.getAllDocuments()
+      store.getAllDocumentMetadata()
         .asSequence()
-        .map { it.metadata }
         .filter { !it.isTrashed }
         .filter { it.sizeBytes >= minSizeBytes && nowEpochMillis - it.lastModifiedEpochMillis >= staleDurationMillis }
         .sortedByDescending { it.sizeBytes }

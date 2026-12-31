@@ -1,12 +1,12 @@
 package dev.bongballe.features.cleanup
 
+import android.content.Context
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Checkbox
@@ -14,9 +14,11 @@ import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.unit.dp
 import dev.bongballe.libs.base.formatByteSize
 import dev.bongballe.libs.base.formatRelativeDate
@@ -73,17 +75,13 @@ internal fun CleanupDuplicateGroupCard(
   onIgnoreGroup: () -> Unit,
   onTrashGroup: () -> Unit,
   modifier: Modifier = Modifier,
+  context: Context = LocalContext.current,
+  isPreview: Boolean = LocalInspectionMode.current,
+  thumbnailSizePx: Int? = null,
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
   val border = if (group.isHighlighted) BorderStroke(2.dp, colors.primary) else null
-  val ctaLabel = when {
-    group.selectedCount == 0 -> "Select copies to move to Trash"
-    group.allSelectedForTrash ->
-      "Move all ${group.selectedCount} copies to Trash (${formatByteSize(group.selectedBytes)})"
-    group.selectedCount == 1 -> "Move 1 copy to Trash (${formatByteSize(group.selectedBytes)})"
-    else -> "Move ${group.selectedCount} copies to Trash (${formatByteSize(group.selectedBytes)})"
-  }
 
   SfmDuplicateGroupCard(
     modifier = modifier,
@@ -109,29 +107,38 @@ internal fun CleanupDuplicateGroupCard(
         contentColor = colors.onTertiary,
         modifier = Modifier.fillMaxWidth(),
       ) {
-        Text(text = ctaLabel, style = typography.labelLargeEmphasized)
+        Text(text = group.ctaLabel, style = typography.labelLargeEmphasized)
       }
     },
   ) {
     group.members.forEach { member ->
-      SfmDuplicateGroupCardDefaults.MemberRow(
-        displayName = member.displayName,
-        metaText = "${formatByteSize(member.sizeBytes)} · ${member.sourceLabel}",
-        isSelectedForTrash = member.isSelectedForTrash,
-        onToggle = { onToggleMember(member) },
-        onOpen = { onOpenMember(member) },
-        enabled = !group.isBusy,
-        leadingContent = {
-          SfmFileThumbnail(
-            file = member.file,
-            displayName = member.displayName,
-            documentType = member.type,
-            lastModifiedEpochMillis = member.lastModifiedEpochMillis,
-            sizeBytes = member.sizeBytes,
-            modifier = Modifier.size(40.dp),
-          )
-        },
-      )
+      key(member.documentId.relativePath) {
+        SfmDuplicateGroupCardDefaults.MemberRow(
+          displayName = member.displayName,
+          metaText = member.metaText,
+          isSelectedForTrash = member.isSelectedForTrash,
+          onToggle = { onToggleMember(member) },
+          enabled = !group.isBusy,
+          leadingContent = {
+            SfmFileThumbnail(
+              file = member.file,
+              displayName = member.displayName,
+              documentType = member.type,
+              lastModifiedEpochMillis = member.lastModifiedEpochMillis,
+              sizeBytes = member.sizeBytes,
+              isPreview = isPreview,
+              context = context,
+              targetSizePx = thumbnailSizePx,
+              onClick = if (!group.isBusy) {
+                { onOpenMember(member) }
+              } else {
+                null
+              },
+              modifier = Modifier.size(40.dp),
+            )
+          },
+        )
+      }
     }
   }
 }
@@ -145,9 +152,14 @@ internal fun CleanupLargeFileRow(
   modifier: Modifier = Modifier,
   enabled: Boolean = true,
   shape: Shape = MaterialTheme.shapes.largeIncreased,
+  context: Context = LocalContext.current,
+  isPreview: Boolean = LocalInspectionMode.current,
+  thumbnailSizePx: Int? = null,
 ) {
   val colors = MaterialTheme.colorScheme
-  val dateText = formatRelativeDate(item.lastModifiedEpochMillis, nowEpochMillis)
+  val subtitleText = item.subtitleText
+    ?: "${formatByteSize(item.sizeBytes)} · ${formatRelativeDate(item.lastModifiedEpochMillis, nowEpochMillis)} · " +
+    item.sourceLabel
 
   SfmListItemCard(
     modifier = modifier,
@@ -168,6 +180,10 @@ internal fun CleanupLargeFileRow(
         documentType = item.type,
         lastModifiedEpochMillis = item.lastModifiedEpochMillis,
         sizeBytes = item.sizeBytes,
+        isPreview = isPreview,
+        context = context,
+        targetSizePx = thumbnailSizePx,
+        onClick = if (enabled) onOpen else null,
         modifier = Modifier.size(40.dp),
       )
     },
@@ -176,27 +192,20 @@ internal fun CleanupLargeFileRow(
     },
     supportingContent = {
       SfmFileRowDefaults.Subtitle(
-        text = "${formatByteSize(item.sizeBytes)} · $dateText · ${item.sourceLabel}",
+        text = subtitleText,
         color = colors.onSurfaceVariant,
       )
     },
     trailingContent = {
-      Row(verticalAlignment = Alignment.CenterVertically) {
-        SfmFileRowDefaults.OpenAction(
-          displayName = item.displayName,
-          onClick = onOpen,
-          tint = colors.onSurfaceVariant,
-        )
-        Checkbox(
-          checked = item.isSelectedForTrash,
-          enabled = enabled,
-          onCheckedChange = { onToggle() },
-          colors = CheckboxDefaults.colors(
-            checkedColor = colors.tertiary,
-            checkmarkColor = colors.onTertiary,
-          ),
-        )
-      }
+      Checkbox(
+        checked = item.isSelectedForTrash,
+        enabled = enabled,
+        onCheckedChange = { onToggle() },
+        colors = CheckboxDefaults.colors(
+          checkedColor = colors.tertiary,
+          checkmarkColor = colors.onTertiary,
+        ),
+      )
     },
   )
 }

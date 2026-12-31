@@ -61,6 +61,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -514,6 +517,7 @@ internal fun DossierDetailContent(
   onToggleSelectAll: () -> Unit,
   onAskAboutDossier: () -> Unit,
   modifier: Modifier = Modifier,
+  onOpenFile: (FileEntryItem) -> Unit = {},
   onBadgeClick: (FileEntryItem) -> Unit = {},
   sharedTransitionScope: SharedTransitionScope? = null,
   animatedVisibilityScope: AnimatedVisibilityScope? = null,
@@ -526,6 +530,10 @@ internal fun DossierDetailContent(
     filterDossierFiles(dossier.files, effectiveFilter)
   }
   val motion = MaterialTheme.motionScheme
+  val context = LocalContext.current
+  val isPreview = LocalInspectionMode.current
+  val density = LocalDensity.current
+  val thumbnailSizePx = remember(density) { with(density) { 40.dp.roundToPx() } }
 
   Column(
     modifier = modifier
@@ -578,7 +586,7 @@ internal fun DossierDetailContent(
       ),
       verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-      item(key = "dossier_hero") {
+      item(key = "dossier_hero", contentType = "dossier_hero") {
         DossierHeroCard(
           dossier = dossier,
           onAddToCalendar = onAddToCalendar,
@@ -592,7 +600,7 @@ internal fun DossierDetailContent(
         )
       }
       if (availableFilters.size > 1) {
-        item(key = "dossier_filters") {
+        item(key = "dossier_filters", contentType = "dossier_filters") {
           SfmChipRow(
             contentPadding = PaddingValues(0.dp),
             modifier = Modifier.animateItem(
@@ -615,17 +623,25 @@ internal fun DossierDetailContent(
           }
         }
       }
-      items(filteredFiles, key = { "dos:${it.relativePath}" }) { file ->
+      items(
+        items = filteredFiles,
+        key = { "dos:${it.relativePath}" },
+        contentType = { "dossier_file_row" },
+      ) { file ->
         FileListRow(
           item = file,
           nowEpochMillis = nowEpochMillis,
           isSelectionMode = isSelectionMode,
           isSelected = file.relativePath in selectedPaths,
           onClick = { onFileClick(file) },
+          onOpenClick = { onOpenFile(file) },
           onLongClick = { onFileLongClick(file) },
           onMoreClick = { onMoreClick(file) },
           onBadgeClick = { onBadgeClick(file) },
           showParentPill = true,
+          context = context,
+          thumbnailSizePx = thumbnailSizePx,
+          isPreview = isPreview,
           modifier = Modifier.animateItem(
             fadeInSpec = motion.defaultEffectsSpec(),
             placementSpec = motion.defaultSpatialSpec(),

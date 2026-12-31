@@ -39,6 +39,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -84,6 +85,7 @@ import dev.zacsweers.metro.binding
 import dev.zacsweers.metrox.android.ActivityKey
 import dev.zacsweers.metrox.viewmodel.LocalMetroViewModelFactory
 import dev.zacsweers.metrox.viewmodel.MetroViewModelFactory
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import logcat.LogPriority
 import logcat.logcat
@@ -140,7 +142,7 @@ class MainActivity(
       var shareCleanTarget by remember { mutableStateOf<DocumentId?>(null) }
       var suppressBottomChrome by remember { mutableStateOf(false) }
       var resumeTick by remember { mutableIntStateOf(0) }
-      val indexProgress by documentIndexer.progress.collectAsStateWithLifecycle()
+      val currentRouteHolder = remember { RouteNameHolder() }
       val userPreferences by userPreferencesRepository.preferences.collectAsStateWithLifecycle(initialValue = null)
       val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -191,14 +193,14 @@ class MainActivity(
         }
       }
 
-      LaunchedEffect(hasAllFilesAccess, indexProgress, resumeTick) {
-        if (hasAllFilesAccess &&
-          (
-            indexProgress is dev.bongballe.libs.model.IndexProgress.Idle ||
-              indexProgress is dev.bongballe.libs.model.IndexProgress.Completed
-            )
-        ) {
-          dossierLabelEnricher.enrichAutoDossiers()
+      LaunchedEffect(hasAllFilesAccess, resumeTick) {
+        if (!hasAllFilesAccess) return@LaunchedEffect
+        documentIndexer.progress.collectLatest { progress ->
+          if (progress is dev.bongballe.libs.model.IndexProgress.Idle ||
+            progress is dev.bongballe.libs.model.IndexProgress.Completed
+          ) {
+            dossierLabelEnricher.enrichAutoDossiers()
+          }
         }
       }
 
@@ -220,31 +222,37 @@ class MainActivity(
                 modifier = Modifier.fillMaxSize(),
                 color = MaterialTheme.colorScheme.surface,
               ) {}
-              AppEntryDestination.Onboarding -> OnboardingScreen(
-                hasAllFilesAccess = hasAllFilesAccess,
-                onboardingCompleted = userPreferences?.onboardingCompleted ?: false,
-                showNotificationStep = needsNotificationPrompt,
-                indexProgress = indexProgress,
-                onGrantAccessClick = { openAllFilesAccessSettings(context) },
-                onAllowNotificationsClick = {
-                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                    !hasNotificationRuntimePermission(context)
-                  ) {
-                    logcat(LogPriority.INFO) { "Requesting POST_NOTIFICATIONS runtime permission" }
-                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                  } else {
+              AppEntryDestination.Onboarding -> {
+                val onboardingIndexProgress by documentIndexer.progress.collectAsStateWithLifecycle()
+                LaunchedEffect(Unit) {
+                  currentRouteHolder.value = "Onboarding"
+                }
+                OnboardingScreen(
+                  hasAllFilesAccess = hasAllFilesAccess,
+                  onboardingCompleted = userPreferences?.onboardingCompleted ?: false,
+                  showNotificationStep = needsNotificationPrompt,
+                  indexProgress = onboardingIndexProgress,
+                  onGrantAccessClick = { openAllFilesAccessSettings(context) },
+                  onAllowNotificationsClick = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                      !hasNotificationRuntimePermission(context)
+                    ) {
+                      logcat(LogPriority.INFO) { "Requesting POST_NOTIFICATIONS runtime permission" }
+                      notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else {
+                      lifecycleScope.launch {
+                        userPreferencesRepository.setOnboardingCompleted(true)
+                      }
+                    }
+                  },
+                  onSkipNotificationsClick = {
+                    logcat(LogPriority.INFO) { "User skipped notification rationale during onboarding" }
                     lifecycleScope.launch {
                       userPreferencesRepository.setOnboardingCompleted(true)
                     }
-                  }
-                },
-                onSkipNotificationsClick = {
-                  logcat(LogPriority.INFO) { "User skipped notification rationale during onboarding" }
-                  lifecycleScope.launch {
-                    userPreferencesRepository.setOnboardingCompleted(true)
-                  }
-                },
-              )
+                  },
+                )
+              }
               AppEntryDestination.AppShell -> {
                 val navigationState = rememberAppNavigationState()
                 var filesReselectTick by remember { mutableIntStateOf(0) }
@@ -253,9 +261,16 @@ class MainActivity(
                 var nextNowFocusRequestId by remember { mutableLongStateOf(1L) }
 
                 LaunchedEffect(navigationState) {
-                  navigationState.reselectEvents.collect { tab ->
-                    if (tab == TopLevelTab.Files) {
-                      filesReselectTick++
+                  launch {
+                    snapshotFlow { navigationState.currentRoute::class.simpleName }.collect { routeName ->
+                      currentRouteHolder.value = routeName
+                    }
+                  }
+                  launch {
+                    navigationState.reselectEvents.collect { tab ->
+                      if (tab == TopLevelTab.Files) {
+                        filesReselectTick++
+                      }
                     }
                   }
                 }
@@ -407,13 +422,16 @@ class MainActivity(
 
           bugReportHost.Overlay(
             activity = this@MainActivity,
-            indexProgress = indexProgress,
+            indexProgressProvider = { documentIndexer.progress.value },
+            currentRouteProvider = { currentRouteHolder.value },
           )
         }
       }
     }
   }
 }
+
+private class RouteNameHolder(var value: String? = null)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

@@ -53,6 +53,7 @@ internal data class BugReportDraft(
   val logPreviewLines: List<String>,
   val baseLogBytes: Long? = null,
   val screenshotPreview: ImageBitmap? = null,
+  val performanceSummary: String? = null,
 ) {
   val totalLogLineCount: Int
     get() = appLogLines.size + ((systemLogcat as? SystemLogcatResult.Captured)?.lines?.size ?: 0)
@@ -79,6 +80,7 @@ internal object BugReportCollector {
     ioContext: CoroutineContext,
     nowInstant: Instant = Instant.now(),
     allFilesAccessChecker: () -> Boolean = { Environment.isExternalStorageManager() },
+    performanceSummary: String? = null,
   ): BugReportDraft = withContext(ioContext) {
     val reportId = FILE_TIMESTAMP_FORMATTER.format(nowInstant)
     val metadata = collectMetadata(context, appConfig, indexProgress, nowInstant, allFilesAccessChecker)
@@ -95,6 +97,7 @@ internal object BugReportCollector {
       note = "",
       appLogs = appLogs,
       systemLogcat = systemLogcat,
+      performanceSummary = performanceSummary,
     ).toByteArray(Charsets.UTF_8).size.toLong()
     val screenshotPreview = screenshot?.pngBytes?.let(::decodeDownsampledPreview)
     BugReportDraft(
@@ -108,6 +111,7 @@ internal object BugReportCollector {
       logPreviewLines = previewSource.takeLast(PREVIEW_TAIL_LINES),
       baseLogBytes = baseLogBytes,
       screenshotPreview = screenshotPreview,
+      performanceSummary = performanceSummary,
     )
   }
 
@@ -170,6 +174,7 @@ internal object BugReportCollector {
     note: String,
     appLogs: List<String>,
     systemLogcat: SystemLogcatResult,
+    performanceSummary: String? = null,
   ): String = buildString {
     appendLine("=== Semantic File Manager Debug Bug Report ===")
     appendLine("Timestamp: ${metadata.timestampIso}")
@@ -191,6 +196,11 @@ internal object BugReportCollector {
     appendLine(
       "Runtime: allFilesAccess=${metadata.hasAllFilesAccess}, indexProgress=${metadata.indexProgressSummary}",
     )
+    if (!performanceSummary.isNullOrBlank()) {
+      appendLine()
+      appendLine("=== Frame Performance Summary ===")
+      appendLine(performanceSummary.trimEnd())
+    }
     appendLine()
     appendLine("=== In-App Log Buffer (${appLogs.size} entries) ===")
     if (appLogs.isEmpty()) {

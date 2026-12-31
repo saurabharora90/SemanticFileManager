@@ -436,6 +436,42 @@ class CleanupViewModelTest {
     assertThat(vm.uiState.value.visibleReclaimableBytes).isEqualTo(sampleLargeFile.sizeBytes)
   }
 
+  @Test
+  fun toggles_preserveInstanceIdentityOfUntouchedGroupsAndLargeFiles() = runTest(testDispatcher) {
+    val largeB = sampleLargeFile.copy(
+      id = DocumentId("Download/Archive_2024.zip"),
+      displayName = "Archive_2024.zip",
+    )
+    val insightRepo = FakeInsightRepository(listOf(sampleDuplicateInsight, sampleExactInsight))
+    val cleanupRepo = FakeCleanupRepository(listOf(sampleLargeFile, largeB))
+    val vm = createViewModel(insightRepo = insightRepo, cleanupRepo = cleanupRepo)
+    advanceUntilIdle()
+
+    val before = vm.uiState.value
+    val exactBefore = before.duplicateGroups.first { it.insightId == sampleExactInsight.id }
+    val versionBefore = before.duplicateGroups.first { it.insightId == sampleDuplicateInsight.id }
+    val largeABefore = before.largeFiles.first { it.documentId == sampleLargeFile.id }
+    val largeBBefore = before.largeFiles.first { it.documentId == largeB.id }
+
+    vm.toggleDuplicateMemberForTrash(sampleDuplicateInsight.id, docKeep.id)
+    val afterDupToggle = vm.uiState.value
+    val exactAfter = afterDupToggle.duplicateGroups.first { it.insightId == sampleExactInsight.id }
+    val versionAfter = afterDupToggle.duplicateGroups.first { it.insightId == sampleDuplicateInsight.id }
+    assertThat(exactAfter).isSameInstanceAs(exactBefore)
+    assertThat(versionAfter).isNotSameInstanceAs(versionBefore)
+    assertThat(versionAfter.members.first { it.documentId == docCopyA.id })
+      .isSameInstanceAs(versionBefore.members.first { it.documentId == docCopyA.id })
+    assertThat(afterDupToggle.largeFiles).isSameInstanceAs(before.largeFiles)
+
+    vm.toggleLargeFileForTrash(sampleLargeFile.id)
+    val afterLargeToggle = vm.uiState.value
+    assertThat(afterLargeToggle.duplicateGroups).isSameInstanceAs(afterDupToggle.duplicateGroups)
+    assertThat(afterLargeToggle.largeFiles.first { it.documentId == sampleLargeFile.id })
+      .isNotSameInstanceAs(largeABefore)
+    assertThat(afterLargeToggle.largeFiles.first { it.documentId == largeB.id })
+      .isSameInstanceAs(largeBBefore)
+  }
+
   private fun createViewModel(
     insightRepo: FakeInsightRepository = FakeInsightRepository(),
     cleanupRepo: FakeCleanupRepository = FakeCleanupRepository(),

@@ -2,6 +2,9 @@ package dev.bongballe.semanticfilemanager.bugreport
 
 import android.content.ActivityNotFoundException
 import android.content.Context
+import android.os.Handler
+import android.os.HandlerThread
+import android.view.Window
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
@@ -63,6 +66,7 @@ internal constructor(
   )
 
   private val inMemoryLogger = InMemoryLogcatLogger()
+  private val frameMetricsTracker = FrameMetricsTracker()
   private val loggerRegistered = AtomicBoolean(false)
 
   override fun installOnAppStartup() {
@@ -99,10 +103,12 @@ internal constructor(
   @Composable
   override fun Overlay(
     activity: ComponentActivity,
-    indexProgress: IndexProgress,
+    indexProgressProvider: () -> IndexProgress,
     modifier: Modifier,
+    currentRouteProvider: () -> String?,
   ) {
-    val latestProgress by rememberUpdatedState(indexProgress)
+    val latestProgressProvider by rememberUpdatedState(indexProgressProvider)
+    val latestRouteProvider by rememberUpdatedState(currentRouteProvider)
     var sheetState by remember { mutableStateOf<BugReportUiState?>(null) }
     var isCapturingWindow by remember { mutableStateOf(false) }
     val latestSheetState by rememberUpdatedState(sheetState)
@@ -110,6 +116,16 @@ internal constructor(
     val scope = rememberCoroutineScope()
 
     DisposableEffect(activity) {
+      val frameMetricsThread = HandlerThread("sfm-frame-metrics").apply { start() }
+      val frameMetricsHandler = Handler(frameMetricsThread.looper)
+      var frameMetricsAttached = false
+      val frameMetricsListener = Window.OnFrameMetricsAvailableListener { _, frameMetrics, droppedFrames ->
+        frameMetricsTracker.recordFrameMetrics(
+          frameMetrics = frameMetrics,
+          droppedFrames = droppedFrames,
+          route = latestRouteProvider(),
+        )
+      }
       val shakeListener = ShakeSensorListener(
         context = activity,
         onShake = {
@@ -124,9 +140,10 @@ internal constructor(
                 context = context,
                 appConfig = appConfig,
                 inMemoryLogger = inMemoryLogger,
-                indexProgress = latestProgress,
+                indexProgress = latestProgressProvider(),
                 screenshot = screenshot,
                 ioContext = ioContext,
+                performanceSummary = frameMetricsTracker.formatSummary(),
               )
               if (sheetState != null) {
                 sheetState = BugReportUiState.Ready(draft = draft)
@@ -137,20 +154,35 @@ internal constructor(
           }
         },
       )
+      fun startMonitoring() {
+        shakeListener.start()
+        if (!frameMetricsAttached) {
+          activity.window.addOnFrameMetricsAvailableListener(frameMetricsListener, frameMetricsHandler)
+          frameMetricsAttached = true
+        }
+      }
+      fun stopMonitoring() {
+        shakeListener.stop()
+        if (frameMetricsAttached) {
+          activity.window.removeOnFrameMetricsAvailableListener(frameMetricsListener)
+          frameMetricsAttached = false
+        }
+      }
       val observer = LifecycleEventObserver { _, event ->
         when (event) {
-          Lifecycle.Event.ON_RESUME -> shakeListener.start()
-          Lifecycle.Event.ON_PAUSE -> shakeListener.stop()
+          Lifecycle.Event.ON_RESUME -> startMonitoring()
+          Lifecycle.Event.ON_PAUSE -> stopMonitoring()
           else -> Unit
         }
       }
       activity.lifecycle.addObserver(observer)
       if (activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-        shakeListener.start()
+        startMonitoring()
       }
       onDispose {
         activity.lifecycle.removeObserver(observer)
-        shakeListener.stop()
+        stopMonitoring()
+        frameMetricsThread.quitSafely()
       }
     }
 

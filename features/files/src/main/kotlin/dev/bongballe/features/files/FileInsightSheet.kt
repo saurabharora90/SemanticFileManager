@@ -136,7 +136,6 @@ internal fun FileDuplicateInsightSheetContent(
           metaText = "${formatByteSize(member.sizeBytes)} · ${member.sourceLabel}",
           isSelectedForTrash = member.isSelectedForTrash,
           onToggle = { onToggleMember(member.documentId) },
-          onOpen = { onOpenMember(member.documentId) },
           leadingContent = {
             SfmFileThumbnail(
               file = member.file,
@@ -144,6 +143,7 @@ internal fun FileDuplicateInsightSheetContent(
               documentType = member.type,
               lastModifiedEpochMillis = member.lastModifiedEpochMillis,
               sizeBytes = member.sizeBytes,
+              onClick = { onOpenMember(member.documentId) },
               modifier = Modifier.size(40.dp),
             )
           },

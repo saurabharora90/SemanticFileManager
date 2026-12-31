@@ -3,11 +3,18 @@ package dev.bongballe.features.cleanup
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
 import dev.bongballe.libs.model.DocumentId
@@ -262,6 +269,57 @@ class CleanupUiTest {
     }
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithText("Document_7_Keep.pdf").assertIsDisplayed()
+  }
+
+  @Test
+  fun cleanupScreen_duplicateAndLargeThumbnailsOpenWithoutTogglingSelection() {
+    val openedDocs = mutableListOf<DocumentId>()
+    val toggledMembers = mutableListOf<Pair<InsightId, DocumentId>>()
+    val toggledLarge = mutableListOf<DocumentId>()
+
+    composeTestRule.setContentWithTheme {
+      CleanupScreenContent(
+        uiState = samplePopulatedState(),
+        onBack = {},
+        onSelectFilter = {},
+        onToggleDuplicateMember = { insightId, docId -> toggledMembers.add(insightId to docId) },
+        onToggleLargeFile = { docId -> toggledLarge.add(docId) },
+        onOpenDocument = { docId -> openedDocs.add(docId) },
+        onIgnoreDuplicateGroup = {},
+        onTrashDuplicateGroup = {},
+        onMoveSelectedLargeFilesToTrash = {},
+      )
+    }
+
+    composeTestRule.onAllNodesWithText("IMG-20250830-WA0001.jpg")[0].performClick()
+    assertThat(toggledMembers).containsExactly(
+      InsightId("dup:exact:photo") to DocumentId("WhatsApp/Media/WhatsApp Images/IMG-20250830-WA0001.jpg"),
+    )
+    assertThat(openedDocs).isEmpty()
+
+    composeTestRule.onNodeWithText("Exact (1)").assertIsDisplayed()
+    val dupThumbnails = composeTestRule.onAllNodes(
+      hasContentDescription("Open IMG-20250830-WA0001.jpg"),
+    )
+    dupThumbnails[0].performClick()
+    assertThat(openedDocs).containsExactly(
+      DocumentId("WhatsApp/Media/WhatsApp Images/IMG-20250830-WA0001.jpg"),
+    )
+    assertThat(toggledMembers).hasSize(1)
+
+    composeTestRule.onNode(
+      hasScrollAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange),
+    ).performScrollToNode(hasText("Conference_2025.mp4"))
+
+    composeTestRule.onNodeWithContentDescription("Open Conference_2025.mp4").performClick()
+    assertThat(openedDocs).containsExactly(
+      DocumentId("WhatsApp/Media/WhatsApp Images/IMG-20250830-WA0001.jpg"),
+      DocumentId("Download/Conference_2025.mp4"),
+    )
+    assertThat(toggledLarge).isEmpty()
+
+    composeTestRule.onNodeWithText("Conference_2025.mp4").performClick()
+    assertThat(toggledLarge).containsExactly(DocumentId("Download/Conference_2025.mp4"))
   }
 
   companion object {

@@ -63,7 +63,6 @@ class SfmDuplicateGroupCardTest {
             toggled++
             selectedForTrash = !selectedForTrash
           },
-          onOpen = { opened++ },
           leadingContent = {
             SfmFileThumbnail(
               file = null,
@@ -71,6 +70,7 @@ class SfmDuplicateGroupCardTest {
               documentType = DocumentType.IMAGE,
               lastModifiedEpochMillis = 0L,
               sizeBytes = 1_000_000L,
+              onClick = { opened++ },
               modifier = Modifier.size(40.dp),
             )
           },
@@ -109,7 +109,6 @@ class SfmDuplicateGroupCardTest {
             metaText = "1000 KB · WhatsApp/Media/WhatsApp Images",
             isSelectedForTrash = false,
             onToggle = {},
-            onOpen = {},
             leadingContent = {
               SfmFileTypeIconBadge(
                 type = DocumentType.IMAGE,
@@ -123,7 +122,6 @@ class SfmDuplicateGroupCardTest {
             metaText = "1000 KB · com.whatsapp/…/WhatsApp Images",
             isSelectedForTrash = true,
             onToggle = {},
-            onOpen = {},
             leadingContent = {
               SfmFileTypeIconBadge(
                 type = DocumentType.IMAGE,
@@ -154,7 +152,6 @@ class SfmDuplicateGroupCardTest {
             metaText = "3.8 MB · Documents/2026",
             isSelectedForTrash = true,
             onToggle = {},
-            onOpen = {},
             leadingContent = {
               SfmFileTypeIconBadge(
                 type = DocumentType.PDF,
@@ -168,7 +165,6 @@ class SfmDuplicateGroupCardTest {
             metaText = "3.8 MB · Documents/2025",
             isSelectedForTrash = true,
             onToggle = {},
-            onOpen = {},
             leadingContent = {
               SfmFileTypeIconBadge(
                 type = DocumentType.PDF,
@@ -195,7 +191,6 @@ class SfmDuplicateGroupCardTest {
           metaText = "1000 KB · Folder A",
           isSelectedForTrash = false,
           onToggle = {},
-          onOpen = {},
           modifier = Modifier.onSizeChanged { keepHeightPx = it.height },
           leadingContent = {
             SfmFileTypeIconBadge(
@@ -210,7 +205,6 @@ class SfmDuplicateGroupCardTest {
           metaText = "1000 KB · Folder B",
           isSelectedForTrash = true,
           onToggle = {},
-          onOpen = {},
           modifier = Modifier.onSizeChanged { checkedHeightPx = it.height },
           leadingContent = {
             SfmFileTypeIconBadge(
@@ -247,7 +241,6 @@ class SfmDuplicateGroupCardTest {
           metaText = "1 MB · Documents",
           isSelectedForTrash = showNotice,
           onToggle = {},
-          onOpen = {},
         )
       }
     }
@@ -283,7 +276,6 @@ class SfmDuplicateGroupCardTest {
           metaText = "1 MB · Documents",
           isSelectedForTrash = true,
           onToggle = { toggleClicks++ },
-          onOpen = {},
           enabled = false,
         )
       }
