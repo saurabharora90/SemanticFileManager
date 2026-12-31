@@ -147,8 +147,8 @@ testing rules.
 - **Toolchain:** AGP 9.5.3, Gradle 9.9.4, Kotlin 2.5.0, Metro DI 1.6.1, Slack Foundry 0.37.5,
   Roborazzi, Spotless, Detekt, Android Lint, Dependency Guard.
 - **CI** (`.github/workflows/ci.yml`): `spotlessCheck lintDebug ciDetekt dependencyGuard`,
-  `assembleDebug`, `testDebugUnitTest testReleaseUnitTest`, `globalCiVerifyRoborazzi`.
-- **Manual APK Builds** (`.github/workflows/build-apk.yml`): `workflow_dispatch` with `patch`/`minor`/`major` bump, reads/updates `version.properties`, signs with committed `app/debug.keystore`, uploads versioned debug APK artifact, pushes `vX.Y.Z` tag, and opens an auto-merge version-bump PR.
+  `assembleDebug`, `globalCiUnitTest globalCiVerifyRoborazzi`.
+- **Manual APK Builds** (`.github/workflows/build-apk.yml`): `workflow_dispatch` with `patch`/`minor`/`major` bump, reads/updates `version.properties`, signs with committed `app/debug.keystore`, uses read-only Gradle cache (`cache-read-only: true`), uploads versioned debug APK artifact, pushes `vX.Y.Z` tag, and opens an auto-merge version-bump PR.
 - **Strict layering (`:app --> :features:* --> :data:* --> :libs:*`):**
   - `:libs:base`: coroutine dispatchers and DI qualifiers.
   - `:libs:model`: pure domain models (`DocumentMetadata`, `ExtractionStatus`, `IndexSyncMode`, `IndexFingerprint`, etc.).

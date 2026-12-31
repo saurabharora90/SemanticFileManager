@@ -23,7 +23,7 @@ permissions:
   pull-requests: write
 
 jobs:
-  build:
+  build-apk:
     runs-on: ubuntu-latest
     env:
       GRADLE_OPTS: "-Dorg.gradle.daemon=true -Dorg.gradle.parallel=true -Dorg.gradle.caching=true"
@@ -108,6 +108,8 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: true
 
       - name: Assemble debug APK
         run: ./gradlew :app:assembleDebug

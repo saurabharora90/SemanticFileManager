@@ -5,6 +5,10 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -23,6 +27,8 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: true
 
       - name: Run checks (spotless, lint, detekt, dependency guard)
         run: ./gradlew spotlessCheck lintDebug ciDetekt dependencyGuard
@@ -38,11 +44,8 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
-      - name: Run unit tests
-        run: ./gradlew testDebugUnitTest testReleaseUnitTest
-
-      - name: Verify screenshot tests
-        run: ./gradlew globalCiVerifyRoborazzi
+      - name: Run unit and screenshot tests
+        run: ./gradlew globalCiUnitTest globalCiVerifyRoborazzi
 
       - name: Test Summary
         uses: test-summary/action@v2
