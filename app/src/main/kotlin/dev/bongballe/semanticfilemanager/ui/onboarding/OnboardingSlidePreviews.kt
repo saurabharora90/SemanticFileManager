@@ -2,10 +2,8 @@ package dev.bongballe.semanticfilemanager.ui.onboarding
 
 import android.provider.Settings
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -36,7 +34,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.computedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -47,7 +45,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -75,6 +72,8 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import dev.bongballe.libs.design.rememberLazyAnimatedColor
+import dev.bongballe.libs.design.rememberLazyAnimatedDp
 import dev.bongballe.semanticfilemanager.R
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -256,18 +255,16 @@ internal fun SearchAndOcrPreviewCard(
     }
   }
 
-  val borderColor by animateColorAsState(
+  val borderColor = rememberLazyAnimatedColor(
     targetValue = if (isFocused) colors.primary else colors.outlineVariant,
     animationSpec = motion.fastEffectsSpec(),
-    label = "searchBarBorderColor",
   )
-  val borderWidth by animateDpAsState(
+  val borderWidth = rememberLazyAnimatedDp(
     targetValue = if (isFocused) 1.5.dp else 1.dp,
     animationSpec = motion.fastSpatialSpec(),
-    label = "searchBarBorderWidth",
   )
   val isHighlightActive by remember {
-    derivedStateOf { highlightProgress.value > 0.35f }
+    computedStateOf { highlightProgress.value > 0.35f }
   }
 
   Surface(
@@ -284,10 +281,25 @@ internal fun SearchAndOcrPreviewCard(
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
       Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+          .fillMaxWidth()
+          .drawWithCache {
+            val baseRadius = size.height / 2f
+            onDrawWithContent {
+              drawContent()
+              val strokeWidthPx = borderWidth.value.toPx()
+              val halfStroke = strokeWidthPx / 2f
+              drawRoundRect(
+                color = borderColor.value,
+                topLeft = Offset(halfStroke, halfStroke),
+                size = Size(size.width - strokeWidthPx, size.height - strokeWidthPx),
+                cornerRadius = CornerRadius((baseRadius - halfStroke).coerceAtLeast(0f)),
+                style = Stroke(width = strokeWidthPx),
+              )
+            }
+          },
         shape = CircleShape,
         color = colors.surfaceContainerLowest,
-        border = BorderStroke(borderWidth, borderColor),
       ) {
         Row(
           modifier = Modifier
@@ -775,7 +787,7 @@ private fun RedactedPreviewRow(
   val redactBarColor = colors.onSurface
 
   val isFullyRedacted by remember(barProgressProvider) {
-    derivedStateOf { barProgressProvider() >= 0.98f }
+    computedStateOf { barProgressProvider() >= 0.98f }
   }
   val semanticsModifier = if (isFullyRedacted) {
     Modifier.clearAndSetSemantics { contentDescription = "Redacted" }
@@ -798,35 +810,38 @@ private fun RedactedPreviewRow(
         .widthIn(min = minBarWidth)
         .heightIn(min = 18.dp)
         .then(semanticsModifier)
-        .drawWithContent {
+        .drawWithCache {
           val corner = CornerRadius(4.dp.toPx())
-          val detectAlpha = detectAlphaProvider().coerceIn(0f, 1f)
-          if (detectAlpha > 0.01f) {
-            drawRoundRect(
-              color = detectFillColor.copy(alpha = 0.7f * detectAlpha),
-              cornerRadius = corner,
-            )
-            drawRoundRect(
-              color = detectStrokeColor.copy(alpha = 0.7f * detectAlpha),
-              cornerRadius = corner,
-              style = Stroke(width = 1.dp.toPx()),
-            )
-          }
+          val detectStroke = Stroke(width = 1.dp.toPx())
+          onDrawWithContent {
+            val detectAlpha = detectAlphaProvider().coerceIn(0f, 1f)
+            if (detectAlpha > 0.01f) {
+              drawRoundRect(
+                color = detectFillColor.copy(alpha = 0.7f * detectAlpha),
+                cornerRadius = corner,
+              )
+              drawRoundRect(
+                color = detectStrokeColor.copy(alpha = 0.7f * detectAlpha),
+                cornerRadius = corner,
+                style = detectStroke,
+              )
+            }
 
-          val barProgress = barProgressProvider().coerceIn(0f, 1f)
-          if (barProgress < 0.98f) {
-            drawContent()
-          }
+            val barProgress = barProgressProvider().coerceIn(0f, 1f)
+            if (barProgress < 0.98f) {
+              drawContent()
+            }
 
-          if (barProgress > 0.005f) {
-            val barWidth = size.width * barProgress
-            val topLeftX = if (layoutDirection == LayoutDirection.Rtl) size.width - barWidth else 0f
-            drawRoundRect(
-              color = redactBarColor,
-              topLeft = Offset(topLeftX, 0f),
-              size = Size(barWidth, size.height),
-              cornerRadius = corner,
-            )
+            if (barProgress > 0.005f) {
+              val barWidth = size.width * barProgress
+              val topLeftX = if (layoutDirection == LayoutDirection.Rtl) size.width - barWidth else 0f
+              drawRoundRect(
+                color = redactBarColor,
+                topLeft = Offset(topLeftX, 0f),
+                size = Size(barWidth, size.height),
+                cornerRadius = corner,
+              )
+            }
           }
         },
       contentAlignment = Alignment.CenterEnd,
@@ -1192,20 +1207,23 @@ private fun SourceFolderPill(
         scaleX = s
         scaleY = s
       }
-      .drawWithContent {
-        drawContent()
-        val pulse = pulseProvider().coerceIn(0f, 1f)
-        if (pulse > 0.01f) {
-          val radius = CornerRadius(size.height / 2f)
-          drawRoundRect(
-            color = tintColor.copy(alpha = 0.28f * pulse),
-            cornerRadius = radius,
-          )
-          drawRoundRect(
-            color = primaryColor.copy(alpha = pulse),
-            cornerRadius = radius,
-            style = Stroke(width = 1.5.dp.toPx()),
-          )
+      .drawWithCache {
+        val radius = CornerRadius(size.height / 2f)
+        val pulseStroke = Stroke(width = 1.5.dp.toPx())
+        onDrawWithContent {
+          drawContent()
+          val pulse = pulseProvider().coerceIn(0f, 1f)
+          if (pulse > 0.01f) {
+            drawRoundRect(
+              color = tintColor.copy(alpha = 0.28f * pulse),
+              cornerRadius = radius,
+            )
+            drawRoundRect(
+              color = primaryColor.copy(alpha = pulse),
+              cornerRadius = radius,
+              style = pulseStroke,
+            )
+          }
         }
       },
   ) {

@@ -1,7 +1,6 @@
 package dev.bongballe.features.now
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
@@ -20,8 +19,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.unit.dp
 import dev.bongballe.libs.design.SfmOutlinedButton
+import dev.bongballe.libs.design.rememberLazyAnimatedColor
 import dev.bongballe.libs.model.IndexProgress
 
 @Composable
@@ -33,6 +36,7 @@ internal fun NowIndexStatusCard(
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
   val motion = MaterialTheme.motionScheme
+  val shape = MaterialTheme.shapes.extraLarge
   val isError = indexProgress is IndexProgress.Failed
   val targetContainerColor = when {
     isError -> colors.errorContainer
@@ -44,27 +48,32 @@ internal fun NowIndexStatusCard(
     indexProgress is IndexProgress.Completed -> colors.onPrimaryContainer
     else -> colors.onSecondaryContainer
   }
-  val containerColor by animateColorAsState(
+  val containerColor = rememberLazyAnimatedColor(
     targetValue = targetContainerColor,
     animationSpec = motion.defaultEffectsSpec(),
-    label = "indexStatusContainerColor",
   )
-  val contentColor by animateColorAsState(
+  val contentColorState = rememberLazyAnimatedColor(
     targetValue = targetContentColor,
     animationSpec = motion.defaultEffectsSpec(),
-    label = "indexStatusContentColor",
   )
+  val contentColor = contentColorState.value
 
   Surface(
     modifier = modifier.fillMaxWidth(),
-    shape = MaterialTheme.shapes.extraLarge,
-    color = containerColor,
+    shape = shape,
+    color = Color.Transparent,
     contentColor = contentColor,
   ) {
     AnimatedContent(
       targetState = indexProgress,
       contentKey = ::indexProgressBranchKey,
       transitionSpec = { fadeIn(motion.defaultEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec()) },
+      modifier = Modifier.drawWithCache {
+        val outline = shape.createOutline(size, layoutDirection, this)
+        onDrawBehind {
+          drawOutline(outline = outline, color = containerColor.value)
+        }
+      },
       label = "indexStatusContent",
     ) { progress ->
       Column(

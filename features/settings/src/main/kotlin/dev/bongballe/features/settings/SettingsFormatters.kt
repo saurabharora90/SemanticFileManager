@@ -19,9 +19,11 @@ internal fun formatSettingsByteSize(bytes: Long): String {
   }
 }
 
+private val integerFormat = ThreadLocal.withInitial { NumberFormat.getIntegerInstance(Locale.US) }
+
 internal fun formatIntegerCount(value: Number): String {
   val safe = value.toLong().coerceAtLeast(0L)
-  return NumberFormat.getIntegerInstance(Locale.US).format(safe)
+  return requireNotNull(integerFormat.get()).format(safe)
 }
 
 internal fun formatFileCount(count: Int): String {

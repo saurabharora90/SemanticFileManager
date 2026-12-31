@@ -1,7 +1,6 @@
 package dev.bongballe.features.settings
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -50,6 +49,7 @@ import dev.bongballe.libs.design.SfmSectionHeaderDefaults
 import dev.bongballe.libs.design.SfmSnackbarHost
 import dev.bongballe.libs.design.SfmTopBar
 import dev.bongballe.libs.design.SfmTopBarDefaults
+import dev.bongballe.libs.design.rememberLazyAnimatedColor
 import dev.bongballe.libs.model.IndexProgress
 import dev.zacsweers.metrox.viewmodel.metroViewModel
 import java.io.File
@@ -66,10 +66,12 @@ fun SettingsScreen(
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val snackbarHostState = remember { SnackbarHostState() }
 
-  LaunchedEffect(uiState.snackbarMessage?.id) {
-    val msg = uiState.snackbarMessage ?: return@LaunchedEffect
-    snackbarHostState.showSnackbar(msg.text)
-    viewModel.dismissSnackbar()
+  val snackbarMessage = uiState.snackbarMessage
+  if (snackbarMessage != null) {
+    LaunchedEffect(snackbarMessage.id) {
+      snackbarHostState.showSnackbar(snackbarMessage.text)
+      viewModel.dismissSnackbar()
+    }
   }
 
   SfmNestedScaffold(
@@ -389,10 +391,9 @@ private fun ModelStatusDot(tone: LocalModelStatusTone) {
     LocalModelStatusTone.Unavailable -> colors.tertiary
     LocalModelStatusTone.Error -> colors.error
   }
-  val dotColor = animateColorAsState(
+  val dotColor = rememberLazyAnimatedColor(
     targetValue = targetColor,
     animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
-    label = "modelStatusDotColor",
   )
   Box(
     modifier = Modifier
@@ -437,8 +438,11 @@ private fun SettingsActiveOverlay(
       )
     }
     SettingsSheet.ExcludedFolders -> SfmModalBottomSheet(onDismissRequest = onDismiss) {
+      val excludedDirs = remember(uiState.preferences.excludedRelativeDirs) {
+        uiState.preferences.excludedRelativeDirs.sorted()
+      }
       ExcludedFoldersSheetContent(
-        excludedDirs = uiState.preferences.excludedRelativeDirs.sorted(),
+        excludedDirs = excludedDirs,
         onAddFolder = onOpenExcludeFolderPicker,
         onRemoveFolder = onRemoveExcludedFolder,
         onClose = onDismiss,

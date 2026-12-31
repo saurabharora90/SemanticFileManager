@@ -5,9 +5,7 @@ import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.CapturedAnimatedVisibility
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -61,11 +59,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onVisibilityChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import dev.bongballe.libs.design.SfmBadgeTone
 import dev.bongballe.libs.design.SfmChipRow
@@ -77,6 +77,8 @@ import dev.bongballe.libs.design.SfmPrimaryButton
 import dev.bongballe.libs.design.SfmStatusBadge
 import dev.bongballe.libs.design.SfmTopBar
 import dev.bongballe.libs.design.SfmTopBarDefaults
+import dev.bongballe.libs.design.rememberLazyAnimatedColor
+import dev.bongballe.libs.design.rememberLazyAnimatedFloat
 import dev.bongballe.libs.model.IndexProgress
 
 @Composable
@@ -95,6 +97,8 @@ internal fun DossiersLensContent(
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
   val motion = MaterialTheme.motionScheme
+  val fadeSpec = remember(motion) { motion.defaultEffectsSpec<Float>() }
+  val placementSpec = remember(motion) { motion.defaultSpatialSpec<IntOffset>() }
   val restRows = remember(dossiers) { dossiers.drop(1).chunked(2) }
 
   LazyColumn(
@@ -115,9 +119,9 @@ internal fun DossiersLensContent(
           modifier = Modifier
             .fillMaxWidth()
             .animateItem(
-              fadeInSpec = motion.defaultEffectsSpec(),
-              placementSpec = motion.defaultSpatialSpec(),
-              fadeOutSpec = motion.defaultEffectsSpec(),
+              fadeInSpec = fadeSpec,
+              placementSpec = placementSpec,
+              fadeOutSpec = fadeSpec,
             ),
           shape = MaterialTheme.shapes.extraLarge,
           color = colors.tertiaryContainer,
@@ -159,9 +163,9 @@ internal fun DossiersLensContent(
           DossiersIndexingCard(
             progress = indexProgress,
             modifier = Modifier.animateItem(
-              fadeInSpec = motion.defaultEffectsSpec(),
-              placementSpec = motion.defaultSpatialSpec(),
-              fadeOutSpec = motion.defaultEffectsSpec(),
+              fadeInSpec = fadeSpec,
+              placementSpec = placementSpec,
+              fadeOutSpec = fadeSpec,
             ),
           )
         } else {
@@ -170,9 +174,9 @@ internal fun DossiersLensContent(
             title = "No collections yet",
             subtitle = "Add files from any file's menu, or wait for your files to be grouped automatically.",
             modifier = Modifier.animateItem(
-              fadeInSpec = motion.defaultEffectsSpec(),
-              placementSpec = motion.defaultSpatialSpec(),
-              fadeOutSpec = motion.defaultEffectsSpec(),
+              fadeInSpec = fadeSpec,
+              placementSpec = placementSpec,
+              fadeOutSpec = fadeSpec,
             ),
           )
         }
@@ -184,9 +188,9 @@ internal fun DossiersLensContent(
           dossier = featured,
           onClick = { onDossierClick(featured) },
           modifier = Modifier.animateItem(
-            fadeInSpec = motion.defaultEffectsSpec(),
-            placementSpec = motion.defaultSpatialSpec(),
-            fadeOutSpec = motion.defaultEffectsSpec(),
+            fadeInSpec = fadeSpec,
+            placementSpec = placementSpec,
+            fadeOutSpec = fadeSpec,
           ),
           sharedTransitionScope = sharedTransitionScope,
           animatedVisibilityScope = animatedVisibilityScope,
@@ -198,9 +202,9 @@ internal fun DossiersLensContent(
         contentType = { _, pair -> if (pair.size == 1) "single_dossier_row" else "pair_dossier_row" },
       ) { rowIndex, pair ->
         val itemModifier = Modifier.animateItem(
-          fadeInSpec = motion.defaultEffectsSpec(),
-          placementSpec = motion.defaultSpatialSpec(),
-          fadeOutSpec = motion.defaultEffectsSpec(),
+          fadeInSpec = fadeSpec,
+          placementSpec = placementSpec,
+          fadeOutSpec = fadeSpec,
         )
         if (pair.size == 1) {
           val dossier = pair.single()
@@ -222,15 +226,20 @@ internal fun DossiersLensContent(
           ) {
             pair.forEachIndexed { index, dossier ->
               val dossierIndex = 1 + rowIndex * 2 + index
-              val container = when ((index + dossierIndex) % 3) {
-                0 -> colors.secondaryContainer to colors.onSecondaryContainer
-                1 -> colors.tertiaryContainer to colors.onTertiaryContainer
-                else -> colors.primaryContainer to colors.onPrimaryContainer
+              val containerColor = when ((index + dossierIndex) % 3) {
+                0 -> colors.secondaryContainer
+                1 -> colors.tertiaryContainer
+                else -> colors.primaryContainer
+              }
+              val contentColor = when ((index + dossierIndex) % 3) {
+                0 -> colors.onSecondaryContainer
+                1 -> colors.onTertiaryContainer
+                else -> colors.onPrimaryContainer
               }
               CompactDossierCard(
                 dossier = dossier,
-                containerColor = container.first,
-                contentColor = container.second,
+                containerColor = containerColor,
+                contentColor = contentColor,
                 onClick = { onDossierClick(dossier) },
                 modifier = Modifier
                   .weight(1f)
@@ -303,13 +312,12 @@ private fun DossiersIndexingCard(
             text = "Indexing ${progress.processedCount} of ${progress.totalCount}",
             style = typography.labelLargeEmphasized,
           )
-          val animatedFraction by animateFloatAsState(
+          val animatedFraction = rememberLazyAnimatedFloat(
             targetValue = progress.fraction,
             animationSpec = motion.defaultEffectsSpec(),
-            label = "dossiersIndexProgressFraction",
           )
           LinearProgressIndicator(
-            progress = { animatedFraction },
+            progress = { animatedFraction.value },
             modifier = Modifier.fillMaxWidth(),
             color = colors.onSecondaryContainer,
             trackColor = colors.onSecondaryContainer.copy(alpha = 0.2f),
@@ -332,15 +340,27 @@ private fun FeaturedDossierCard(
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
   val countLabel = if (dossier.fileCount == 1) "1 file" else "${dossier.fileCount} files"
+  val canShareBounds = sharedTransitionScope != null && animatedVisibilityScope != null
+  var isOnScreen by remember { mutableStateOf(false) }
+  val visibilityModifier = if (canShareBounds) {
+    Modifier.onVisibilityChanged(minFractionVisible = 0.001f) { visible ->
+      isOnScreen = visible
+    }
+  } else {
+    Modifier
+  }
+  val activeSharedScope = if (isOnScreen) sharedTransitionScope else null
+  val activeVisibilityScope = if (isOnScreen) animatedVisibilityScope else null
 
   Surface(
     onClick = onClick,
     modifier = modifier
       .fillMaxWidth()
+      .then(visibilityModifier)
       .dossierCardSharedBounds(
         dossierId = dossier.id,
-        sharedTransitionScope = sharedTransitionScope,
-        animatedVisibilityScope = animatedVisibilityScope,
+        sharedTransitionScope = activeSharedScope,
+        animatedVisibilityScope = activeVisibilityScope,
       ),
     shape = MaterialTheme.shapes.extraLarge,
     color = colors.primaryContainer,
@@ -367,8 +387,8 @@ private fun FeaturedDossierCard(
             .weight(1f)
             .dossierTitleSharedBounds(
               dossierId = dossier.id,
-              sharedTransitionScope = sharedTransitionScope,
-              animatedVisibilityScope = animatedVisibilityScope,
+              sharedTransitionScope = activeSharedScope,
+              animatedVisibilityScope = activeVisibilityScope,
             ),
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
@@ -439,15 +459,27 @@ private fun CompactDossierCard(
 ) {
   val typography = MaterialTheme.typography
   val countLabel = if (dossier.fileCount == 1) "1 file" else "${dossier.fileCount} files"
+  val canShareBounds = sharedTransitionScope != null && animatedVisibilityScope != null
+  var isOnScreen by remember { mutableStateOf(false) }
+  val visibilityModifier = if (canShareBounds) {
+    Modifier.onVisibilityChanged(minFractionVisible = 0.001f) { visible ->
+      isOnScreen = visible
+    }
+  } else {
+    Modifier
+  }
+  val activeSharedScope = if (isOnScreen) sharedTransitionScope else null
+  val activeVisibilityScope = if (isOnScreen) animatedVisibilityScope else null
 
   Surface(
     onClick = onClick,
     modifier = modifier
       .fillMaxWidth()
+      .then(visibilityModifier)
       .dossierCardSharedBounds(
         dossierId = dossier.id,
-        sharedTransitionScope = sharedTransitionScope,
-        animatedVisibilityScope = animatedVisibilityScope,
+        sharedTransitionScope = activeSharedScope,
+        animatedVisibilityScope = activeVisibilityScope,
       ),
     shape = MaterialTheme.shapes.extraLarge,
     color = containerColor,
@@ -469,8 +501,8 @@ private fun CompactDossierCard(
             .weight(1f)
             .dossierTitleSharedBounds(
               dossierId = dossier.id,
-              sharedTransitionScope = sharedTransitionScope,
-              animatedVisibilityScope = animatedVisibilityScope,
+              sharedTransitionScope = activeSharedScope,
+              animatedVisibilityScope = activeVisibilityScope,
             ),
           maxLines = 2,
           overflow = TextOverflow.Ellipsis,
@@ -534,6 +566,8 @@ internal fun DossierDetailContent(
   val isPreview = LocalInspectionMode.current
   val density = LocalDensity.current
   val thumbnailSizePx = remember(density) { with(density) { 40.dp.roundToPx() } }
+  val fadeSpec = remember(motion) { motion.defaultEffectsSpec<Float>() }
+  val placementSpec = remember(motion) { motion.defaultSpatialSpec<IntOffset>() }
 
   Column(
     modifier = modifier
@@ -591,9 +625,9 @@ internal fun DossierDetailContent(
           dossier = dossier,
           onAddToCalendar = onAddToCalendar,
           modifier = Modifier.animateItem(
-            fadeInSpec = motion.defaultEffectsSpec(),
-            placementSpec = motion.defaultSpatialSpec(),
-            fadeOutSpec = motion.defaultEffectsSpec(),
+            fadeInSpec = fadeSpec,
+            placementSpec = placementSpec,
+            fadeOutSpec = fadeSpec,
           ),
           sharedTransitionScope = sharedTransitionScope,
           animatedVisibilityScope = animatedVisibilityScope,
@@ -604,12 +638,16 @@ internal fun DossierDetailContent(
           SfmChipRow(
             contentPadding = PaddingValues(0.dp),
             modifier = Modifier.animateItem(
-              fadeInSpec = motion.defaultEffectsSpec(),
-              placementSpec = motion.defaultSpatialSpec(),
-              fadeOutSpec = motion.defaultEffectsSpec(),
+              fadeInSpec = fadeSpec,
+              placementSpec = placementSpec,
+              fadeOutSpec = fadeSpec,
             ),
           ) {
-            items(availableFilters, key = { it.id }) { filter ->
+            items(
+              availableFilters,
+              key = { it.id },
+              contentType = { "filter_chip" },
+            ) { filter ->
               val selected = filter == effectiveFilter
               val count = if (filter == DossierFilter.All) " (${dossier.fileCount})" else ""
               SfmFilterChip(
@@ -643,9 +681,9 @@ internal fun DossierDetailContent(
           thumbnailSizePx = thumbnailSizePx,
           isPreview = isPreview,
           modifier = Modifier.animateItem(
-            fadeInSpec = motion.defaultEffectsSpec(),
-            placementSpec = motion.defaultSpatialSpec(),
-            fadeOutSpec = motion.defaultEffectsSpec(),
+            fadeInSpec = fadeSpec,
+            placementSpec = placementSpec,
+            fadeOutSpec = fadeSpec,
           ),
         )
       }
@@ -684,10 +722,9 @@ private fun DossierDetailTopBar(
   val colors = MaterialTheme.colorScheme
   val motion = MaterialTheme.motionScheme
   var menuExpanded by remember { mutableStateOf(false) }
-  val pinTint by animateColorAsState(
+  val pinTint = rememberLazyAnimatedColor(
     targetValue = if (isPinned) colors.primary else colors.onSurfaceVariant,
     animationSpec = motion.fastEffectsSpec(),
-    label = "dossierPinTint",
   )
 
   SfmTopBar(
@@ -714,7 +751,7 @@ private fun DossierDetailTopBar(
           Icon(
             painter = painterResource(id = if (pinned) R.drawable.ic_files_pin_filled else R.drawable.ic_files_pin),
             contentDescription = if (pinned) "Unpin collection" else "Pin collection",
-            tint = pinTint,
+            tint = pinTint.value,
             modifier = Modifier.size(22.dp),
           )
         }

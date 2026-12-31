@@ -103,7 +103,7 @@ fun SfmDuplicateGroupCard(
         if (footerTransitionState != null) {
           val latestFooterNotice by rememberUpdatedState(footerNotice)
           val targetVisible = footerNotice != null
-          SideEffect {
+          SideEffect(footerTransitionState, targetVisible) {
             if (footerTransitionState.targetState != targetVisible) {
               footerTransitionState.targetState = targetVisible
             }
@@ -136,6 +136,8 @@ fun SfmDuplicateGroupCard(
 }
 
 private class SlotCache<T>(var value: T)
+
+private val MemberRowShape = RoundedCornerShape(16.dp)
 
 private class FooterNoticeGate(initialVisible: Boolean) {
   var transitionState: MutableTransitionState<Boolean>? =
@@ -245,7 +247,7 @@ object SfmDuplicateGroupCardDefaults {
     SfmListItemCard(
       modifier = modifier,
       onClick = if (enabled) onToggle else null,
-      shape = RoundedCornerShape(16.dp),
+      shape = MemberRowShape,
       containerColor = containerColor,
       contentColor = contentColor,
       border = border,
@@ -269,7 +271,7 @@ object SfmDuplicateGroupCardDefaults {
         } else {
           val transitionState = keepGate.transitionState
             ?: MutableTransitionState(keepGate.initialKept).also { keepGate.transitionState = it }
-          SideEffect {
+          SideEffect(transitionState, isKept) {
             if (transitionState.targetState != isKept) {
               transitionState.targetState = isKept
             }

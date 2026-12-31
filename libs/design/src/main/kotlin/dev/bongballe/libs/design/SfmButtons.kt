@@ -1,6 +1,5 @@
 package dev.bongballe.libs.design
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
@@ -14,7 +13,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -52,15 +50,13 @@ fun SfmTonalButton(
 ) {
   val colors = MaterialTheme.colorScheme
   val motion = MaterialTheme.motionScheme
-  val resolvedContainerColor by animateColorAsState(
+  val resolvedContainerColor = rememberLazyAnimatedColor(
     targetValue = if (enabled) containerColor else colors.surfaceContainerHigh,
     animationSpec = motion.fastEffectsSpec(),
-    label = "tonalButtonContainerColor",
   )
-  val resolvedContentColor by animateColorAsState(
+  val resolvedContentColor = rememberLazyAnimatedColor(
     targetValue = if (enabled) contentColor else colors.onSurfaceVariant,
     animationSpec = motion.fastEffectsSpec(),
-    label = "tonalButtonContentColor",
   )
 
   Surface(
@@ -68,11 +64,13 @@ fun SfmTonalButton(
     modifier = modifier,
     enabled = enabled,
     shape = CircleShape,
-    color = resolvedContainerColor,
-    contentColor = resolvedContentColor,
+    color = Color.Transparent,
+    contentColor = resolvedContentColor.value,
   ) {
     Row(
-      modifier = Modifier.padding(contentPadding),
+      modifier = Modifier
+        .drawShapedBackground(CircleShape) { resolvedContainerColor.value }
+        .padding(contentPadding),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
       content = content,

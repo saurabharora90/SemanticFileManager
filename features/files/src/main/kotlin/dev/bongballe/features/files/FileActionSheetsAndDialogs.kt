@@ -364,14 +364,21 @@ internal fun FolderPickerSheetContent(
     else -> "Copy to folder"
   }
   val confirmLabel = if (isMove) "Move here" else "Copy here"
-  val foldersByPath = picker.subdirectories.associateBy { it.absolutePath }
-  val folderItems = picker.subdirectories.map { subdir ->
-    SfmFolderPickerItem(key = subdir.absolutePath, name = subdir.name)
+  val foldersByPath = remember(picker.subdirectories) {
+    picker.subdirectories.associateBy { it.absolutePath }
+  }
+  val folderItems = remember(picker.subdirectories) {
+    picker.subdirectories.map { subdir ->
+      SfmFolderPickerItem(key = subdir.absolutePath, name = subdir.name)
+    }
+  }
+  val breadcrumbText = remember(picker.breadcrumbs) {
+    picker.breadcrumbs.joinToString(" / ") { it.label }
   }
 
   SfmFolderPickerContent(
     title = { SfmFolderPickerDefaults.Title(headerTitle) },
-    breadcrumbText = picker.breadcrumbs.joinToString(" / ") { it.label },
+    breadcrumbText = breadcrumbText,
     canNavigateUp = picker.breadcrumbs.size > 1,
     onNavigateUp = onNavigateUp,
     folders = folderItems,

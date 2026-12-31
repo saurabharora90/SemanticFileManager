@@ -54,26 +54,52 @@ fun SfmGroupedCard(
 
 /** Default slot composables for [SfmGroupedCard]. */
 object SfmGroupedCardDefaults {
+  private val DefaultOuterCorner = 20.dp
+  private val DefaultInnerCorner = 4.dp
+  private val DefaultSingleShape = RoundedCornerShape(DefaultOuterCorner)
+  private val DefaultTopShape = RoundedCornerShape(
+    topStart = DefaultOuterCorner,
+    topEnd = DefaultOuterCorner,
+    bottomStart = DefaultInnerCorner,
+    bottomEnd = DefaultInnerCorner,
+  )
+  private val DefaultBottomShape = RoundedCornerShape(
+    topStart = DefaultInnerCorner,
+    topEnd = DefaultInnerCorner,
+    bottomStart = DefaultOuterCorner,
+    bottomEnd = DefaultOuterCorner,
+  )
+  private val DefaultMiddleShape = RoundedCornerShape(DefaultInnerCorner)
+
   fun itemShape(
     index: Int,
     count: Int,
-    outerCorner: Dp = 20.dp,
-    innerCorner: Dp = 4.dp,
-  ): RoundedCornerShape = when {
-    count <= 1 -> RoundedCornerShape(outerCorner)
-    index == 0 -> RoundedCornerShape(
-      topStart = outerCorner,
-      topEnd = outerCorner,
-      bottomStart = innerCorner,
-      bottomEnd = innerCorner,
-    )
-    index == count - 1 -> RoundedCornerShape(
-      topStart = innerCorner,
-      topEnd = innerCorner,
-      bottomStart = outerCorner,
-      bottomEnd = outerCorner,
-    )
-    else -> RoundedCornerShape(innerCorner)
+    outerCorner: Dp = DefaultOuterCorner,
+    innerCorner: Dp = DefaultInnerCorner,
+  ): RoundedCornerShape = if (outerCorner == DefaultOuterCorner && innerCorner == DefaultInnerCorner) {
+    when {
+      count <= 1 -> DefaultSingleShape
+      index == 0 -> DefaultTopShape
+      index == count - 1 -> DefaultBottomShape
+      else -> DefaultMiddleShape
+    }
+  } else {
+    when {
+      count <= 1 -> RoundedCornerShape(outerCorner)
+      index == 0 -> RoundedCornerShape(
+        topStart = outerCorner,
+        topEnd = outerCorner,
+        bottomStart = innerCorner,
+        bottomEnd = innerCorner,
+      )
+      index == count - 1 -> RoundedCornerShape(
+        topStart = innerCorner,
+        topEnd = innerCorner,
+        bottomStart = outerCorner,
+        bottomEnd = outerCorner,
+      )
+      else -> RoundedCornerShape(innerCorner)
+    }
   }
 
   @Composable

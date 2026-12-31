@@ -3,7 +3,7 @@ package dev.bongballe.semanticfilemanager.ui.shell
 import android.view.accessibility.AccessibilityManager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -126,18 +126,6 @@ fun rememberFloatingDockScrollState(
     mutableStateOf(accessibilityManager?.isTouchExplorationEnabled == true)
   }
 
-  DisposableEffect(accessibilityManager) {
-    val manager = accessibilityManager ?: return@DisposableEffect onDispose {}
-    touchExplorationEnabled = manager.isTouchExplorationEnabled
-    val listener = AccessibilityManager.TouchExplorationStateChangeListener { active ->
-      touchExplorationEnabled = active
-    }
-    manager.addTouchExplorationStateChangeListener(listener)
-    onDispose {
-      manager.removeTouchExplorationStateChangeListener(listener)
-    }
-  }
-
   val latestEnabled by rememberUpdatedState(enabled)
   val latestCanCollapse by rememberUpdatedState(!touchExplorationEnabled)
   val state = remember(collapseThresholdPx, expandThresholdPx) {
@@ -149,8 +137,25 @@ fun rememberFloatingDockScrollState(
       initialCollapsed = initialCollapsed,
     )
   }
+  val latestState by rememberUpdatedState(state)
 
-  LaunchedEffect(touchExplorationEnabled, state) {
+  if (accessibilityManager != null) {
+    DisposableEffect(accessibilityManager) {
+      touchExplorationEnabled = accessibilityManager.isTouchExplorationEnabled
+      val listener = AccessibilityManager.TouchExplorationStateChangeListener { active ->
+        touchExplorationEnabled = active
+        if (active) {
+          latestState.expand()
+        }
+      }
+      accessibilityManager.addTouchExplorationStateChangeListener(listener)
+      onDispose {
+        accessibilityManager.removeTouchExplorationStateChangeListener(listener)
+      }
+    }
+  }
+
+  SideEffect {
     if (touchExplorationEnabled) {
       state.expand()
     }

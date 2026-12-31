@@ -2,7 +2,6 @@ package dev.bongballe.semanticfilemanager.ui.shell
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDp
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.updateTransition
@@ -42,24 +41,28 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.metadata
 import androidx.navigation3.ui.NavDisplay
@@ -68,11 +71,18 @@ import dev.bongballe.libs.design.SfmCommandBarDefaults
 import dev.bongballe.libs.design.SfmNestedScaffold
 import dev.bongballe.libs.design.SfmTopBar
 import dev.bongballe.libs.design.SfmTopBarDefaults
+import dev.bongballe.libs.design.rememberLazyAnimatedColor
 import dev.bongballe.semanticfilemanager.R
 import dev.bongballe.semanticfilemanager.navigation.AppNavigationState
 import dev.bongballe.semanticfilemanager.navigation.AppRoute
 import dev.bongballe.semanticfilemanager.navigation.TopLevelTab
 import kotlin.math.roundToInt
+
+private class DockResetKeyHolder(
+  var selectedTab: TopLevelTab,
+  var currentRoute: AppRoute,
+  var hideBottomChrome: Boolean,
+)
 
 @Composable
 fun AppShell(
@@ -95,11 +105,22 @@ fun AppShell(
       scaleIn(motion.defaultSpatialSpec(), initialScale = 0.96f)
     ) togetherWith fadeOut(motion.fastEffectsSpec())
 
-  val dockResetKey = Triple(navigationState.selectedTab, navigationState.currentRoute, hideBottomChrome)
-  var lastDockResetKey by remember { mutableStateOf(dockResetKey) }
-  LaunchedEffect(dockResetKey) {
-    if (dockResetKey != lastDockResetKey) {
-      lastDockResetKey = dockResetKey
+  val lastDockResetKey = remember {
+    DockResetKeyHolder(
+      selectedTab = navigationState.selectedTab,
+      currentRoute = navigationState.currentRoute,
+      hideBottomChrome = hideBottomChrome,
+    )
+  }
+  SideEffect {
+    if (
+      lastDockResetKey.selectedTab != navigationState.selectedTab ||
+      lastDockResetKey.currentRoute != navigationState.currentRoute ||
+      lastDockResetKey.hideBottomChrome != hideBottomChrome
+    ) {
+      lastDockResetKey.selectedTab = navigationState.selectedTab
+      lastDockResetKey.currentRoute = navigationState.currentRoute
+      lastDockResetKey.hideBottomChrome = hideBottomChrome
       dockScrollState.expand()
     }
   }
@@ -213,6 +234,9 @@ private fun FloatingAppDock(
 ) {
   val surfaceColor = MaterialTheme.colorScheme.surface
   val motion = MaterialTheme.motionScheme
+  val density = LocalDensity.current
+  val collapsedElevationPx = with(density) { 4.dp.toPx() }
+  val expandedElevationPx = with(density) { 3.dp.toPx() }
   val dockTransition = updateTransition(targetState = collapsed, label = "floatingDockCollapse")
   val expandFraction = dockTransition.animateFloat(
     transitionSpec = { motion.defaultSpatialSpec() },
@@ -226,24 +250,25 @@ private fun FloatingAppDock(
   ) { isCollapsed ->
     if (isCollapsed) 0f else 0.92f
   }
-  val dockElevation by dockTransition.animateDp(
+  val dockElevationPx = dockTransition.animateFloat(
     transitionSpec = { motion.defaultEffectsSpec() },
     label = "dockElevation",
   ) { isCollapsed ->
-    if (isCollapsed) 4.dp else 3.dp
+    if (isCollapsed) collapsedElevationPx else expandedElevationPx
   }
 
   Layout(
     modifier = modifier
       .fillMaxWidth()
-      .drawBehind {
-        val alpha = scrimAlpha.value
-        if (alpha > 0.001f) {
-          drawRect(
-            brush = Brush.verticalGradient(
-              colors = listOf(Color.Transparent, surfaceColor.copy(alpha = alpha)),
-            ),
-          )
+      .drawWithCache {
+        val scrimBrush = Brush.verticalGradient(
+          colors = listOf(Color.Transparent, surfaceColor),
+        )
+        onDrawBehind {
+          val alpha = scrimAlpha.value
+          if (alpha > 0.001f) {
+            drawRect(brush = scrimBrush, alpha = alpha.coerceIn(0f, 1f))
+          }
         }
       }
       .navigationBarsPadding()
@@ -254,13 +279,23 @@ private fun FloatingAppDock(
         selectedTab = selectedTab,
         onSelectTab = onSelectTab,
         collapsed = collapsed,
-        shadowElevation = dockElevation,
+        shadowElevation = 0.dp,
         onExpand = onExpandDock,
+        modifier = Modifier.graphicsLayer {
+          shadowElevation = dockElevationPx.value
+          shape = CircleShape
+          clip = false
+        },
       )
       FloatingCommandBar(
         onClick = onOpenCommandSearch,
         collapsed = collapsed,
-        shadowElevation = dockElevation,
+        shadowElevation = 0.dp,
+        modifier = Modifier.graphicsLayer {
+          shadowElevation = dockElevationPx.value
+          shape = CircleShape
+          clip = false
+        },
       )
     },
   ) { measurables, constraints ->
@@ -343,13 +378,13 @@ fun AppBottomBar(
   val colors = MaterialTheme.colorScheme
   val motion = MaterialTheme.motionScheme
   val collapseTransition = updateTransition(targetState = collapsed, label = "appBottomBarCollapse")
-  val tabHorizontalPadding by collapseTransition.animateDp(
+  val tabHorizontalPadding = collapseTransition.animateDp(
     transitionSpec = { motion.defaultSpatialSpec() },
     label = "tabHorizontalPadding",
   ) { isCollapsed ->
     if (isCollapsed) 13.dp else 14.dp
   }
-  val tabIconSize by collapseTransition.animateDp(
+  val tabIconSize = collapseTransition.animateDp(
     transitionSpec = { motion.defaultSpatialSpec() },
     label = "tabIconSize",
   ) { isCollapsed ->
@@ -394,15 +429,13 @@ fun AppBottomBar(
             shrinkHorizontally(motion.defaultSpatialSpec(), shrinkTowards = Alignment.Start),
           label = "tabVisibility",
         ) {
-          val indicatorColor = animateColorAsState(
+          val indicatorColor = rememberLazyAnimatedColor(
             targetValue = if (isSelected) colors.secondaryContainer else Color.Transparent,
             animationSpec = motion.fastEffectsSpec(),
-            label = "tabIndicatorColor",
           )
-          val contentColor by animateColorAsState(
+          val contentColor = rememberLazyAnimatedColor(
             targetValue = if (isSelected) colors.onSecondaryContainer else colors.onSurfaceVariant,
             animationSpec = motion.fastEffectsSpec(),
-            label = "tabContentColor",
           )
           val interactionModifier = if (collapsed) {
             Modifier.clickable(
@@ -417,14 +450,21 @@ fun AppBottomBar(
               role = Role.Tab,
             )
           }
-          CompositionLocalProvider(LocalContentColor provides contentColor) {
+          CompositionLocalProvider(LocalContentColor provides contentColor.value) {
             Row(
               modifier = Modifier
                 .fillMaxHeight()
                 .clip(CircleShape)
                 .drawBehind { drawRect(color = indicatorColor.value) }
                 .then(interactionModifier)
-                .padding(horizontal = tabHorizontalPadding),
+                .layout { measurable, constraints ->
+                  val padPx = tabHorizontalPadding.value.roundToPx().coerceAtLeast(0)
+                  val placeable = measurable.measure(constraints.offset(horizontal = -padPx * 2))
+                  val width = constraints.constrainWidth(placeable.width + padPx * 2)
+                  layout(width, placeable.height) {
+                    placeable.placeRelative(x = padPx, y = 0)
+                  }
+                },
               verticalAlignment = Alignment.CenterVertically,
             ) {
               Crossfade(
@@ -439,7 +479,15 @@ fun AppBottomBar(
                 Icon(
                   painter = painterResource(id = iconRes),
                   contentDescription = label,
-                  modifier = Modifier.size(tabIconSize),
+                  modifier = Modifier.layout { measurable, constraints ->
+                    val sizePx = tabIconSize.value.roundToPx().coerceAtLeast(0)
+                    val fixedW = constraints.constrainWidth(sizePx)
+                    val fixedH = constraints.constrainHeight(sizePx)
+                    val placeable = measurable.measure(Constraints.fixed(fixedW, fixedH))
+                    layout(placeable.width, placeable.height) {
+                      placeable.placeRelative(0, 0)
+                    }
+                  },
                 )
               }
               AnimatedVisibility(

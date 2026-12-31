@@ -5,8 +5,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -17,6 +19,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
@@ -45,7 +48,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.bongballe.libs.base.formatByteSize
 import dev.bongballe.libs.base.formatTrashUndoMessage
 import dev.bongballe.libs.base.openFileNatively
-import dev.bongballe.libs.design.SfmChipRow
 import dev.bongballe.libs.design.SfmEmptyStateCard
 import dev.bongballe.libs.design.SfmFilterChip
 import dev.bongballe.libs.design.SfmFilterChipDefaults
@@ -63,6 +65,8 @@ import dev.zacsweers.metrox.viewmodel.metroViewModel
 import kotlinx.coroutines.launch
 import dev.bongballe.libs.design.R as DesignR
 
+private class FocusIdHolder(var value: String? = null)
+
 @Composable
 fun CleanupScreen(
   onBack: () -> Unit,
@@ -75,35 +79,40 @@ fun CleanupScreen(
   val actionScope = rememberCoroutineScope()
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val snackbarHostState = remember { SnackbarHostState() }
+  val lastFocusInsightId = remember { FocusIdHolder() }
 
-  LaunchedEffect(focusInsightId) {
-    viewModel.setFocusInsightId(focusInsightId)
+  SideEffect {
+    if (focusInsightId != lastFocusInsightId.value) {
+      lastFocusInsightId.value = focusInsightId
+      viewModel.setFocusInsightId(focusInsightId)
+    }
   }
 
   val activeSnackbar = uiState.snackbarQueue.firstOrNull()
-  LaunchedEffect(activeSnackbar?.id) {
-    val event = activeSnackbar ?: return@LaunchedEffect
-    when (event) {
-      is CleanupSnackbarEvent.Message -> {
-        snackbarHostState.showSnackbar(message = event.text, duration = SnackbarDuration.Short)
-      }
-      is CleanupSnackbarEvent.UndoTrash -> {
-        val label = formatTrashUndoMessage(
-          count = event.trashedItems.size,
-          singleItemName = event.trashedItems.firstOrNull()?.second,
-          pluralNoun = "files",
-        )
-        val result = snackbarHostState.showSnackbar(
-          message = label,
-          actionLabel = "Undo",
-          duration = SnackbarDuration.Long,
-        )
-        if (result == SnackbarResult.ActionPerformed) {
-          viewModel.undoTrash(event.trashedItems, event.resolvedInsightIds)
+  if (activeSnackbar != null) {
+    LaunchedEffect(activeSnackbar.id) {
+      when (activeSnackbar) {
+        is CleanupSnackbarEvent.Message -> {
+          snackbarHostState.showSnackbar(message = activeSnackbar.text, duration = SnackbarDuration.Short)
+        }
+        is CleanupSnackbarEvent.UndoTrash -> {
+          val label = formatTrashUndoMessage(
+            count = activeSnackbar.trashedItems.size,
+            singleItemName = activeSnackbar.trashedItems.firstOrNull()?.second,
+            pluralNoun = "files",
+          )
+          val result = snackbarHostState.showSnackbar(
+            message = label,
+            actionLabel = "Undo",
+            duration = SnackbarDuration.Long,
+          )
+          if (result == SnackbarResult.ActionPerformed) {
+            viewModel.undoTrash(activeSnackbar.trashedItems, activeSnackbar.resolvedInsightIds)
+          }
         }
       }
+      viewModel.consumeSnackbar(activeSnackbar.id)
     }
-    viewModel.consumeSnackbar(event.id)
   }
 
   CleanupScreenContent(
@@ -159,7 +168,7 @@ internal fun CleanupScreenContent(
   var scrolledFocusId by rememberSaveable { mutableStateOf<String?>(null) }
 
   if (uiState.focusInsightId == null && scrolledFocusId != null) {
-    SideEffect { scrolledFocusId = null }
+    SideEffect(Unit) { scrolledFocusId = null }
   }
   val pendingFocusId = uiState.focusInsightId?.takeIf { it != scrolledFocusId }
   val pendingFocusIndex = if (uiState.loaded && pendingFocusId != null) {
@@ -196,9 +205,11 @@ internal fun CleanupScreenContent(
     },
     bottomBar = {
       val lastNonZeroLargeTrash = remember { LargeTrashSnapshot() }
-      if (uiState.selectedLargeCount > 0) {
-        lastNonZeroLargeTrash.count = uiState.selectedLargeCount
-        lastNonZeroLargeTrash.bytes = uiState.selectedLargeBytes
+      SideEffect(uiState.selectedLargeCount, uiState.selectedLargeBytes) {
+        if (uiState.selectedLargeCount > 0) {
+          lastNonZeroLargeTrash.count = uiState.selectedLargeCount
+          lastNonZeroLargeTrash.bytes = uiState.selectedLargeBytes
+        }
       }
       val displayCount = if (uiState.selectedLargeCount > 0) {
         uiState.selectedLargeCount
@@ -291,24 +302,24 @@ internal fun CleanupScreenContent(
 
         if (uiState.showFilterChips) {
           item(key = "filter_chips", contentType = "filter_chips") {
-            SfmChipRow(
-              contentPadding = PaddingValues(horizontal = 0.dp),
-              modifier = Modifier.padding(bottom = 12.dp),
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 12.dp)
+                .horizontalScroll(rememberScrollState()),
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-              items(
-                items = uiState.availableFilters,
-                key = { it.name },
-                contentType = { "filter_chip" },
-              ) { filter ->
+              uiState.availableFilters.forEach { filter ->
                 val chipLabel = if (filter == CleanupFilter.All) {
                   filter.label
                 } else {
                   "${filter.label} (${uiState.filterCount(filter)})"
                 }
+                val selected = uiState.activeFilter == filter
                 SfmFilterChip(
-                  selected = uiState.activeFilter == filter,
+                  selected = selected,
                   onClick = { onSelectFilter(filter) },
-                  label = { SfmFilterChipDefaults.Label(chipLabel, uiState.activeFilter == filter) },
+                  label = { SfmFilterChipDefaults.Label(chipLabel, selected) },
                 )
               }
             }

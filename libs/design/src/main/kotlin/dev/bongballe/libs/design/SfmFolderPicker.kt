@@ -131,7 +131,7 @@ fun SfmFolderPickerContent(
             .heightIn(max = 280.dp),
           verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-          items(targetFolders, key = { it.key }) { folder ->
+          items(targetFolders, key = { it.key }, contentType = { "folder_row" }) { folder ->
             Box(
               modifier = Modifier.animateItem(
                 fadeInSpec = motion.defaultEffectsSpec(),

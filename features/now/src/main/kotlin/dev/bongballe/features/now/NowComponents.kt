@@ -3,19 +3,18 @@ package dev.bongballe.features.now
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -24,6 +23,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -203,64 +203,67 @@ internal fun NowDossiersStrip(
         }
       },
     )
-    LazyRow(
-      modifier = Modifier.fillMaxWidth(),
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .horizontalScroll(rememberScrollState()),
       horizontalArrangement = Arrangement.spacedBy(12.dp),
-      contentPadding = PaddingValues(horizontal = 0.dp),
     ) {
-      items(dossiers, key = { it.id }) { dossier ->
-        Surface(
-          modifier = Modifier
-            .width(164.dp)
-            .clickable { onOpenDossier(dossier.id) },
-          shape = MaterialTheme.shapes.extraLarge,
-          color = colors.surfaceContainerLow,
-          contentColor = colors.onSurface,
-        ) {
-          Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+      dossiers.forEach { dossier ->
+        key(dossier.id) {
+          Surface(
+            modifier = Modifier
+              .width(164.dp)
+              .clickable { onOpenDossier(dossier.id) },
+            shape = MaterialTheme.shapes.extraLarge,
+            color = colors.surfaceContainerLow,
+            contentColor = colors.onSurface,
           ) {
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.SpaceBetween,
+            Column(
+              modifier = Modifier.padding(14.dp),
+              verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-              Icon(
-                painter = painterResource(id = DesignR.drawable.ic_design_folder),
-                contentDescription = null,
-                tint = colors.primary,
-                modifier = Modifier.size(22.dp),
-              )
-              if (dossier.hasActiveAlert) {
-                Box(
-                  modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(colors.tertiary),
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+              ) {
+                Icon(
+                  painter = painterResource(id = DesignR.drawable.ic_design_folder),
+                  contentDescription = null,
+                  tint = colors.primary,
+                  modifier = Modifier.size(22.dp),
+                )
+                if (dossier.hasActiveAlert) {
+                  Box(
+                    modifier = Modifier
+                      .size(8.dp)
+                      .clip(CircleShape)
+                      .background(colors.tertiary),
+                  )
+                }
+              }
+              Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                  text = dossier.name,
+                  style = typography.titleSmallEmphasized,
+                  maxLines = 2,
+                  overflow = TextOverflow.Ellipsis,
+                )
+                val fileWord = if (dossier.fileCount == 1) "file" else "files"
+                val meta = if (dossier.isPinned) {
+                  "${dossier.fileCount} $fileWord · Pinned"
+                } else {
+                  "${dossier.fileCount} $fileWord"
+                }
+                Text(
+                  text = meta,
+                  style = typography.bodySmall,
+                  color = colors.onSurfaceVariant,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
                 )
               }
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-              Text(
-                text = dossier.name,
-                style = typography.titleSmallEmphasized,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-              )
-              val fileWord = if (dossier.fileCount == 1) "file" else "files"
-              val meta = if (dossier.isPinned) {
-                "${dossier.fileCount} $fileWord · Pinned"
-              } else {
-                "${dossier.fileCount} $fileWord"
-              }
-              Text(
-                text = meta,
-                style = typography.bodySmall,
-                color = colors.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
             }
           }
         }

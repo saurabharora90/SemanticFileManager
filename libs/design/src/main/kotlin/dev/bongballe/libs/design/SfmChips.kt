@@ -1,7 +1,6 @@
 package dev.bongballe.libs.design
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -25,9 +24,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 
@@ -61,26 +60,26 @@ fun SfmFilterChip(
 ) {
   val colors = MaterialTheme.colorScheme
   val motion = MaterialTheme.motionScheme
-  val containerColor by animateColorAsState(
+  val containerColor = rememberLazyAnimatedColor(
     targetValue = if (selected) colors.onSurface else colors.surfaceContainerHigh,
     animationSpec = motion.fastEffectsSpec(),
-    label = "filterChipContainerColor",
   )
-  val contentColor by animateColorAsState(
+  val contentColor = rememberLazyAnimatedColor(
     targetValue = if (selected) colors.surface else colors.onSurface,
     animationSpec = motion.fastEffectsSpec(),
-    label = "filterChipContentColor",
   )
 
   Surface(
     onClick = onClick,
     modifier = modifier,
     shape = CircleShape,
-    color = containerColor,
-    contentColor = contentColor,
+    color = Color.Transparent,
+    contentColor = contentColor.value,
   ) {
     Row(
-      modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+      modifier = Modifier
+        .drawShapedBackground(CircleShape) { containerColor.value }
+        .padding(horizontal = 12.dp, vertical = 8.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
       if (leadingContent != null) {

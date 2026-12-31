@@ -9,7 +9,6 @@ import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.animate
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -24,6 +23,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.gestures.ScrollableState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,13 +33,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -55,7 +56,6 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -71,8 +71,8 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -80,13 +80,13 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.bongballe.libs.base.formatTrashUndoMessage
 import dev.bongballe.libs.base.openAddToCalendar
-import dev.bongballe.libs.design.SfmChipRow
 import dev.bongballe.libs.design.SfmFilterChip
 import dev.bongballe.libs.design.SfmFilterChipDefaults
 import dev.bongballe.libs.design.SfmModalBottomSheet
 import dev.bongballe.libs.design.SfmSnackbarHost
 import dev.bongballe.libs.design.SfmTopBar
 import dev.bongballe.libs.design.SfmTopBarDefaults
+import dev.bongballe.libs.design.rememberLazyAnimatedDp
 import dev.bongballe.libs.design.rememberSfmBottomSheetState
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.InsightId
@@ -121,64 +121,69 @@ fun FilesScreen(
   val snackbarHostState = remember { SnackbarHostState() }
   val latestOnSuppressBottomChromeChange by rememberUpdatedState(onSuppressBottomChromeChange)
   val latestOnConsumePendingNavigation by rememberUpdatedState(onConsumePendingNavigation)
-  var lastReselectTick by remember { mutableIntStateOf(reselectTick) }
+  val lastReselectTick = remember { IntHolder(reselectTick) }
+  val lastPendingNavigation = remember { RefHolder<PendingFilesNavigation?>(null) }
+  val lastSuppressBottomChrome = remember { RefHolder<Boolean?>(null) }
 
   LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
     viewModel.refreshCurrentDate()
   }
 
-  LaunchedEffect(reselectTick) {
-    if (reselectTick != lastReselectTick) {
-      lastReselectTick = reselectTick
+  SideEffect {
+    if (reselectTick != lastReselectTick.value) {
+      lastReselectTick.value = reselectTick
       viewModel.navigateToStorageRoot()
     }
-  }
-
-  LaunchedEffect(pendingNavigation) {
-    when (val nav = pendingNavigation) {
-      is PendingFilesNavigation.OpenDossier -> {
-        viewModel.openDossierFromExternal(nav.dossierId)
-        latestOnConsumePendingNavigation()
+    if (pendingNavigation != lastPendingNavigation.value) {
+      lastPendingNavigation.value = pendingNavigation
+      when (pendingNavigation) {
+        is PendingFilesNavigation.OpenDossier -> {
+          viewModel.openDossierFromExternal(pendingNavigation.dossierId)
+          latestOnConsumePendingNavigation()
+        }
+        PendingFilesNavigation.OpenDossiersLens -> {
+          viewModel.openDossiersLens()
+          latestOnConsumePendingNavigation()
+        }
+        null -> Unit
       }
-      PendingFilesNavigation.OpenDossiersLens -> {
-        viewModel.openDossiersLens()
-        latestOnConsumePendingNavigation()
-      }
-      null -> Unit
     }
-  }
-
-  LaunchedEffect(uiState.shouldSuppressBottomChrome) {
-    latestOnSuppressBottomChromeChange(uiState.shouldSuppressBottomChrome)
+    val suppress = uiState.shouldSuppressBottomChrome
+    if (suppress != lastSuppressBottomChrome.value) {
+      lastSuppressBottomChrome.value = suppress
+      latestOnSuppressBottomChromeChange(suppress)
+    }
   }
 
   DisposableEffect(Unit) {
     onDispose { latestOnSuppressBottomChromeChange(false) }
   }
 
-  LaunchedEffect(uiState.snackbarEvent) {
-    val event = uiState.snackbarEvent ?: return@LaunchedEffect
-    when (event) {
-      is FilesSnackbarEvent.Message -> {
-        snackbarHostState.showSnackbar(message = event.text, duration = SnackbarDuration.Short)
-      }
-      is FilesSnackbarEvent.UndoTrash -> {
-        val label = formatTrashUndoMessage(
-          count = event.trashedItems.size,
-          singleItemName = event.trashedItems.firstOrNull()?.second,
-          pluralNoun = "items",
-        )
-        val result = snackbarHostState.showSnackbar(
-          message = label,
-          actionLabel = "Undo",
-          duration = SnackbarDuration.Long,
-        )
-        if (result == SnackbarResult.ActionPerformed) {
-          viewModel.undoTrash(event.trashedItems, event.resolvedInsightIds)
+  val snackbarEvent = uiState.snackbarEvent
+  if (snackbarEvent != null) {
+    LaunchedEffect(snackbarEvent.id) {
+      when (snackbarEvent) {
+        is FilesSnackbarEvent.Message -> {
+          snackbarHostState.showSnackbar(message = snackbarEvent.text, duration = SnackbarDuration.Short)
+        }
+        is FilesSnackbarEvent.UndoTrash -> {
+          val label = formatTrashUndoMessage(
+            count = snackbarEvent.trashedItems.size,
+            singleItemName = snackbarEvent.trashedItems.firstOrNull()?.second,
+            pluralNoun = "items",
+          )
+          val result = snackbarHostState.showSnackbar(
+            message = label,
+            actionLabel = "Undo",
+            duration = SnackbarDuration.Long,
+          )
+          if (result == SnackbarResult.ActionPerformed) {
+            viewModel.undoTrash(snackbarEvent.trashedItems, snackbarEvent.resolvedInsightIds)
+          }
         }
       }
+      viewModel.consumeSnackbar(snackbarEvent.id)
     }
-    viewModel.consumeSnackbar(event.id)
   }
 
   BackHandler(enabled = uiState.canHandleBack) { viewModel.navigateUp() }
@@ -414,8 +419,8 @@ internal fun FilesContent(
   val folderListStates = remember { mutableMapOf<String, LazyListState>() }
   val folderGridStates = remember { mutableMapOf<String, LazyGridState>() }
 
-  SharedTransitionLayout(modifier = modifier.fillMaxSize()) {
-    Box(modifier = Modifier.fillMaxSize()) {
+  Box(modifier = modifier.fillMaxSize()) {
+    SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
       AnimatedContent(
         targetState = activeDossier?.id,
         transitionSpec = {
@@ -492,46 +497,46 @@ internal fun FilesContent(
           )
         }
       }
+    }
 
-      CapturedAnimatedVisibility(
-        visible = state.isSelectionMode,
-        enter = fadeIn(motion.fastEffectsSpec()) +
-          slideInVertically(motion.defaultSpatialSpec()) { it } +
-          scaleIn(motion.defaultSpatialSpec(), initialScale = 0.92f),
-        exit = fadeOut(motion.fastEffectsSpec()) +
-          slideOutVertically(motion.fastSpatialSpec()) { it } +
-          scaleOut(motion.fastSpatialSpec(), targetScale = 0.92f),
-        modifier = Modifier
-          .align(Alignment.BottomCenter)
-          .padding(bottom = contentPadding.calculateBottomPadding() + 14.dp),
-        label = "multiSelectToolbar",
-      ) {
-        MultiSelectFloatingToolbar(
-          hasSelectedFiles = state.hasSelectedFiles,
-          canTrashSelected = state.hasTrashableSelection,
-          onShareClick = onBatchShare,
-          onMoveClick = onBatchMove,
-          onCopyClick = onBatchCopy,
-          onTrashClick = onBatchTrash,
-        )
-      }
-
-      val snackbarBottomPadding by animateDpAsState(
-        targetValue = if (state.isSelectionMode) {
-          contentPadding.calculateBottomPadding() + 88.dp
-        } else {
-          contentPadding.calculateBottomPadding() + 8.dp
-        },
-        animationSpec = motion.defaultSpatialSpec(),
-        label = "snackbarBottomPadding",
-      )
-      SfmSnackbarHost(
-        hostState = snackbarHostState,
-        modifier = Modifier
-          .align(Alignment.BottomCenter)
-          .padding(bottom = snackbarBottomPadding, start = 16.dp, end = 16.dp),
+    CapturedAnimatedVisibility(
+      visible = state.isSelectionMode,
+      enter = fadeIn(motion.fastEffectsSpec()) +
+        slideInVertically(motion.defaultSpatialSpec()) { it } +
+        scaleIn(motion.defaultSpatialSpec(), initialScale = 0.92f),
+      exit = fadeOut(motion.fastEffectsSpec()) +
+        slideOutVertically(motion.fastSpatialSpec()) { it } +
+        scaleOut(motion.fastSpatialSpec(), targetScale = 0.92f),
+      modifier = Modifier
+        .align(Alignment.BottomCenter)
+        .padding(bottom = contentPadding.calculateBottomPadding() + 14.dp),
+      label = "multiSelectToolbar",
+    ) {
+      MultiSelectFloatingToolbar(
+        hasSelectedFiles = state.hasSelectedFiles,
+        canTrashSelected = state.hasTrashableSelection,
+        onShareClick = onBatchShare,
+        onMoveClick = onBatchMove,
+        onCopyClick = onBatchCopy,
+        onTrashClick = onBatchTrash,
       )
     }
+
+    val snackbarExtraOffset = rememberLazyAnimatedDp(
+      targetValue = if (state.isSelectionMode) 80.dp else 0.dp,
+      animationSpec = motion.defaultSpatialSpec(),
+    )
+    SfmSnackbarHost(
+      hostState = snackbarHostState,
+      modifier = Modifier
+        .align(Alignment.BottomCenter)
+        .padding(
+          bottom = contentPadding.calculateBottomPadding() + 8.dp,
+          start = 16.dp,
+          end = 16.dp,
+        )
+        .offset { IntOffset(x = 0, y = -snackbarExtraOffset.value.roundToPx()) },
+    )
   }
 
   FilesModalHosts(
@@ -576,6 +581,18 @@ private data class FolderPageKey(val path: String, val depth: Int)
 private class FolderPageSnapshotHolder(var folders: List<FileEntryItem>, var files: List<FileEntryItem>)
 
 private class DossierSnapshotHolder(var dossier: DossierCardUiModel?)
+
+private class IntHolder(var value: Int)
+
+private class RefHolder<T>(var value: T)
+
+private class HeaderResetKeyHolder(
+  var isSelectionMode: Boolean,
+  var activeLens: FilesLens,
+  var currentPath: String,
+  var selectedType: FileTypeCategory?,
+  var viewMode: FilesViewMode,
+)
 
 private enum class FilesTopBarMode {
   TOP_LEVEL,
@@ -711,8 +728,30 @@ private fun FilesMainColumn(
     else -> FilesTopBarMode.TOP_LEVEL
   }
 
-  LaunchedEffect(state.isSelectionMode, state.activeLens, currentPath, state.selectedType, state.viewMode) {
-    headerState.reset()
+  val lastHeaderResetKey = remember {
+    HeaderResetKeyHolder(
+      isSelectionMode = state.isSelectionMode,
+      activeLens = state.activeLens,
+      currentPath = currentPath,
+      selectedType = state.selectedType,
+      viewMode = state.viewMode,
+    )
+  }
+  SideEffect {
+    if (
+      lastHeaderResetKey.isSelectionMode != state.isSelectionMode ||
+      lastHeaderResetKey.activeLens != state.activeLens ||
+      lastHeaderResetKey.currentPath != currentPath ||
+      lastHeaderResetKey.selectedType != state.selectedType ||
+      lastHeaderResetKey.viewMode != state.viewMode
+    ) {
+      lastHeaderResetKey.isSelectionMode = state.isSelectionMode
+      lastHeaderResetKey.activeLens = state.activeLens
+      lastHeaderResetKey.currentPath = currentPath
+      lastHeaderResetKey.selectedType = state.selectedType
+      lastHeaderResetKey.viewMode = state.viewMode
+      headerState.reset()
+    }
   }
 
   Column(
@@ -1236,15 +1275,14 @@ private fun LensChipRow(
   activeLens: FilesLens,
   onLensSelect: (FilesLens) -> Unit,
 ) {
-  val listState = rememberLazyListState()
-  val isPreview = LocalInspectionMode.current
-
-  LaunchedEffect(activeLens) {
-    if (isPreview) listState.scrollToItem(activeLens.ordinal) else listState.animateScrollToItem(activeLens.ordinal)
-  }
-
-  SfmChipRow(listState = listState) {
-    items(FilesLens.entries, key = { it.name }) { lens ->
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .horizontalScroll(rememberScrollState())
+      .padding(horizontal = 16.dp),
+    horizontalArrangement = Arrangement.spacedBy(6.dp),
+  ) {
+    FilesLens.entries.forEach { lens ->
       val selected = lens == activeLens
       SfmFilterChip(selected = selected, onClick = { onLensSelect(lens) }) {
         SfmFilterChipDefaults.Label(text = lens.label, selected = selected)
