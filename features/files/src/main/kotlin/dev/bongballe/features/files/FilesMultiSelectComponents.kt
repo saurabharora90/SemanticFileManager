@@ -2,7 +2,7 @@ package dev.bongballe.features.files
 
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.CapturedAnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
@@ -92,7 +92,7 @@ internal fun SelectionTopBar(
           style = typography.labelLargeEmphasized,
         )
       }
-      AnimatedVisibility(
+      CapturedAnimatedVisibility(
         visible = onMoreClick != null,
         enter = fadeIn(motion.fastEffectsSpec()) +
           expandHorizontally(motion.fastSpatialSpec()) +
@@ -104,7 +104,6 @@ internal fun SelectionTopBar(
       ) {
         Surface(
           onClick = { onMoreClick?.invoke() },
-          enabled = onMoreClick != null,
           modifier = Modifier.size(44.dp),
           shape = CircleShape,
           color = colors.surfaceContainerLowest,
