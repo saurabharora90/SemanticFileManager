@@ -1,5 +1,6 @@
 package dev.bongballe.libs.base
 
+import dev.bongballe.libs.model.DuplicateKind
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -104,6 +105,73 @@ fun deriveSourceLabel(relativePath: String): String {
     lower.startsWith("download/") || lower == "download" -> "Downloads"
     '/' in normalized -> normalized.substringBefore('/')
     else -> "Storage"
+  }
+}
+
+fun formatReadableParentFolder(relativePath: String): String {
+  val normalized = relativePath.replace('\\', '/').trim('/')
+  val parent = normalized.substringBeforeLast('/', "")
+  if (parent.isEmpty()) return "Storage"
+  val parentLower = parent.lowercase(Locale.ROOT)
+  val whatsappMarker = "whatsapp/media"
+  val markerIdx = parentLower.indexOf(whatsappMarker)
+  if (markerIdx >= 0) {
+    val afterMarker = parent.substring(markerIdx + whatsappMarker.length)
+    if (afterMarker.isEmpty()) return "WhatsApp"
+    if (afterMarker.startsWith('/')) {
+      val tail = afterMarker.trim('/')
+      return when {
+        tail.isEmpty() -> "WhatsApp"
+        tail.startsWith("whatsapp", ignoreCase = true) -> tail
+        else -> "WhatsApp/$tail"
+      }
+    }
+  }
+  return when {
+    parent.equals("Download", ignoreCase = true) -> "Downloads"
+    parent.startsWith("Download/", ignoreCase = true) -> "Downloads/${parent.substring("Download/".length)}"
+    else -> parent
+  }
+}
+
+fun formatDuplicateLocationLabels(relativePaths: List<String>): Map<String, String> {
+  val uniquePaths = relativePaths.distinct()
+  val result = LinkedHashMap<String, String>(uniquePaths.size)
+  val groupedByBase = uniquePaths.groupBy { deriveSourceLabel(it) }
+  for ((baseLabel, paths) in groupedByBase) {
+    val distinctParents = paths
+      .map { it.replace('\\', '/').trim('/').substringBeforeLast('/', "").lowercase(Locale.ROOT) }
+      .toSet()
+    val useReadableParent = distinctParents.size > 1
+    for (path in paths) {
+      result[path] = if (useReadableParent) formatReadableParentFolder(path) else baseLabel
+    }
+  }
+  return result
+}
+
+fun formatDuplicateGroupTitle(kind: DuplicateKind, memberCount: Int): String {
+  val label = when (kind) {
+    DuplicateKind.EXACT -> "Exact duplicate"
+    DuplicateKind.VERSION_CHAIN -> "Version chain"
+    DuplicateKind.NEAR -> "Similar files"
+  }
+  return "$label · $memberCount files"
+}
+
+fun formatDuplicateGroupRationale(kind: DuplicateKind, relativePaths: List<String>): String {
+  val folderCount = relativePaths
+    .map { it.replace('\\', '/').trim('/').substringBeforeLast('/', "") }
+    .distinct()
+    .size
+  return when (kind) {
+    DuplicateKind.EXACT -> if (folderCount > 1) {
+      "Identical file in $folderCount folders"
+    } else {
+      "Identical file copies in the same folder"
+    }
+    DuplicateKind.VERSION_CHAIN -> "Same document family, keeping newest copy"
+    DuplicateKind.NEAR -> "Visually or closely matching files, keeping best copy"
   }
 }
 

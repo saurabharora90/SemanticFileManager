@@ -4,6 +4,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -19,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 
 /** Section header row with slot-based title and optional trailing action. */
@@ -71,6 +73,7 @@ enum class SfmBadgeTone {
 fun SfmStatusBadge(
   modifier: Modifier = Modifier,
   tone: SfmBadgeTone = SfmBadgeTone.Neutral,
+  onClick: (() -> Unit)? = null,
   content: @Composable RowScope.() -> Unit,
 ) {
   val colors = MaterialTheme.colorScheme
@@ -100,6 +103,7 @@ fun SfmStatusBadge(
     label = "statusBadgeContentColor",
   )
   val border = if (tone == SfmBadgeTone.Outline) BorderStroke(1.dp, colors.outlineVariant) else null
+  val clickModifier = if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier
 
   Surface(
     modifier = modifier,
@@ -109,7 +113,7 @@ fun SfmStatusBadge(
     border = border,
   ) {
     Row(
-      modifier = Modifier
+      modifier = clickModifier
         .animateContentSize(motion.fastSpatialSpec())
         .padding(horizontal = 10.dp, vertical = 4.dp),
       verticalAlignment = Alignment.CenterVertically,

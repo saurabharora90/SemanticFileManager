@@ -1,6 +1,7 @@
 package dev.bongballe.libs.base
 
 import com.google.common.truth.Truth.assertThat
+import dev.bongballe.libs.model.DuplicateKind
 import java.time.Instant
 import java.time.ZoneOffset
 import org.junit.Test
@@ -51,5 +52,122 @@ class FormattersTest {
     assertThat(deriveSourceLabel("Download/lease.pdf")).isEqualTo("Downloads")
     assertThat(deriveSourceLabel("Documents/Taxes/2026.pdf")).isEqualTo("Documents")
     assertThat(deriveSourceLabel("notes.txt")).isEqualTo("Storage")
+  }
+
+  @Test
+  fun formatReadableParentFolder_formatsRootsDownloadsAndWhatsAppSubfolders() {
+    assertThat(formatReadableParentFolder("notes.txt")).isEqualTo("Storage")
+    assertThat(formatReadableParentFolder("Download/lease.pdf")).isEqualTo("Downloads")
+    assertThat(formatReadableParentFolder("Download/Tax/w2.pdf")).isEqualTo("Downloads/Tax")
+    assertThat(formatReadableParentFolder("Documents/2025/policy.pdf")).isEqualTo("Documents/2025")
+    assertThat(
+      formatReadableParentFolder("Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents/a.pdf"),
+    ).isEqualTo("WhatsApp Documents")
+    assertThat(
+      formatReadableParentFolder("Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents/Sent/a.pdf"),
+    ).isEqualTo("WhatsApp Documents/Sent")
+    assertThat(
+      formatReadableParentFolder("Android/media/com.whatsapp/WhatsApp/Media/Custom/a.pdf"),
+    ).isEqualTo("WhatsApp/Custom")
+    assertThat(
+      formatReadableParentFolder("Android/media/com.whatsapp/WhatsApp/Media/a.pdf"),
+    ).isEqualTo("WhatsApp")
+  }
+
+  @Test
+  fun formatDuplicateLocationLabels_disambiguatesOnlyWhenTopLevelRootsCollide() {
+    val distinctRoots = listOf(
+      "Documents/a.pdf",
+      "Download/a.pdf",
+      "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents/a.pdf",
+    )
+    assertThat(formatDuplicateLocationLabels(distinctRoots)).containsExactlyEntriesIn(
+      mapOf(
+        "Documents/a.pdf" to "Documents",
+        "Download/a.pdf" to "Downloads",
+        "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents/a.pdf" to "WhatsApp",
+      ),
+    )
+
+    val docSubfolders = listOf("Documents/2025/policy.pdf", "Documents/2026/policy.pdf")
+    assertThat(formatDuplicateLocationLabels(docSubfolders)).containsExactlyEntriesIn(
+      mapOf(
+        "Documents/2025/policy.pdf" to "Documents/2025",
+        "Documents/2026/policy.pdf" to "Documents/2026",
+      ),
+    )
+
+    val docRootAndSubfolder = listOf("Documents/2025/policy.pdf", "Documents/policy.pdf")
+    assertThat(formatDuplicateLocationLabels(docRootAndSubfolder)).containsExactlyEntriesIn(
+      mapOf(
+        "Documents/2025/policy.pdf" to "Documents/2025",
+        "Documents/policy.pdf" to "Documents",
+      ),
+    )
+
+    val downloadSubfolders = listOf("Download/Tax/a.pdf", "Download/a.pdf")
+    assertThat(formatDuplicateLocationLabels(downloadSubfolders)).containsExactlyEntriesIn(
+      mapOf(
+        "Download/Tax/a.pdf" to "Downloads/Tax",
+        "Download/a.pdf" to "Downloads",
+      ),
+    )
+
+    val whatsappSubfolders = listOf(
+      "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents/a.pdf",
+      "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents/Sent/a.pdf",
+    )
+    assertThat(formatDuplicateLocationLabels(whatsappSubfolders)).containsExactlyEntriesIn(
+      mapOf(
+        "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents/a.pdf" to "WhatsApp Documents",
+        "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents/Sent/a.pdf" to "WhatsApp Documents/Sent",
+      ),
+    )
+
+    val sameFolder = listOf("Download/a.pdf", "Download/a (1).pdf")
+    assertThat(formatDuplicateLocationLabels(sameFolder)).containsExactlyEntriesIn(
+      mapOf(
+        "Download/a.pdf" to "Downloads",
+        "Download/a (1).pdf" to "Downloads",
+      ),
+    )
+  }
+
+  @Test
+  fun formatDuplicateGroupTitleAndRationale_coverAllKindsAndFolderCounts() {
+    assertThat(formatDuplicateGroupTitle(DuplicateKind.EXACT, 2)).isEqualTo("Exact duplicate · 2 files")
+    assertThat(formatDuplicateGroupTitle(DuplicateKind.VERSION_CHAIN, 3)).isEqualTo("Version chain · 3 files")
+    assertThat(formatDuplicateGroupTitle(DuplicateKind.NEAR, 4)).isEqualTo("Similar files · 4 files")
+
+    assertThat(
+      formatDuplicateGroupRationale(
+        DuplicateKind.EXACT,
+        listOf("Documents/policy.pdf", "Download/policy.pdf"),
+      ),
+    ).isEqualTo("Identical file in 2 folders")
+    assertThat(
+      formatDuplicateGroupRationale(
+        DuplicateKind.EXACT,
+        listOf("Download/a.pdf", "Download/a (1).pdf"),
+      ),
+    ).isEqualTo("Identical file copies in the same folder")
+    assertThat(
+      formatDuplicateGroupRationale(
+        DuplicateKind.EXACT,
+        listOf("Documents\\2026\\a.pdf", "Documents/2026/a (1).pdf"),
+      ),
+    ).isEqualTo("Identical file copies in the same folder")
+    assertThat(
+      formatDuplicateGroupRationale(
+        DuplicateKind.VERSION_CHAIN,
+        listOf("Documents/v1.pdf", "Documents/v2.pdf"),
+      ),
+    ).isEqualTo("Same document family, keeping newest copy")
+    assertThat(
+      formatDuplicateGroupRationale(
+        DuplicateKind.NEAR,
+        listOf("Pictures/a.jpg", "Pictures/b.jpg"),
+      ),
+    ).isEqualTo("Visually or closely matching files, keeping best copy")
   }
 }
