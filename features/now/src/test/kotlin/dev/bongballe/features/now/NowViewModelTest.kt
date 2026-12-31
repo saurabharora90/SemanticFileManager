@@ -97,8 +97,8 @@ class NowViewModelTest {
   fun deadlines_sortedChronologicallyAndDismissAndCalendarActionsUpdateStatus() {
     val docA = metadata("Documents/Lease_2027.pdf", "Lease_2027.pdf", 2_000_000L, DocumentType.PDF)
     val docB = metadata("Download/Insurance.pdf", "Insurance.pdf", 1_500_000L, DocumentType.PDF)
-    fakeCatalog.recentFlow.value = listOf(docA)
-    fakeCatalog.extraMetadata[docB.id] = docB
+    fakeCatalog.metadataById[docA.id] = docA
+    fakeCatalog.metadataById[docB.id] = docB
 
     val later = Insight.Deadline(
       id = InsightId("deadline:later"),
@@ -239,7 +239,9 @@ class NowViewModelTest {
     assertThat(vm.uiState.value.showEmptyState).isFalse()
     assertThat(vm.uiState.value.showIndexStatusCard).isTrue()
 
-    fakeCatalog.recentFlow.value = listOf(metadata("Download/a.pdf", "a.pdf", 1_024L, DocumentType.PDF))
+    fakeDossiers.dossiersFlow.value = listOf(
+      Dossier(id = "dos-1", name = "Documents", documentIds = listOf(DocumentId("Download/a.pdf"))),
+    )
     fakeIndexer.progressFlow.value = IndexProgress.Completed(indexedCount = 5, skippedCount = 0, removedCount = 0)
     assertThat(vm.uiState.value.showEmptyState).isFalse()
     assertThat(vm.uiState.value.showIndexStatusCard).isFalse()
@@ -257,11 +259,73 @@ class NowViewModelTest {
   }
 
   @Test
+  fun indexingEmptyState_showsDuringScanningAndIndexingUntilCompletedOrInsightsExist() {
+    val doc = metadata("Download/a.pdf", "a.pdf", 1_024L, DocumentType.PDF)
+    val vm = createViewModel()
+
+    // Scanning with no feed content shows the waiting card immediately.
+    fakeIndexer.progressFlow.value = IndexProgress.Scanning(discoveredCount = 5)
+    assertThat(vm.uiState.value.showIndexingEmptyState).isTrue()
+    assertThat(vm.uiState.value.showEmptyState).isFalse()
+    assertThat(vm.uiState.value.showIndexStatusCard).isTrue()
+
+    // Indexing keeps showing the waiting card while no insights or dossiers exist.
+    fakeIndexer.progressFlow.value =
+      IndexProgress.Indexing(processedCount = 1, totalCount = 5, currentDocumentName = "a.pdf")
+    assertThat(vm.uiState.value.showIndexingEmptyState).isTrue()
+    assertThat(vm.uiState.value.showEmptyState).isFalse()
+    assertThat(vm.uiState.value.showIndexStatusCard).isTrue()
+
+    // Once Completed with no insights, fall back to the empty state card.
+    fakeIndexer.progressFlow.value = IndexProgress.Completed(indexedCount = 5, skippedCount = 0, removedCount = 0)
+    assertThat(vm.uiState.value.showIndexingEmptyState).isFalse()
+    assertThat(vm.uiState.value.showEmptyState).isTrue()
+
+    // When insights or dossiers exist during Indexing, keep feed visible and hide waiting card.
+    fakeIndexer.progressFlow.value =
+      IndexProgress.Indexing(processedCount = 2, totalCount = 5, currentDocumentName = "b.pdf")
+    fakeInsights.insightsFlow.value = listOf(
+      Insight.Deadline(
+        id = InsightId("deadline:lease"),
+        status = InsightStatus.NEW,
+        documentIds = listOf(doc.id),
+        createdAtEpochMillis = 1_000L,
+        title = "Sign lease",
+        dueDateIso = "2026-11-15",
+        contextSnippet = "Due Nov 15",
+      ),
+    )
+    assertThat(vm.uiState.value.showIndexingEmptyState).isFalse()
+    assertThat(vm.uiState.value.showEmptyState).isFalse()
+
+    fakeInsights.insightsFlow.value = listOf(
+      Insight.StorageSavings(
+        id = InsightId("savings:global"),
+        status = InsightStatus.NEW,
+        documentIds = listOf(doc.id),
+        createdAtEpochMillis = 1_000L,
+        reclaimableBytes = 0L,
+        duplicateGroupCount = 0,
+        staleFileCount = 2,
+      ),
+    )
+    assertThat(vm.uiState.value.showIndexingEmptyState).isFalse()
+    assertThat(vm.uiState.value.showEmptyState).isFalse()
+
+    fakeInsights.insightsFlow.value = emptyList()
+    fakeDossiers.dossiersFlow.value = listOf(
+      Dossier(id = "dos-1", name = "Apartment", documentIds = listOf(doc.id)),
+    )
+    assertThat(vm.uiState.value.showIndexingEmptyState).isFalse()
+    assertThat(vm.uiState.value.showEmptyState).isFalse()
+  }
+
+  @Test
   fun focusInsight_includesDeadlineBeyondCapAndMarksHighlighted() {
     val docs = (1..6).map { idx ->
       metadata("Documents/doc_$idx.pdf", "doc_$idx.pdf", 1_000L, DocumentType.PDF)
     }
-    fakeCatalog.recentFlow.value = docs
+    docs.forEach { fakeCatalog.metadataById[it.id] = it }
     fakeInsights.insightsFlow.value = docs.mapIndexed { idx, doc ->
       Insight.Deadline(
         id = InsightId("deadline:$idx"),
@@ -285,7 +349,7 @@ class NowViewModelTest {
   @Test
   fun indexProgressTicks_doNotRequeryMissingDeadlineMetadata() {
     val externalDoc = metadata("Documents/External.pdf", "External.pdf", 2_000L, DocumentType.PDF)
-    fakeCatalog.extraMetadata[externalDoc.id] = externalDoc
+    fakeCatalog.metadataById[externalDoc.id] = externalDoc
     fakeInsights.insightsFlow.value = listOf(
       Insight.Deadline(
         id = InsightId("deadline:ext"),
@@ -404,7 +468,7 @@ class NowViewModelTest {
     val todayDoc = metadata("Documents/today.pdf", "today.pdf", 1_000L, DocumentType.PDF)
     val edgeDoc = metadata("Documents/edge.pdf", "edge.pdf", 1_000L, DocumentType.PDF)
     val farDoc = metadata("Documents/far.pdf", "far.pdf", 1_000L, DocumentType.PDF)
-    fakeCatalog.recentFlow.value = listOf(pastDoc, todayDoc, edgeDoc, farDoc)
+    listOf(pastDoc, todayDoc, edgeDoc, farDoc).forEach { fakeCatalog.metadataById[it.id] = it }
     fakeDossiers.dossiersFlow.value = listOf(
       Dossier(id = "dos-past", name = "Old Bills", documentIds = listOf(pastDoc.id), isPinned = false),
       Dossier(id = "dos-today", name = "Due Today", documentIds = listOf(todayDoc.id), isPinned = false),
@@ -557,15 +621,12 @@ class NowViewModelTest {
   }
 
   private class FakeDocumentCatalogRepository : DocumentCatalogRepository {
-    val recentFlow = MutableStateFlow<List<DocumentMetadata>>(emptyList())
-    val extraMetadata = mutableMapOf<DocumentId, DocumentMetadata>()
+    val metadataById = mutableMapOf<DocumentId, DocumentMetadata>()
     var getMetadataByIdsCalls = 0
-
-    override fun observeRecentDocuments(limit: Int): Flow<List<DocumentMetadata>> = recentFlow
 
     override suspend fun getMetadataByIds(ids: Set<DocumentId>): Map<DocumentId, DocumentMetadata> {
       getMetadataByIdsCalls++
-      return extraMetadata.filterKeys { it in ids }
+      return metadataById.filterKeys { it in ids }
     }
   }
 

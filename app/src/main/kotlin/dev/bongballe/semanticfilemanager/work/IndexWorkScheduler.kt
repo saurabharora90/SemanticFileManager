@@ -79,16 +79,9 @@ class IndexWorkScheduler(
   }
 
   fun enqueueFullSync() {
-    val input =
-      Data.Builder()
-        .putBoolean(IndexWorker.INPUT_RESCHEDULE_OBSERVER, false)
-        .putBoolean(IndexWorker.INPUT_ENSURE_OBSERVER, false)
-        .putString(IndexWorker.INPUT_SYNC_MODE, IndexSyncMode.FULL.name)
-        .build()
-
     val request =
       OneTimeWorkRequestBuilder<IndexWorker>()
-        .setInputData(input)
+        .setInputData(buildFullSyncInputData())
         .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, BACKOFF_DELAY_MINUTES, TimeUnit.MINUTES)
         .build()
 
@@ -98,6 +91,14 @@ class IndexWorkScheduler(
         .enqueueUniqueWork(UNIQUE_MANUAL_FULL_SYNC, ExistingWorkPolicy.KEEP, request)
     }
   }
+
+  internal fun buildFullSyncInputData(): Data =
+    Data.Builder()
+      .putBoolean(IndexWorker.INPUT_RESCHEDULE_OBSERVER, false)
+      .putBoolean(IndexWorker.INPUT_ENSURE_OBSERVER, false)
+      .putBoolean(IndexWorker.INPUT_NOTIFY_ON_COMPLETE, true)
+      .putString(IndexWorker.INPUT_SYNC_MODE, IndexSyncMode.FULL.name)
+      .build()
 
   @android.annotation.SuppressLint("IdleBatteryChargingConstraints")
   fun schedulePeriodicSync() {

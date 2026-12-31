@@ -9,12 +9,15 @@ import android.os.Bundle
 import android.os.Looper
 import android.provider.CalendarContract
 import com.google.common.truth.Truth.assertThat
+import dev.bongballe.data.index.DossierLabelContext
+import dev.bongballe.data.index.DossierRepository
 import dev.bongballe.data.index.InsightRepository
 import dev.bongballe.data.preferences.UserPreferencesRepository
 import dev.bongballe.libs.base.buildAddToCalendarIntent
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.DocumentType
+import dev.bongballe.libs.model.Dossier
 import dev.bongballe.libs.model.DuplicateGroup
 import dev.bongballe.libs.model.DuplicateKind
 import dev.bongballe.libs.model.Insight
@@ -57,6 +60,7 @@ class InsightNotifierAndReceiverTest {
   private lateinit var app: SemanticFileManagerApp
   private lateinit var notificationManager: NotificationManager
   private lateinit var insightRepo: FakeInsightRepository
+  private lateinit var dossierRepo: FakeDossierRepository
   private lateinit var prefsRepo: FakeUserPreferencesRepository
   private lateinit var testScope: CoroutineScope
   private lateinit var ioDispatches: AtomicInteger
@@ -69,6 +73,7 @@ class InsightNotifierAndReceiverTest {
     app = RuntimeEnvironment.getApplication() as SemanticFileManagerApp
     notificationManager = app.getSystemService(NotificationManager::class.java)
     insightRepo = FakeInsightRepository()
+    dossierRepo = FakeDossierRepository()
     prefsRepo = FakeUserPreferencesRepository()
     ioDispatches = AtomicInteger(0)
     trackingIoDispatcher = object : CoroutineDispatcher() {
@@ -120,7 +125,7 @@ class InsightNotifierAndReceiverTest {
     )
     insightRepo.insightsFlow.value = listOf(deadline, duplicate)
 
-    val notifier = InsightNotifier(app, insightRepo, prefsRepo, trackingIoDispatcher, testScope)
+    val notifier = InsightNotifier(app, insightRepo, dossierRepo, prefsRepo, trackingIoDispatcher, testScope)
     val posted = notifier.publishNewInsights(nowEpochMillis)
     assertThat(posted).isEqualTo(2)
     assertThat(ioDispatches.get()).isGreaterThan(0)
@@ -233,7 +238,7 @@ class InsightNotifierAndReceiverTest {
     )
     insightRepo.insightsFlow.value = deadlines + savings
 
-    val notifier = InsightNotifier(app, insightRepo, prefsRepo, trackingIoDispatcher, testScope)
+    val notifier = InsightNotifier(app, insightRepo, dossierRepo, prefsRepo, trackingIoDispatcher, testScope)
     assertThat(notifier.publishNewInsights(nowEpochMillis)).isEqualTo(2)
 
     val batchedNotif = shadowOf(notificationManager).getNotification(
@@ -283,9 +288,62 @@ class InsightNotifierAndReceiverTest {
     insightRepo.insightsFlow.value = listOf(deadline)
     shadowOf(notificationManager).setNotificationsEnabled(false)
 
-    val notifier = InsightNotifier(app, insightRepo, prefsRepo, trackingIoDispatcher, testScope)
+    val notifier = InsightNotifier(app, insightRepo, dossierRepo, prefsRepo, trackingIoDispatcher, testScope)
     assertThat(notifier.publishNewInsights(nowEpochMillis)).isEqualTo(0)
     assertThat(insightRepo.notifiedTimestamps).isEmpty()
+    assertThat(shadowOf(notificationManager).allNotifications).isEmpty()
+  }
+
+  @Test
+  fun publishIndexingComplete_postsOnIndexCompleteChannelWithDossierOrGenericCopy(): Unit = runBlocking {
+    val notifier = InsightNotifier(app, insightRepo, dossierRepo, prefsRepo, trackingIoDispatcher, testScope)
+
+    assertThat(notifier.publishIndexingComplete()).isTrue()
+    val channels = shadowOf(notificationManager).notificationChannels.associateBy { it.id }
+    assertThat(channels[InsightNotificationPlanner.CHANNEL_INDEX_COMPLETE]?.importance)
+      .isEqualTo(NotificationManager.IMPORTANCE_DEFAULT)
+    val genericNotif = shadowOf(notificationManager).getNotification(
+      InsightNotificationPlanner.INDEX_COMPLETE_NOTIFICATION_ID,
+    )
+    assertThat(genericNotif.extras.getString(android.app.Notification.EXTRA_TITLE)).isEqualTo("Indexing complete")
+    assertThat(genericNotif.extras.getString(android.app.Notification.EXTRA_TEXT))
+      .isEqualTo("Your local files are indexed and ready. Open Now to explore.")
+    val deepLink = InsightDeepLinkCodec.fromIntent(shadowOf(genericNotif.contentIntent).savedIntent)
+    assertThat(deepLink).isEqualTo(
+      InsightDeepLink(
+        target = InsightDeepLinkTarget.NOW,
+        notificationId = InsightNotificationPlanner.INDEX_COMPLETE_NOTIFICATION_ID,
+      ),
+    )
+
+    dossierRepo.dossiersFlow.value = listOf(
+      Dossier(id = "dos-1", name = "Taxes", documentIds = listOf(DocumentId("Documents/w2.pdf"))),
+    )
+    assertThat(notifier.publishIndexingComplete()).isTrue()
+    val singleDossierNotif = shadowOf(notificationManager).getNotification(
+      InsightNotificationPlanner.INDEX_COMPLETE_NOTIFICATION_ID,
+    )
+    assertThat(singleDossierNotif.extras.getString(android.app.Notification.EXTRA_TEXT))
+      .isEqualTo("Organized into 1 collection. Open Now to explore your insights.")
+
+    dossierRepo.dossiersFlow.value = listOf(
+      Dossier(id = "dos-1", name = "Taxes", documentIds = listOf(DocumentId("Documents/w2.pdf"))),
+      Dossier(id = "dos-2", name = "Apartment", documentIds = listOf(DocumentId("Documents/lease.pdf"))),
+    )
+    assertThat(notifier.publishIndexingComplete()).isTrue()
+    val multiDossierNotif = shadowOf(notificationManager).getNotification(
+      InsightNotificationPlanner.INDEX_COMPLETE_NOTIFICATION_ID,
+    )
+    assertThat(multiDossierNotif.extras.getString(android.app.Notification.EXTRA_TEXT))
+      .isEqualTo("Organized into 2 collections. Open Now to explore your insights.")
+  }
+
+  @Test
+  fun publishIndexingComplete_skipsWhenNotificationsDisabled(): Unit = runBlocking {
+    shadowOf(notificationManager).setNotificationsEnabled(false)
+    val notifier = InsightNotifier(app, insightRepo, dossierRepo, prefsRepo, trackingIoDispatcher, testScope)
+
+    assertThat(notifier.publishIndexingComplete()).isFalse()
     assertThat(shadowOf(notificationManager).allNotifications).isEmpty()
   }
 
@@ -355,6 +413,24 @@ class InsightNotifierAndReceiverTest {
     override suspend fun markNotified(id: InsightId, notifiedAtEpochMillis: Long) {
       notifiedTimestamps[id] = notifiedAtEpochMillis
     }
+  }
+
+  private class FakeDossierRepository : DossierRepository {
+    val dossiersFlow = MutableStateFlow<List<Dossier>>(emptyList())
+    override fun observeDossiers(): Flow<List<Dossier>> = dossiersFlow
+    override suspend fun renameDossier(id: String, newName: String) = Unit
+    override suspend fun setPinned(id: String, pinned: Boolean) = Unit
+    override suspend fun mergeDossiers(sourceIds: List<String>, targetName: String): Dossier = error("Unused")
+    override suspend fun createDossier(name: String, documentIds: List<DocumentId>): Dossier = error("Unused")
+    override suspend fun addDocumentToDossier(dossierId: String, documentId: DocumentId) = Unit
+    override suspend fun removeDocumentFromDossier(dossierId: String, documentId: DocumentId) = Unit
+    override suspend fun getLabelContext(
+      documentIds: List<DocumentId>,
+      maxDocs: Int,
+      maxCharsPerDoc: Int,
+    ): DossierLabelContext = DossierLabelContext(emptyList(), emptyList())
+    override suspend fun applyEnrichedLabel(id: String, suggestedName: String): Boolean = false
+    override suspend fun markEnrichmentAttempted(id: String) = Unit
   }
 
   private class FakeUserPreferencesRepository : UserPreferencesRepository {

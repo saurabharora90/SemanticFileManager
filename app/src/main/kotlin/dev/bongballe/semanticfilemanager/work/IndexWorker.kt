@@ -60,6 +60,7 @@ class IndexWorker(
     val startMark = TimeSource.Monotonic.markNow()
     val shouldRescheduleObserver = inputData.getBoolean(INPUT_RESCHEDULE_OBSERVER, false)
     val shouldEnsureObserver = inputData.getBoolean(INPUT_ENSURE_OBSERVER, false)
+    val notifyOnComplete = inputData.getBoolean(INPUT_NOTIFY_ON_COMPLETE, false)
     val syncMode = inputData.getString(INPUT_SYNC_MODE)
       ?.let { raw -> IndexSyncMode.entries.firstOrNull { it.name == raw } }
       ?: IndexSyncMode.IMMEDIATE
@@ -72,7 +73,7 @@ class IndexWorker(
 
     try {
       val now = clockMillis()
-      coroutineScope {
+      val completed: IndexProgress.Completed = coroutineScope {
         val progressChannel = Channel<IndexProgress>(Channel.CONFLATED)
         val progressJob = launch {
           observeProgressAndPromoteForeground(progressChannel, syncMode)
@@ -95,7 +96,16 @@ class IndexWorker(
 
       val purged = fileStorage.purgeExpiredTrash(nowEpochMillis = clockMillis())
       val publishedNotifications = if (!isStopped) {
-        notificationPublisher.publishNewInsights(nowEpochMillis = clockMillis())
+        val insightNotifications = notificationPublisher.publishNewInsights(nowEpochMillis = clockMillis())
+        val shouldNotifyComplete =
+          (completed.isInitialIndex && (completed.indexedCount + completed.skippedCount) > 0) ||
+            (notifyOnComplete && completed.indexedCount > 0)
+        val completionNotified = if (insightNotifications == 0 && shouldNotifyComplete) {
+          notificationPublisher.publishIndexingComplete()
+        } else {
+          false
+        }
+        insightNotifications + if (completionNotified) 1 else 0
       } else {
         0
       }
@@ -224,6 +234,7 @@ class IndexWorker(
   companion object {
     const val INPUT_RESCHEDULE_OBSERVER = "reschedule_observer"
     const val INPUT_ENSURE_OBSERVER = "ensure_observer"
+    const val INPUT_NOTIFY_ON_COMPLETE = "notify_on_complete"
     const val INPUT_SYNC_MODE = "sync_mode"
     const val NOTIFICATION_CHANNEL_ID = "semantic_index_sync"
     private const val NOTIFICATION_ID = 1001

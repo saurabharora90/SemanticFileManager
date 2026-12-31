@@ -512,6 +512,124 @@ class AppGraphAndWorkTest {
     assertThat(dossierRepo.dossiersFlow.value.all { it.isLlmLabeled && it.name == "Taxes" }).isTrue()
   }
 
+  @Test
+  fun indexWorker_publishesIndexingCompleteOnlyWhenEligibleAndNoInsightNotifications(): Unit = runBlocking {
+    suspend fun runCase(
+      completed: IndexProgress.Completed,
+      notifyOnComplete: Boolean,
+      insightNotificationsPosted: Int,
+    ): Int {
+      var completeCalls = 0
+      val publisher = object : InsightNotificationPublisher {
+        override suspend fun publishNewInsights(nowEpochMillis: Long): Int = insightNotificationsPosted
+        override suspend fun publishIndexingComplete(): Boolean {
+          completeCalls += 1
+          return true
+        }
+        override fun cancelNotification(notificationId: Int) = Unit
+        override fun cancelNotifications(insightIds: Collection<InsightId>) = Unit
+      }
+      val worker = buildWorker(
+        indexer = FakeDocumentIndexer(completed = completed),
+        storage = FakeFileStorageRepository(),
+        hasPermission = true,
+        rescheduleObserver = false,
+        notifyOnComplete = notifyOnComplete,
+        onReschedule = {},
+        notificationPublisher = publisher,
+      )
+      assertThat(worker.doWork()).isEqualTo(ListenableWorker.Result.success())
+      return completeCalls
+    }
+
+    // Initial sync with files and 0 insight notifications notifies completion.
+    assertThat(
+      runCase(
+        completed = IndexProgress.Completed(
+          indexedCount = 3,
+          skippedCount = 0,
+          removedCount = 0,
+          isInitialIndex = true,
+        ),
+        notifyOnComplete = false,
+        insightNotificationsPosted = 0,
+      ),
+    ).isEqualTo(1)
+
+    // Initial sync when insight notifications were already posted skips completion notification.
+    assertThat(
+      runCase(
+        completed = IndexProgress.Completed(
+          indexedCount = 3,
+          skippedCount = 0,
+          removedCount = 0,
+          isInitialIndex = true,
+        ),
+        notifyOnComplete = false,
+        insightNotificationsPosted = 1,
+      ),
+    ).isEqualTo(0)
+
+    // Routine incremental sync without notifyOnComplete skips completion notification.
+    assertThat(
+      runCase(
+        completed = IndexProgress.Completed(
+          indexedCount = 2,
+          skippedCount = 5,
+          removedCount = 0,
+          isInitialIndex = false,
+        ),
+        notifyOnComplete = false,
+        insightNotificationsPosted = 0,
+      ),
+    ).isEqualTo(0)
+
+    // Manual full sync with indexed files and 0 insight notifications notifies completion.
+    assertThat(
+      runCase(
+        completed = IndexProgress.Completed(
+          indexedCount = 4,
+          skippedCount = 5,
+          removedCount = 0,
+          isInitialIndex = false,
+        ),
+        notifyOnComplete = true,
+        insightNotificationsPosted = 0,
+      ),
+    ).isEqualTo(1)
+
+    // Manual full sync with 0 newly indexed files skips completion notification.
+    assertThat(
+      runCase(
+        completed = IndexProgress.Completed(
+          indexedCount = 0,
+          skippedCount = 5,
+          removedCount = 0,
+          isInitialIndex = false,
+        ),
+        notifyOnComplete = true,
+        insightNotificationsPosted = 0,
+      ),
+    ).isEqualTo(0)
+  }
+
+  @Test
+  fun workScheduler_enqueueFullSyncSetsNotifyOnCompleteTrue(): Unit = runBlocking {
+    val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+    try {
+      val scheduler = IndexWorkScheduler(app, FakeDocumentIndexer(), testScope, Dispatchers.Unconfined)
+      val inputData = scheduler.buildFullSyncInputData()
+      assertThat(inputData.getBoolean(IndexWorker.INPUT_NOTIFY_ON_COMPLETE, false)).isTrue()
+      assertThat(inputData.getString(IndexWorker.INPUT_SYNC_MODE)).isEqualTo(IndexSyncMode.FULL.name)
+
+      scheduler.enqueueFullSync()
+      val workManager = WorkManager.getInstance(app)
+      assertThat(workManager.getWorkInfosForUniqueWork(IndexWorkScheduler.UNIQUE_MANUAL_FULL_SYNC).get()).hasSize(1)
+    } finally {
+      testScope.cancel()
+    }
+  }
+
   private fun buildWorker(
     indexer: DocumentIndexer,
     storage: FileStorageRepository,
@@ -519,6 +637,7 @@ class AppGraphAndWorkTest {
     hasPermission: Boolean,
     rescheduleObserver: Boolean,
     ensureObserver: Boolean = false,
+    notifyOnComplete: Boolean = false,
     syncMode: IndexSyncMode = IndexSyncMode.IMMEDIATE,
     onReschedule: suspend () -> Unit,
     onEnsure: suspend () -> Unit = {},
@@ -551,6 +670,7 @@ class AppGraphAndWorkTest {
         workDataOf(
           IndexWorker.INPUT_RESCHEDULE_OBSERVER to rescheduleObserver,
           IndexWorker.INPUT_ENSURE_OBSERVER to ensureObserver,
+          IndexWorker.INPUT_NOTIFY_ON_COMPLETE to notifyOnComplete,
           IndexWorker.INPUT_SYNC_MODE to syncMode.name,
         ),
       )
@@ -676,6 +796,11 @@ class AppGraphAndWorkTest {
     private val throwOnSync: Throwable? = null,
     private val progressEvents: List<Pair<Long, IndexProgress>> = emptyList(),
     private val clock: AtomicLong? = null,
+    private val completed: IndexProgress.Completed = IndexProgress.Completed(
+      indexedCount = 2,
+      skippedCount = 0,
+      removedCount = 0,
+    ),
   ) : DocumentIndexer {
     var syncCount: Int = 0
       private set
@@ -714,7 +839,7 @@ class AppGraphAndWorkTest {
         kotlinx.coroutines.yield()
       }
       throwOnSync?.let { throw it }
-      return IndexProgress.Completed(indexedCount = 2, skippedCount = 0, removedCount = 0)
+      return completed
     }
 
     override suspend fun wipeIndex() = Unit
