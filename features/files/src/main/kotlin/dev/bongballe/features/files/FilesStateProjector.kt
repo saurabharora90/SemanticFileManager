@@ -7,6 +7,7 @@ import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.DocumentType
 import dev.bongballe.libs.model.Dossier
 import dev.bongballe.libs.model.Insight
+import dev.bongballe.libs.model.InsightStatus
 import dev.bongballe.libs.model.TrashedDocument
 import java.io.File
 import java.time.Instant
@@ -678,18 +679,22 @@ internal object FilesStateProjector {
 
   private fun buildBadgesMap(insights: List<Insight>, today: LocalDate): Map<DocumentId, FileBadge> {
     val result = HashMap<DocumentId, FileBadge>()
-    for (insight in insights) {
+    for (insight in insights.filter { it.status != InsightStatus.DISMISSED && it.status != InsightStatus.DONE }) {
       when (insight) {
         is Insight.Deadline -> {
           val label = formatDeadlineBadgeForDate(insight.dueDateIso, today) ?: continue
           for (docId in insight.documentIds) {
-            result[docId] = FileBadge(label = label, kind = FileBadgeKind.DEADLINE)
+            result[docId] = FileBadge(insightId = insight.id, label = label, kind = FileBadgeKind.DEADLINE)
           }
         }
         is Insight.Duplicate -> {
           for (member in insight.group.members) {
             if (member.id != insight.group.suggestedKeepId && member.id !in result) {
-              result[member.id] = FileBadge(label = "Duplicate", kind = FileBadgeKind.DUPLICATE)
+              result[member.id] = FileBadge(
+                insightId = insight.id,
+                label = "Duplicate",
+                kind = FileBadgeKind.DUPLICATE,
+              )
             }
           }
         }

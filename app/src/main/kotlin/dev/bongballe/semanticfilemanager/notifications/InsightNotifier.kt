@@ -142,7 +142,7 @@ class InsightNotifier(
       NotificationChannel(
         InsightNotificationPlanner.CHANNEL_DUPLICATES,
         "Duplicate alerts",
-        NotificationManager.IMPORTANCE_LOW,
+        NotificationManager.IMPORTANCE_DEFAULT,
       ).apply {
         description = "Alerts when exact or near-duplicate files are found."
       },
@@ -224,27 +224,14 @@ class InsightNotifier(
       is PlannedNotification.BatchedDeadlines -> Unit
       is PlannedNotification.SingleDuplicate -> {
         builder.setDeleteIntent(createDismissPendingIntent(plan.notificationId, listOf(plan.insightId)))
-        builder.addAction(0, "Review", createReviewPendingIntent(plan.notificationId, deepLink))
       }
       is PlannedNotification.BatchedDuplicates,
       is PlannedNotification.WeeklyStorageDigest,
-      -> {
-        builder.addAction(0, "Review", createReviewPendingIntent(plan.notificationId, deepLink))
-      }
+      -> Unit
     }
 
     return builder.build()
   }
-
-  private fun createReviewPendingIntent(
-    notificationId: Int,
-    deepLink: InsightDeepLink,
-  ): PendingIntent = PendingIntent.getActivity(
-    context,
-    notificationId + ACTION_REQUEST_CODE_OFFSET,
-    InsightDeepLinkCodec.createActivityIntent(context, deepLink),
-    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-  )
 
   private fun createDismissPendingIntent(
     notificationId: Int,

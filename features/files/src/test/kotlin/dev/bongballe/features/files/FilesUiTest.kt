@@ -631,6 +631,83 @@ class FilesUiTest {
     composeTestRule.onNodeWithContentDescription("Internal storage root").assertIsDisplayed()
   }
 
+  @Test
+  fun filesContent_badgeClickDoesNotOpenFileAndActionSheetShowsInsightRow() {
+    val badgeClicks = mutableListOf<FileEntryItem>()
+    val fileClicks = mutableListOf<FileEntryItem>()
+    val insightRowClicks = mutableListOf<FileEntryItem>()
+
+    composeTestRule.setContentWithTheme {
+      TestFilesHost(
+        onFileClick = { fileClicks.add(it) },
+        onBadgeClick = { badgeClicks.add(it) },
+        onSheetInsightClick = { insightRowClicks.add(it) },
+      )
+    }
+
+    composeTestRule.onNodeWithText("Due in 12d").performClick()
+    assertThat(badgeClicks.map { it.name }).containsExactly("Lease_2027_Final.pdf")
+    assertThat(fileClicks).isEmpty()
+
+    composeTestRule.onNodeWithText("Duplicate").performClick()
+    assertThat(badgeClicks.map { it.name }).containsExactly("Lease_2027_Final.pdf", "StateFarm_Policy_2026.pdf")
+    assertThat(fileClicks).isEmpty()
+
+    composeTestRule.onNodeWithContentDescription("More actions for StateFarm_Policy_2026.pdf").performClick()
+    composeTestRule.onNodeWithText("Review duplicate").assertIsDisplayed().performClick()
+    composeTestRule.waitForIdle()
+    assertThat(insightRowClicks.map { it.name }).containsExactly("StateFarm_Policy_2026.pdf")
+  }
+
+  @Test
+  fun fileInsightSheets_showIgnoreAtTopAndAllCopiesNoticeWhenEveryCopySelected() {
+    var deadlineIgnored = 0
+    var duplicateIgnored = 0
+    var reviewClicked = 0
+    val deadlineSheet = ActiveFileInsightSheet.Deadline(
+      insightId = dev.bongballe.libs.model.InsightId("deadline:lease"),
+      title = "Sign apartment lease",
+      dueDateIso = "2027-01-01",
+      monthShort = "JAN",
+      dayOfMonth = "1",
+      relativeDuePhrase = "In 12 days",
+      documentId = DocumentId("Download/Lease_2027_Final.pdf"),
+      sourceFileName = "Lease_2027_Final.pdf",
+      sourceType = DocumentType.PDF,
+      contextSnippet = "Sign before Jan 1.",
+    )
+    composeTestRule.setContentWithTheme {
+      androidx.compose.foundation.layout.Column {
+        FileDeadlineInsightSheetContent(
+          sheet = deadlineSheet,
+          onOpenFile = {},
+          onAddToCalendar = {},
+          onIgnore = { deadlineIgnored++ },
+        )
+        FileDuplicateInsightSheetContent(
+          sheet = FileInsightSheetScreenshotTest.sampleDuplicateSheet(allSelected = true),
+          onToggleMember = {},
+          onOpenMember = {},
+          onIgnore = { duplicateIgnored++ },
+          onMoveSelectedToTrash = {},
+          onOpenReviewAndClean = { reviewClicked++ },
+        )
+      }
+    }
+
+    composeTestRule.onNodeWithText("Add to calendar").assertIsDisplayed()
+    composeTestRule.onNodeWithText("All copies will move to Trash (always undoable)").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Move all 2 copies to Trash (7.6 MB)").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Open Review & clean").performClick()
+    assertThat(reviewClicked).isEqualTo(1)
+
+    val ignoreNodes = composeTestRule.onAllNodes(hasText("Ignore"))
+    ignoreNodes[0].performClick()
+    ignoreNodes[1].performClick()
+    assertThat(deadlineIgnored).isEqualTo(1)
+    assertThat(duplicateIgnored).isEqualTo(1)
+  }
+
   @Composable
   private fun TestFilesHost(
     initialState: FilesUiState = sampleFilesUiState(),
@@ -644,6 +721,9 @@ class FilesUiTest {
     onPinToggle: () -> Unit = {},
     onAskDossier: () -> Unit = {},
     onSortSelect: (FilesSortOrder) -> Unit = {},
+    onFileClick: (FileEntryItem) -> Unit = {},
+    onBadgeClick: (FileEntryItem) -> Unit = {},
+    onSheetInsightClick: (FileEntryItem) -> Unit = {},
   ) {
     var state by remember { mutableStateOf(initialState) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -674,6 +754,7 @@ class FilesUiTest {
         }
       },
       onFileClick = { file ->
+        onFileClick(file)
         if (state.isSelectionMode) {
           val next = if (file.relativePath in state.selectedPaths) {
             state.selectedPaths - file.relativePath
@@ -685,6 +766,7 @@ class FilesUiTest {
       },
       onItemLongClick = { item -> state = state.copy(selectedPaths = setOf(item.relativePath)) },
       onMoreClick = { item -> state = state.copy(actionSheetItem = item, selectedPaths = emptySet()) },
+      onBadgeClick = onBadgeClick,
       onClearSelection = { state = state.copy(selectedPaths = emptySet()) },
       onToggleSelectAll = {
         val all = state.visibleSelectableItems.map { it.relativePath }.toSet()
@@ -716,6 +798,10 @@ class FilesUiTest {
       onSheetDetails = { item -> state = state.copy(actionSheetItem = null, detailsTarget = item) },
       onSheetTrash = { item ->
         onTrash(item)
+        state = state.copy(actionSheetItem = null)
+      },
+      onSheetInsightClick = { item ->
+        onSheetInsightClick(item)
         state = state.copy(actionSheetItem = null)
       },
       onRenameConfirm = { _, newName ->

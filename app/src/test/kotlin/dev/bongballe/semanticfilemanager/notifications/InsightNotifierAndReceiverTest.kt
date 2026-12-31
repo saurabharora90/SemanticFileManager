@@ -132,7 +132,7 @@ class InsightNotifierAndReceiverTest {
     assertThat(channels[InsightNotificationPlanner.CHANNEL_DEADLINES]?.importance)
       .isEqualTo(NotificationManager.IMPORTANCE_DEFAULT)
     assertThat(channels[InsightNotificationPlanner.CHANNEL_DUPLICATES]?.importance)
-      .isEqualTo(NotificationManager.IMPORTANCE_LOW)
+      .isEqualTo(NotificationManager.IMPORTANCE_DEFAULT)
     assertThat(channels[InsightNotificationPlanner.CHANNEL_STORAGE_DIGEST]?.importance)
       .isEqualTo(NotificationManager.IMPORTANCE_LOW)
 
@@ -159,16 +159,12 @@ class InsightNotifierAndReceiverTest {
 
     val dupNotifId = InsightNotificationPlanner.duplicateNotificationId(duplicate.id)
     val dupNotif = shadowOf(notificationManager).getNotification(dupNotifId)
-    assertThat(dupNotif.actions.map { it.title.toString() }).containsExactly("Review")
+    assertThat(dupNotif.actions).isNull()
     assertThat(dupNotif.deleteIntent).isNotNull()
     val dupDeepLink = InsightDeepLinkCodec.fromIntent(shadowOf(dupNotif.contentIntent).savedIntent)
     assertThat(dupDeepLink).isEqualTo(
       InsightDeepLink(InsightDeepLinkTarget.CLEANUP, duplicate.id.value, notificationId = dupNotifId),
     )
-    val reviewActionDeepLink = InsightDeepLinkCodec.fromIntent(
-      shadowOf(dupNotif.actions.single().actionIntent).savedIntent,
-    )
-    assertThat(reviewActionDeepLink).isEqualTo(dupDeepLink)
 
     assertThat(insightRepo.notifiedTimestamps).containsEntry(deadline.id, nowEpochMillis)
     assertThat(insightRepo.notifiedTimestamps).containsEntry(duplicate.id, nowEpochMillis)
@@ -214,12 +210,13 @@ class InsightNotifierAndReceiverTest {
       InsightNotificationPlanner.WEEKLY_DIGEST_NOTIFICATION_ID,
     )
     assertThat(digestNotif.deleteIntent).isNull()
-    assertThat(digestNotif.actions.map { it.title.toString() }).containsExactly("Review")
-    val digestReviewDeepLink = InsightDeepLinkCodec.fromIntent(
-      shadowOf(digestNotif.actions.single().actionIntent).savedIntent,
-    )
-    assertThat(digestReviewDeepLink?.notificationId).isEqualTo(
-      InsightNotificationPlanner.WEEKLY_DIGEST_NOTIFICATION_ID,
+    assertThat(digestNotif.actions).isNull()
+    val digestContentDeepLink = InsightDeepLinkCodec.fromIntent(shadowOf(digestNotif.contentIntent).savedIntent)
+    assertThat(digestContentDeepLink).isEqualTo(
+      InsightDeepLink(
+        target = InsightDeepLinkTarget.CLEANUP,
+        notificationId = InsightNotificationPlanner.WEEKLY_DIGEST_NOTIFICATION_ID,
+      ),
     )
     assertThat(prefsRepo.getPreferences().lastStorageDigestNotifiedEpochMillis).isEqualTo(nowEpochMillis)
 

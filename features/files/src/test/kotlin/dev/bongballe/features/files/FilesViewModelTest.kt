@@ -240,9 +240,9 @@ class FilesViewModelTest {
 
     val leaseItem = vm.uiState.value.files.first { it.name == "Lease_2027.pdf" }
     val copyItem = vm.uiState.value.files.first { it.name == "Policy_Copy.pdf" }
-    assertThat(leaseItem.badge).isEqualTo(FileBadge("Due in 12d", FileBadgeKind.DEADLINE))
+    assertThat(leaseItem.badge).isEqualTo(FileBadge(InsightId("dl-1"), "Due in 12d", FileBadgeKind.DEADLINE))
     assertThat(leaseItem.dossierName).isEqualTo("Apartment")
-    assertThat(copyItem.badge).isEqualTo(FileBadge("Duplicate", FileBadgeKind.DUPLICATE))
+    assertThat(copyItem.badge).isEqualTo(FileBadge(InsightId("dup-1"), "Duplicate", FileBadgeKind.DUPLICATE))
   }
 
   @Test
@@ -1172,10 +1172,153 @@ class FilesViewModelTest {
       .isEqualTo("png bytes".length.toLong())
   }
 
+  @Test
+  fun deadlineInsightSheet_ignoreAndCalendarUpdateStatusRemoveBadgeAndResolveCallback() {
+    val leaseFile = File(storageRoot, "Download/Lease_2027.pdf").apply {
+      parentFile?.mkdirs()
+      writeText("lease")
+    }
+    val leaseId = DocumentId("Download/Lease_2027.pdf")
+    val deadlineId = InsightId("dl-sheet-1")
+    fakeInsights.insightsFlow.value = listOf(
+      Insight.Deadline(
+        id = deadlineId,
+        status = InsightStatus.NEW,
+        documentIds = listOf(leaseId),
+        createdAtEpochMillis = nowMillis,
+        title = "Lease renewal",
+        dueDateIso = "2027-01-01",
+        contextSnippet = "Sign before Jan 1",
+      ),
+    )
+
+    val vm = createViewModel()
+    vm.navigateToDirectory(leaseFile.parentFile!!)
+    settle()
+
+    val item = vm.uiState.value.files.first { it.name == "Lease_2027.pdf" }
+    vm.openInsightSheet(item)
+    val sheet = vm.uiState.value.activeInsightSheet as ActiveFileInsightSheet.Deadline
+    assertThat(sheet.title).isEqualTo("Lease renewal")
+    assertThat(sheet.contextSnippet).isEqualTo("Sign before Jan 1")
+
+    val resolved = mutableListOf<InsightId>()
+    vm.ignoreInsight(sheet.insightId, FileBadgeKind.DEADLINE) { resolved.addAll(it) }
+    settle()
+    assertThat(fakeInsights.statusUpdates).containsEntry(deadlineId, InsightStatus.DISMISSED)
+    assertThat(resolved).containsExactly(deadlineId)
+    assertThat(vm.uiState.value.activeInsightSheet).isNull()
+    assertThat(vm.uiState.value.files.first { it.name == "Lease_2027.pdf" }.badge).isNull()
+    assertThat((vm.uiState.value.snackbarEvent as FilesSnackbarEvent.Message).text).isEqualTo("Ignored reminder")
+
+    // Reopen as NEW and verify Add to calendar marks DONE and resolves notification.
+    fakeInsights.insightsFlow.value = fakeInsights.insightsFlow.value.map {
+      if (it is Insight.Deadline) it.copy(status = InsightStatus.NEW) else it
+    }
+    settle()
+    resolved.clear()
+    val refreshedItem = vm.uiState.value.files.first { it.name == "Lease_2027.pdf" }
+    vm.openInsightSheet(refreshedItem)
+    vm.markDeadlineAddedToCalendar(deadlineId) { resolved.addAll(it) }
+    settle()
+    assertThat(fakeInsights.statusUpdates[deadlineId]).isEqualTo(InsightStatus.DONE)
+    assertThat(resolved).containsExactly(deadlineId)
+    assertThat(vm.uiState.value.activeInsightSheet).isNull()
+  }
+
+  @Test
+  fun duplicateInsightSheet_supportsSubfolderLabelsOptionATrashAllUndoAndIgnore() {
+    val file2026 = File(storageRoot, "Documents/2026/Policy.pdf").apply {
+      parentFile?.mkdirs()
+      writeText("same-bytes-2026")
+    }
+    val file2025 = File(storageRoot, "Documents/2025/Policy.pdf").apply {
+      parentFile?.mkdirs()
+      writeText("same-bytes-2026")
+    }
+    val id2026 = DocumentId("Documents/2026/Policy.pdf")
+    val id2025 = DocumentId("Documents/2025/Policy.pdf")
+    val meta2026 = DocumentMetadata(id2026, "Policy.pdf", DocumentType.PDF, file2026.length(), nowMillis)
+    val meta2025 = DocumentMetadata(id2025, "Policy.pdf", DocumentType.PDF, file2025.length(), nowMillis - 10_000L)
+    val dupId = InsightId("dup-sheet-1")
+    fakeInsights.insightsFlow.value = listOf(
+      Insight.Duplicate(
+        id = dupId,
+        status = InsightStatus.NEW,
+        createdAtEpochMillis = nowMillis,
+        group = DuplicateGroup(
+          kind = DuplicateKind.EXACT,
+          suggestedKeepId = id2026,
+          members = listOf(meta2026, meta2025),
+        ),
+      ),
+    )
+
+    val vm = createViewModel()
+    vm.navigateToDirectory(file2025.parentFile!!)
+    settle()
+
+    val badgeItem = vm.uiState.value.files.first { it.name == "Policy.pdf" }
+    vm.openInsightSheet(badgeItem)
+    val initialSheet = vm.uiState.value.activeInsightSheet as ActiveFileInsightSheet.Duplicate
+    assertThat(initialSheet.members.map { it.sourceLabel }).containsExactly("Documents/2026", "Documents/2025")
+    assertThat(initialSheet.selectedCount).isEqualTo(1)
+    assertThat(initialSheet.allSelectedForTrash).isFalse()
+
+    // Option A: toggle the suggested keep copy too.
+    vm.toggleDuplicateSheetMember(id2026)
+    val allSelectedSheet = vm.uiState.value.activeInsightSheet as ActiveFileInsightSheet.Duplicate
+    assertThat(allSelectedSheet.allSelectedForTrash).isTrue()
+    assertThat(allSelectedSheet.selectedCount).isEqualTo(2)
+
+    val resolved = mutableListOf<InsightId>()
+    vm.trashDuplicateSheetSelection { resolved.addAll(it) }
+    settle()
+    assertThat(file2026.exists()).isFalse()
+    assertThat(file2025.exists()).isFalse()
+    assertThat(fakeInsights.statusUpdates[dupId]).isEqualTo(InsightStatus.DONE)
+    assertThat(resolved).containsExactly(dupId)
+
+    val undoEvent = vm.uiState.value.snackbarEvent as FilesSnackbarEvent.UndoTrash
+    assertThat(undoEvent.resolvedInsightIds).containsExactly(dupId)
+    vm.undoTrash(undoEvent.trashedItems, undoEvent.resolvedInsightIds)
+    settle()
+    assertThat(file2026.exists()).isTrue()
+    assertThat(file2025.exists()).isTrue()
+    assertThat(fakeInsights.statusUpdates[dupId]).isEqualTo(InsightStatus.SEEN)
+
+    // Verify Ignore dismisses group and removes badge.
+    resolved.clear()
+    vm.navigateToDirectory(file2025.parentFile!!)
+    settle()
+    vm.openInsightSheet(vm.uiState.value.files.first { it.name == "Policy.pdf" })
+    vm.ignoreInsight(dupId, FileBadgeKind.DUPLICATE) { resolved.addAll(it) }
+    settle()
+    assertThat(fakeInsights.statusUpdates[dupId]).isEqualTo(InsightStatus.DISMISSED)
+    assertThat(resolved).containsExactly(dupId)
+    assertThat(vm.uiState.value.files.first { it.name == "Policy.pdf" }.badge).isNull()
+  }
+
   private class FakeInsightRepository : InsightRepository {
     val insightsFlow = MutableStateFlow<List<Insight>>(emptyList())
+    val statusUpdates = mutableMapOf<InsightId, InsightStatus>()
     override fun observeInsights(includeDismissed: Boolean): Flow<List<Insight>> = insightsFlow
-    override suspend fun updateStatus(id: InsightId, status: InsightStatus) = Unit
+    override suspend fun updateStatus(id: InsightId, status: InsightStatus) {
+      statusUpdates[id] = status
+      insightsFlow.value = insightsFlow.value.map { insight ->
+        if (insight.id != id) {
+          insight
+        } else {
+          when (insight) {
+            is Insight.Deadline -> insight.copy(status = status)
+            is Insight.Duplicate -> insight.copy(status = status)
+            is Insight.StorageSavings -> insight.copy(status = status)
+            is Insight.VersionDiff -> insight.copy(status = status)
+            is Insight.Bill -> insight.copy(status = status)
+          }
+        }
+      }
+    }
     override suspend fun markNotified(id: InsightId, notifiedAtEpochMillis: Long) = Unit
   }
 
@@ -2657,7 +2800,7 @@ class FilesViewModelTest {
     override suspend fun trashDocument(id: DocumentId, nowEpochMillis: Long): TrashedDocument {
       onBeforeTrash?.invoke(id)
       val source = resolveFile(id)
-      val payload = File(trashDir, source.name)
+      val payload = uniqueFile(trashDir, source.name)
       val isDirectory = source.isDirectory
       val size = if (isDirectory) {
         source.walkTopDown().filter { it.isFile }.sumOf { it.length().coerceAtLeast(0L) }

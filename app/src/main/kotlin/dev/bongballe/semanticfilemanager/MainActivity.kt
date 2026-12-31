@@ -162,7 +162,8 @@ class MainActivity(
         notificationsEnabled = areNotificationsEnabled(context)
         resumeTick++
         if (granted) {
-          logcat(LogPriority.DEBUG) { "Ensuring periodic and MediaStore observer sync on resume" }
+          logcat(LogPriority.DEBUG) { "Ensuring immediate, periodic, and MediaStore observer sync on resume" }
+          workScheduler.enqueueImmediateSync()
           workScheduler.schedulePeriodicSync()
           workScheduler.ensureMediaStoreObserverScheduled()
         }
@@ -351,6 +352,7 @@ class MainActivity(
                         logcat(LogPriority.DEBUG) { "Navigating to Review & clean from Files" }
                         navigationState.navigate(AppRoute.Cleanup())
                       },
+                      onResolveInsights = insightNotificationPublisher::cancelNotifications,
                       reselectTick = filesReselectTick,
                       pendingNavigation = pendingFilesNavigation,
                       onConsumePendingNavigation = { pendingFilesNavigation = null },

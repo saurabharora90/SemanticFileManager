@@ -73,6 +73,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.bongballe.libs.base.openAddToCalendar
 import dev.bongballe.libs.design.SfmChipRow
 import dev.bongballe.libs.design.SfmFilterChip
 import dev.bongballe.libs.design.SfmFilterChipDefaults
@@ -81,6 +82,7 @@ import dev.bongballe.libs.design.SfmTopBar
 import dev.bongballe.libs.design.SfmTopBarDefaults
 import dev.bongballe.libs.design.rememberSfmBottomSheetState
 import dev.bongballe.libs.model.DocumentId
+import dev.bongballe.libs.model.InsightId
 import dev.zacsweers.metrox.viewmodel.metroViewModel
 import java.io.File
 import kotlin.math.roundToInt
@@ -103,6 +105,7 @@ fun FilesScreen(
   reselectTick: Int = 0,
   pendingNavigation: PendingFilesNavigation? = null,
   onConsumePendingNavigation: () -> Unit = {},
+  onResolveInsights: (Collection<InsightId>) -> Unit = {},
   viewModel: FilesViewModel = metroViewModel(),
 ) {
   val context = LocalContext.current
@@ -160,7 +163,7 @@ fun FilesScreen(
           duration = SnackbarDuration.Long,
         )
         if (result == SnackbarResult.ActionPerformed) {
-          viewModel.undoTrash(event.trashedItems)
+          viewModel.undoTrash(event.trashedItems, event.resolvedInsightIds)
         }
       }
     }
@@ -197,6 +200,7 @@ fun FilesScreen(
       if (uiState.isSelectionMode) viewModel.toggleSelection(item) else viewModel.startSelection(item)
     },
     onMoreClick = viewModel::openActionSheet,
+    onBadgeClick = viewModel::openInsightSheet,
     onClearSelection = viewModel::clearSelection,
     onToggleSelectAll = viewModel::selectAllVisible,
     onBatchShare = {
@@ -248,6 +252,31 @@ fun FilesScreen(
     onSheetRemoveFromDossier = viewModel::removeDocumentFromActiveDossier,
     onSheetDetails = viewModel::openDetailsDialog,
     onSheetTrash = viewModel::trashItem,
+    onSheetInsightClick = viewModel::openInsightSheet,
+    onDismissInsightSheet = viewModel::dismissInsightSheet,
+    onInsightOpenDocument = { docId ->
+      actionScope.launch {
+        val resolved = viewModel.resolveFile(docId)
+        if (!openFileNatively(context, resolved, viewModel.ioContext)) {
+          viewModel.showMessage("No app installed to open ${resolved.name}")
+        }
+      }
+    },
+    onInsightAddToCalendar = { sheet ->
+      val opened = openAddToCalendar(context, sheet.title, sheet.dueDateIso)
+      if (opened) {
+        viewModel.markDeadlineAddedToCalendar(sheet.insightId, onResolveInsights)
+      } else {
+        viewModel.showMessage("No calendar app available")
+      }
+    },
+    onInsightIgnore = { insightId, kind ->
+      viewModel.ignoreInsight(insightId, kind, onResolveInsights)
+    },
+    onInsightToggleDuplicateMember = viewModel::toggleDuplicateSheetMember,
+    onInsightTrashDuplicateSelection = {
+      viewModel.trashDuplicateSheetSelection(onResolveInsights)
+    },
     onRenameConfirm = viewModel::confirmRename,
     onRenameDismiss = viewModel::dismissRenameDialog,
     onDetailsDismiss = viewModel::dismissDetailsDialog,
@@ -323,6 +352,14 @@ internal fun FilesContent(
   onEmptyTrashConfirm: () -> Unit,
   onEmptyTrashDismiss: () -> Unit,
   modifier: Modifier = Modifier,
+  onBadgeClick: (FileEntryItem) -> Unit = {},
+  onSheetInsightClick: (FileEntryItem) -> Unit = {},
+  onDismissInsightSheet: () -> Unit = {},
+  onInsightOpenDocument: (DocumentId) -> Unit = {},
+  onInsightAddToCalendar: (ActiveFileInsightSheet.Deadline) -> Unit = {},
+  onInsightIgnore: (InsightId, FileBadgeKind) -> Unit = { _, _ -> },
+  onInsightToggleDuplicateMember: (DocumentId) -> Unit = {},
+  onInsightTrashDuplicateSelection: () -> Unit = {},
 ) {
   val activeDossier = state.activeDossier
   val allVisibleSelected = if (!state.isSelectionMode) {
@@ -376,6 +413,7 @@ internal fun FilesContent(
             onFileClick = onFileClick,
             onFileLongClick = onItemLongClick,
             onMoreClick = onMoreClick,
+            onBadgeClick = onBadgeClick,
             onClearSelection = onClearSelection,
             onToggleSelectAll = onToggleSelectAll,
             onAskAboutDossier = onAskAboutDossier,
@@ -402,6 +440,7 @@ internal fun FilesContent(
             onFileClick = onFileClick,
             onItemLongClick = onItemLongClick,
             onMoreClick = onMoreClick,
+            onBadgeClick = onBadgeClick,
             onClearSelection = onClearSelection,
             onToggleSelectAll = onToggleSelectAll,
             onTypeSelect = onTypeSelect,
@@ -468,6 +507,14 @@ internal fun FilesContent(
     onSheetRemoveFromDossier = onSheetRemoveFromDossier,
     onSheetDetails = onSheetDetails,
     onSheetTrash = onSheetTrash,
+    onSheetInsightClick = onSheetInsightClick,
+    onDismissInsightSheet = onDismissInsightSheet,
+    onInsightOpenDocument = onInsightOpenDocument,
+    onInsightAddToCalendar = onInsightAddToCalendar,
+    onInsightIgnore = onInsightIgnore,
+    onInsightToggleDuplicateMember = onInsightToggleDuplicateMember,
+    onInsightTrashDuplicateSelection = onInsightTrashDuplicateSelection,
+    onReviewReclaimable = onReviewReclaimable,
     onRenameConfirm = onRenameConfirm,
     onRenameDismiss = onRenameDismiss,
     onDetailsDismiss = onDetailsDismiss,
@@ -582,6 +629,7 @@ private fun FilesMainColumn(
   onDossierClick: (DossierCardUiModel) -> Unit,
   onEmptyTrashRequest: () -> Unit,
   onRestoreTrash: (TrashedEntryItem) -> Unit,
+  onBadgeClick: (FileEntryItem) -> Unit = {},
   sharedTransitionScope: SharedTransitionScope? = null,
   animatedVisibilityScope: AnimatedVisibilityScope? = null,
 ) {
@@ -773,6 +821,7 @@ private fun FilesMainColumn(
                 onFileClick = onFileClick,
                 onItemLongClick = onItemLongClick,
                 onMoreClick = onMoreClick,
+                onBadgeClick = onBadgeClick,
                 onSortSelect = onSortSelect,
                 listState = listState,
                 isLoading = state.isLoading,
@@ -805,6 +854,7 @@ private fun FilesMainColumn(
             onFileClick = onFileClick,
             onItemLongClick = onItemLongClick,
             onMoreClick = onMoreClick,
+            onBadgeClick = onBadgeClick,
             onSortSelect = onSortSelect,
             modifier = Modifier.fillMaxSize(),
           )
@@ -860,6 +910,14 @@ private fun FilesModalHosts(
   onSheetRemoveFromDossier: (FileEntryItem) -> Unit,
   onSheetDetails: (FileEntryItem) -> Unit,
   onSheetTrash: (FileEntryItem) -> Unit,
+  onSheetInsightClick: (FileEntryItem) -> Unit,
+  onDismissInsightSheet: () -> Unit,
+  onInsightOpenDocument: (DocumentId) -> Unit,
+  onInsightAddToCalendar: (ActiveFileInsightSheet.Deadline) -> Unit,
+  onInsightIgnore: (InsightId, FileBadgeKind) -> Unit,
+  onInsightToggleDuplicateMember: (DocumentId) -> Unit,
+  onInsightTrashDuplicateSelection: () -> Unit,
+  onReviewReclaimable: () -> Unit,
   onRenameConfirm: (FileEntryItem, String) -> Unit,
   onRenameDismiss: () -> Unit,
   onDetailsDismiss: () -> Unit,
@@ -895,7 +953,35 @@ private fun FilesModalHosts(
         } else {
           null
         },
+        onBadgeInsightClick = if (item.badge != null) {
+          { dismissThen { onSheetInsightClick(item) } }
+        } else {
+          null
+        },
       )
+    }
+  }
+
+  state.activeInsightSheet?.let { sheet ->
+    val sheetState = rememberSfmBottomSheetState()
+    val dismissThen = rememberSheetDismissRunner(sheet.insightId.value, sheetState)
+    SfmModalBottomSheet(onDismissRequest = onDismissInsightSheet, sheetState = sheetState) {
+      when (sheet) {
+        is ActiveFileInsightSheet.Deadline -> FileDeadlineInsightSheetContent(
+          sheet = sheet,
+          onOpenFile = { onInsightOpenDocument(sheet.documentId) },
+          onAddToCalendar = { dismissThen { onInsightAddToCalendar(sheet) } },
+          onIgnore = { dismissThen { onInsightIgnore(sheet.insightId, FileBadgeKind.DEADLINE) } },
+        )
+        is ActiveFileInsightSheet.Duplicate -> FileDuplicateInsightSheetContent(
+          sheet = sheet,
+          onToggleMember = onInsightToggleDuplicateMember,
+          onOpenMember = onInsightOpenDocument,
+          onIgnore = { dismissThen { onInsightIgnore(sheet.insightId, FileBadgeKind.DUPLICATE) } },
+          onMoveSelectedToTrash = { dismissThen(onInsightTrashDuplicateSelection) },
+          onOpenReviewAndClean = { dismissThen(onReviewReclaimable) },
+        )
+      }
     }
   }
 
@@ -1107,6 +1193,7 @@ private fun TypesLensSection(
   onMoreClick: (FileEntryItem) -> Unit,
   onSortSelect: (FilesSortOrder) -> Unit,
   modifier: Modifier = Modifier,
+  onBadgeClick: (FileEntryItem) -> Unit = {},
   summaryListState: LazyListState = rememberLazyListState(),
   filesListState: LazyListState = rememberLazyListState(),
 ) {
@@ -1175,6 +1262,7 @@ private fun TypesLensSection(
           onFileClick = onFileClick,
           onItemLongClick = onItemLongClick,
           onMoreClick = onMoreClick,
+          onBadgeClick = onBadgeClick,
           onSortSelect = onSortSelect,
           listState = filesListState,
           isLoading = state.isLoadingTypeFiles,

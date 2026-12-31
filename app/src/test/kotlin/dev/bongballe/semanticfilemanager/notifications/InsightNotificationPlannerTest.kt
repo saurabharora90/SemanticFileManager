@@ -214,7 +214,83 @@ class InsightNotificationPlannerTest {
       nowEpochMillis = nowEpochMillis,
       zoneId = zoneId,
     ).single() as PlannedNotification.SingleDuplicate
-    assertThat(planned.body).startsWith("primary_lease.pdf · ")
+    assertThat(planned.title).isEqualTo("Duplicate of primary_lease.pdf")
+    assertThat(planned.body).isEqualTo("random_copy.pdf in Downloads matches Documents · Save 2.9 MB")
+  }
+
+  @Test
+  fun duplicates_formatSameNameSubfoldersMultiCopyAndBatchedBodies() {
+    val policyDocs = DocumentMetadata(
+      id = DocumentId("Documents/policy.pdf"),
+      displayName = "policy.pdf",
+      type = DocumentType.PDF,
+      sizeBytes = 2_000_000L,
+      lastModifiedEpochMillis = nowEpochMillis,
+    )
+    val policyDownloads = policyDocs.copy(id = DocumentId("Download/policy.pdf"))
+    val sameNamePlanned = InsightNotificationPlanner.plan(
+      insights = listOf(
+        Insight.Duplicate(
+          id = InsightId("dup:same-name"),
+          status = InsightStatus.NEW,
+          createdAtEpochMillis = nowEpochMillis,
+          group = DuplicateGroup(DuplicateKind.EXACT, policyDocs.id, listOf(policyDocs, policyDownloads)),
+        ),
+      ),
+      preferences = UserPreferences(),
+      nowEpochMillis = nowEpochMillis,
+      zoneId = zoneId,
+    ).single() as PlannedNotification.SingleDuplicate
+    assertThat(sameNamePlanned.title).isEqualTo("Duplicate of policy.pdf")
+    assertThat(sameNamePlanned.body).isEqualTo("Copy in Downloads matches Documents · Save 1.9 MB")
+
+    val sub2025 = policyDocs.copy(id = DocumentId("Documents/2025/policy.pdf"))
+    val sub2026 = policyDocs.copy(id = DocumentId("Documents/2026/policy.pdf"))
+    val subfolderPlanned = InsightNotificationPlanner.plan(
+      insights = listOf(
+        Insight.Duplicate(
+          id = InsightId("dup:sub"),
+          status = InsightStatus.NEW,
+          createdAtEpochMillis = nowEpochMillis,
+          group = DuplicateGroup(DuplicateKind.EXACT, sub2025.id, listOf(sub2025, sub2026)),
+        ),
+      ),
+      preferences = UserPreferences(),
+      nowEpochMillis = nowEpochMillis,
+      zoneId = zoneId,
+    ).single() as PlannedNotification.SingleDuplicate
+    assertThat(subfolderPlanned.title).isEqualTo("Duplicate of policy.pdf")
+    assertThat(subfolderPlanned.body).isEqualTo("Copy in Documents/2026 matches Documents/2025 · Save 1.9 MB")
+
+    val copyWa = policyDocs.copy(
+      id = DocumentId("Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents/policy.pdf"),
+      lastModifiedEpochMillis = nowEpochMillis + 5_000L,
+    )
+    val threeCopyPlanned = InsightNotificationPlanner.plan(
+      insights = listOf(
+        Insight.Duplicate(
+          id = InsightId("dup:3"),
+          status = InsightStatus.NEW,
+          createdAtEpochMillis = nowEpochMillis,
+          group = DuplicateGroup(DuplicateKind.EXACT, policyDocs.id, listOf(policyDocs, policyDownloads, copyWa)),
+        ),
+      ),
+      preferences = UserPreferences(),
+      nowEpochMillis = nowEpochMillis,
+      zoneId = zoneId,
+    ).single() as PlannedNotification.SingleDuplicate
+    assertThat(threeCopyPlanned.body).isEqualTo("2 extra copies (including WhatsApp) match Documents · Save 3.8 MB")
+
+    val dupBig = duplicate("dup:big", "BigPolicy.pdf", 4_000_000L)
+    val dupSmall = duplicate("dup:small", "Note.pdf", 1_000_000L)
+    val batched = InsightNotificationPlanner.plan(
+      insights = listOf(dupSmall, dupBig),
+      preferences = UserPreferences(),
+      nowEpochMillis = nowEpochMillis,
+      zoneId = zoneId,
+    ).single() as PlannedNotification.BatchedDuplicates
+    assertThat(batched.title).isEqualTo("2 duplicate groups found")
+    assertThat(batched.body).isEqualTo("Including BigPolicy.pdf · Free up 4.8 MB")
   }
 
   @Test
