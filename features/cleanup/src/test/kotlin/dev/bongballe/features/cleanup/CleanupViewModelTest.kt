@@ -77,13 +77,17 @@ class CleanupViewModelTest {
     assertThat(state.selectedBytes).isEqualTo(4_800_000L)
     assertThat(state.largeFiles.single().isSelectedForTrash).isFalse()
 
-    // Swapping keep copy and guarding against trashing the last remaining copy.
+    // Option A allows selecting all copies in a group without blocking on the last copy.
     vm.toggleDuplicateMemberForTrash(sampleDuplicateInsight.id, docKeep.id)
-    assertThat(vm.uiState.value.snackbarQueue.firstOrNull()).isInstanceOf(CleanupSnackbarEvent.Message::class.java)
+    assertThat(vm.uiState.value.snackbarQueue).isEmpty()
+    assertThat(vm.uiState.value.duplicateGroups.single().allSelectedForTrash).isTrue()
+    assertThat(vm.uiState.value.selectedCount).isEqualTo(3)
+    assertThat(vm.uiState.value.selectedBytes).isEqualTo(docKeep.sizeBytes + docCopyA.sizeBytes + docCopyB.sizeBytes)
 
+    // Unchecking docCopyA keeps that copy and clears the all-selected state.
     vm.toggleDuplicateMemberForTrash(sampleDuplicateInsight.id, docCopyA.id)
-    vm.toggleDuplicateMemberForTrash(sampleDuplicateInsight.id, docKeep.id)
     val members = vm.uiState.value.duplicateGroups.single().members
+    assertThat(vm.uiState.value.duplicateGroups.single().allSelectedForTrash).isFalse()
     assertThat(members.first { it.documentId == docKeep.id }.isSelectedForTrash).isTrue()
     assertThat(members.first { it.documentId == docCopyA.id }.isSelectedForTrash).isFalse()
 
@@ -251,6 +255,34 @@ class CleanupViewModelTest {
     advanceUntilIdle()
 
     assertThat(vm.uiState.value.duplicateGroups.single().rationale).isEqualTo("Identical file in 2 folders")
+    assertThat(vm.uiState.value.duplicateGroups.single().members.map { it.sourceLabel })
+      .containsExactly("Documents/2025", "Documents/2026")
+  }
+
+  @Test
+  fun trashAllCopiesInDuplicateGroup_movesAllMarksDoneAndUndoRestoresAllAndReopensInsight() = runTest(testDispatcher) {
+    val insightRepo = FakeInsightRepository(listOf(sampleDuplicateInsight))
+    val fileStorage = FakeFileStorageRepository()
+    val resolved = mutableListOf<InsightId>()
+    val vm = createViewModel(insightRepo = insightRepo, fileStorage = fileStorage)
+    advanceUntilIdle()
+
+    vm.toggleDuplicateMemberForTrash(sampleDuplicateInsight.id, docKeep.id)
+    assertThat(vm.uiState.value.duplicateGroups.single().allSelectedForTrash).isTrue()
+
+    vm.moveSelectedToTrash(onResolved = { resolved.addAll(it) })
+    advanceUntilIdle()
+
+    assertThat(fileStorage.trashedIds).containsExactly(docKeep.id, docCopyA.id, docCopyB.id)
+    assertThat(insightRepo.statusById[sampleDuplicateInsight.id]).isEqualTo(InsightStatus.DONE)
+    assertThat(resolved).containsExactly(sampleDuplicateInsight.id)
+
+    val undoEvent = vm.uiState.value.snackbarQueue.first() as CleanupSnackbarEvent.UndoTrash
+    vm.undoTrash(undoEvent.trashedItems, undoEvent.resolvedInsightIds)
+    advanceUntilIdle()
+
+    assertThat(fileStorage.restoredIds).containsExactly(docKeep.id, docCopyA.id, docCopyB.id)
+    assertThat(insightRepo.statusById[sampleDuplicateInsight.id]).isEqualTo(InsightStatus.SEEN)
   }
 
   private fun createViewModel(

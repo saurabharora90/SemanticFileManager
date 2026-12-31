@@ -9,6 +9,7 @@ import dev.bongballe.data.index.IndexSyncTrigger
 import dev.bongballe.data.index.InsightRepository
 import dev.bongballe.libs.base.DispatcherType
 import dev.bongballe.libs.base.deriveSourceLabel
+import dev.bongballe.libs.base.formatDuplicateLocationLabels
 import dev.bongballe.libs.base.qualifier.WithDispatcherType
 import dev.bongballe.libs.base.qualifier.WithScope
 import dev.bongballe.libs.model.DocumentId
@@ -120,12 +121,7 @@ class CleanupViewModel internal constructor(
               .toSet()
             mutableInitialized.add(insight.id)
           } else {
-            val retained = mutableSelections[insight.id].orEmpty().intersect(validMemberIds)
-            mutableSelections[insight.id] = if (retained.size >= validMemberIds.size) {
-              validMemberIds - insight.group.suggestedKeepId
-            } else {
-              retained
-            }
+            mutableSelections[insight.id] = mutableSelections[insight.id].orEmpty().intersect(validMemberIds)
           }
         }
         initializedGroups = mutableInitialized
@@ -198,19 +194,15 @@ class CleanupViewModel internal constructor(
       val selectedForGroup = duplicateSelections[insight.id]
         .orEmpty()
         .intersect(sortedMembers.map { it.id }.toSet())
-      val normalizedSelection = if (selectedForGroup.size >= sortedMembers.size) {
-        selectedForGroup - effectiveKeepId
-      } else {
-        selectedForGroup
-      }
+      val locationLabels = formatDuplicateLocationLabels(sortedMembers.map { it.id.relativePath })
       val members = sortedMembers.map { meta ->
         CleanupMemberUiModel(
           documentId = meta.id,
           displayName = meta.displayName,
           type = meta.type,
           sizeBytes = meta.sizeBytes,
-          sourceLabel = deriveSourceLabel(meta.id.relativePath),
-          isSelectedForTrash = meta.id in normalizedSelection,
+          sourceLabel = locationLabels[meta.id.relativePath] ?: deriveSourceLabel(meta.id.relativePath),
+          isSelectedForTrash = meta.id in selectedForGroup,
           isSuggestedKeep = meta.id == effectiveKeepId,
         )
       }
@@ -268,10 +260,6 @@ class CleanupViewModel internal constructor(
     val nextSelected = if (documentId in currentSelected) {
       currentSelected - documentId
     } else {
-      if (currentSelected.size + 1 >= visibleMemberIds.size) {
-        showMessage("Keep at least one copy of this file.")
-        return
-      }
       currentSelected + documentId
     }
     duplicateSelections = duplicateSelections + (insightId to nextSelected)

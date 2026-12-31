@@ -11,6 +11,7 @@ import dev.bongballe.data.index.InsightRepository
 import dev.bongballe.libs.base.DispatcherType
 import dev.bongballe.libs.base.deriveSourceLabel
 import dev.bongballe.libs.base.formatDueDateMonthDay
+import dev.bongballe.libs.base.formatDuplicateLocationLabels
 import dev.bongballe.libs.base.formatRelativeDuePhrase
 import dev.bongballe.libs.base.qualifier.WithDispatcherType
 import dev.bongballe.libs.base.qualifier.WithScope
@@ -244,15 +245,44 @@ class NowViewModel internal constructor(
     val activeDuplicates = insights
       .filterIsInstance<Insight.Duplicate>()
       .filter { it.status != InsightStatus.DONE && it.status != InsightStatus.DISMISSED }
+      .sortedWith(compareByDescending<Insight.Duplicate> { it.group.reclaimableBytes }.thenBy { it.id.value })
     val liveReclaimableBytes = activeDuplicates.sumOf { it.group.reclaimableBytes }
     val liveDuplicateGroupCount = activeDuplicates.size
     val staleFileCount = savingsInsight?.staleFileCount ?: 0
     if (liveReclaimableBytes <= 0L && staleFileCount <= 0) return null
+
+    val topDuplicate = activeDuplicates.firstOrNull()
+    val topDuplicateKeep = topDuplicate?.let { dup ->
+      dup.group.members.firstOrNull { it.id == dup.group.suggestedKeepId } ?: dup.group.members.first()
+    }
+    val topDuplicateLocations = topDuplicate?.let { dup ->
+      val keep = topDuplicateKeep ?: dup.group.members.first()
+      val newestCopy = dup.group.members
+        .filter { it.id != keep.id }
+        .maxByOrNull { it.lastModifiedEpochMillis }
+      val locationLabels = formatDuplicateLocationLabels(dup.group.members.map { it.id.relativePath })
+      val keepLoc = locationLabels[keep.id.relativePath] ?: deriveSourceLabel(keep.id.relativePath)
+      val copyLoc = newestCopy?.let { locationLabels[it.id.relativePath] ?: deriveSourceLabel(it.id.relativePath) }
+      val baseLoc = if (copyLoc != null && copyLoc != keepLoc) {
+        "$copyLoc & $keepLoc"
+      } else {
+        "${dup.group.members.size} copies in $keepLoc"
+      }
+      if (activeDuplicates.size > 1) {
+        "$baseLoc · +${activeDuplicates.size - 1} more"
+      } else {
+        baseLoc
+      }
+    }
+
     return NowStorageSavingsUiModel(
       insightId = savingsInsight?.id ?: InsightId(FALLBACK_SAVINGS_INSIGHT_ID),
       reclaimableBytes = liveReclaimableBytes,
       duplicateGroupCount = liveDuplicateGroupCount,
       staleFileCount = staleFileCount,
+      topDuplicateFileName = topDuplicateKeep?.displayName,
+      topDuplicateLocations = topDuplicateLocations,
+      topDuplicateType = topDuplicateKeep?.type,
     )
   }
 
@@ -267,7 +297,7 @@ class NowViewModel internal constructor(
         onResolved(listOf(insightId))
         logcat(LOG_TAG, LogPriority.INFO) { "Dismissed deadline insight: id=${insightId.value}" }
       }.await()
-      showMessage("Dismissed reminder")
+      showMessage("Ignored reminder")
     }
   }
 

@@ -60,6 +60,9 @@ class NowScreenScreenshotTest {
         reclaimableBytes = 64L * 1_024L * 1_024L,
         duplicateGroupCount = 3,
         staleFileCount = 2,
+        topDuplicateFileName = "StateFarm_Policy_2026.pdf",
+        topDuplicateLocations = "WhatsApp & Documents · +2 more",
+        topDuplicateType = DocumentType.PDF,
       ),
       dossiers = listOf(
         NowDossierCardUiModel(

@@ -84,6 +84,36 @@ class CleanupUiTest {
   }
 
   @Test
+  fun cleanupScreen_showsAllCopiesTrashNoticeOnlyWhenAllMembersSelected() {
+    val allCheckedState = samplePopulatedState().let { state ->
+      state.copy(
+        duplicateGroups = state.duplicateGroups.mapIndexed { idx, group ->
+          if (idx == 0) {
+            group.copy(members = group.members.map { it.copy(isSelectedForTrash = true) })
+          } else {
+            group
+          }
+        },
+      )
+    }
+
+    composeTestRule.setContentWithTheme {
+      CleanupScreenContent(
+        uiState = allCheckedState,
+        onBack = {},
+        onSelectFilter = {},
+        onToggleDuplicateMember = { _, _ -> },
+        onToggleLargeFile = {},
+        onOpenDocument = {},
+        onIgnoreDuplicateGroup = {},
+        onMoveSelectedToTrash = {},
+      )
+    }
+
+    composeTestRule.onNodeWithText("All copies will move to Trash (always undoable)").assertIsDisplayed()
+  }
+
+  @Test
   fun cleanupScreen_focusScrollWaitsUntilLoadedIsTrue() {
     val groups = (0 until 8).map { index ->
       val nameKeep = "Document_${index}_Keep.pdf"
