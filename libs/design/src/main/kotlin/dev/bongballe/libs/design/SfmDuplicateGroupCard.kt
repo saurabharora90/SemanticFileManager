@@ -31,6 +31,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.contentColorFor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -102,8 +103,10 @@ fun SfmDuplicateGroupCard(
         if (footerTransitionState != null) {
           val latestFooterNotice by rememberUpdatedState(footerNotice)
           val targetVisible = footerNotice != null
-          if (footerTransitionState.targetState != targetVisible) {
-            footerTransitionState.targetState = targetVisible
+          SideEffect {
+            if (footerTransitionState.targetState != targetVisible) {
+              footerTransitionState.targetState = targetVisible
+            }
           }
           AnimatedVisibility(
             visibleState = footerTransitionState,
@@ -266,8 +269,10 @@ object SfmDuplicateGroupCardDefaults {
         } else {
           val transitionState = keepGate.transitionState
             ?: MutableTransitionState(keepGate.initialKept).also { keepGate.transitionState = it }
-          if (transitionState.targetState != isKept) {
-            transitionState.targetState = isKept
+          SideEffect {
+            if (transitionState.targetState != isKept) {
+              transitionState.targetState = isKept
+            }
           }
           val transition = rememberTransition(transitionState, label = "duplicateMemberActionToggle")
           transition.AnimatedContent(

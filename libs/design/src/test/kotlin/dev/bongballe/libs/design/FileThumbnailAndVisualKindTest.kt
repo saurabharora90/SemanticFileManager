@@ -386,4 +386,24 @@ class FileThumbnailAndVisualKindTest {
       val result = fetcher.fetch()
       assertThat(result).isInstanceOf(coil3.fetch.ImageFetchResult::class.java)
     }
+
+  @Test
+  fun resolveTargetSizePx_snapsToCompactDefaultAndMaxTiers() {
+    val context = org.robolectric.RuntimeEnvironment.getApplication()
+    fun resolve(size: coil3.size.Size): Int =
+      FileThumbnailFetcher.resolveTargetSizePx(coil3.request.Options(context = context, size = size))
+
+    assertThat(resolve(coil3.size.Size(coil3.size.Dimension(120), coil3.size.Dimension(120))))
+      .isEqualTo(FileThumbnailFetcher.COMPACT_THUMBNAIL_PX)
+    assertThat(resolve(coil3.size.Size(coil3.size.Dimension(160), coil3.size.Dimension(160))))
+      .isEqualTo(FileThumbnailFetcher.COMPACT_THUMBNAIL_PX)
+    assertThat(resolve(coil3.size.Size(coil3.size.Dimension(161), coil3.size.Dimension(120))))
+      .isEqualTo(FileThumbnailFetcher.DEFAULT_THUMBNAIL_PX)
+    assertThat(resolve(coil3.size.Size(coil3.size.Dimension(256), coil3.size.Dimension(256))))
+      .isEqualTo(FileThumbnailFetcher.DEFAULT_THUMBNAIL_PX)
+    assertThat(resolve(coil3.size.Size(coil3.size.Dimension(300), coil3.size.Dimension(120))))
+      .isEqualTo(FileThumbnailFetcher.MAX_THUMBNAIL_PX)
+    assertThat(resolve(coil3.size.Size.ORIGINAL))
+      .isEqualTo(FileThumbnailFetcher.DEFAULT_THUMBNAIL_PX)
+  }
 }

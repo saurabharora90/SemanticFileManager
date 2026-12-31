@@ -8,9 +8,10 @@ import logcat.LogPriority
 import logcat.logcat
 
 /**
- * Thread-safe bounded rolling frame metrics tracker for debug builds. Records per-frame UI vs GPU
- * stage timings from [FrameMetrics] plus per-route jank counters so shake-to-report bug reports
- * include actionable rendering telemetry without adding any runtime dependencies.
+ * Thread-safe bounded rolling frame metrics tracker for debug builds. Records per-frame main-thread
+ * delay, UI, RenderThread, and GPU stage timings from [FrameMetrics] plus per-route jank counters
+ * so shake-to-report bug reports include actionable rendering telemetry without adding any runtime
+ * dependencies.
  */
 internal class FrameMetricsTracker(
   private val windowSize: Int = DEFAULT_WINDOW_SIZE,
@@ -26,7 +27,9 @@ internal class FrameMetricsTracker(
 
   private val lock = Any()
   private val totalNsWindow = LongArray(windowSize)
+  private val delayNsWindow = LongArray(windowSize)
   private val uiNsWindow = LongArray(windowSize)
+  private val rtNsWindow = LongArray(windowSize)
   private val gpuNsWindow = LongArray(windowSize)
   private var writeIndex = 0
   private var windowCount = 0
@@ -47,23 +50,27 @@ internal class FrameMetricsTracker(
     val totalNs = frameMetrics.getMetric(FrameMetrics.TOTAL_DURATION)
     if (totalNs <= 0L) return
     val deadlineNs = frameMetrics.getMetric(FrameMetrics.DEADLINE)
+    val delayNs = frameMetrics.getMetric(FrameMetrics.UNKNOWN_DELAY_DURATION).coerceAtLeast(0L)
     val uiNs =
       frameMetrics.getMetric(FrameMetrics.INPUT_HANDLING_DURATION).coerceAtLeast(0L) +
         frameMetrics.getMetric(FrameMetrics.ANIMATION_DURATION).coerceAtLeast(0L) +
         frameMetrics.getMetric(FrameMetrics.LAYOUT_MEASURE_DURATION).coerceAtLeast(0L) +
         frameMetrics.getMetric(FrameMetrics.DRAW_DURATION).coerceAtLeast(0L)
-    val gpuNs =
+    val rtNs =
       frameMetrics.getMetric(FrameMetrics.SYNC_DURATION).coerceAtLeast(0L) +
         frameMetrics.getMetric(FrameMetrics.COMMAND_ISSUE_DURATION).coerceAtLeast(0L) +
         frameMetrics.getMetric(FrameMetrics.SWAP_BUFFERS_DURATION).coerceAtLeast(0L)
+    val gpuNs = frameMetrics.getMetric(FrameMetrics.GPU_DURATION).coerceAtLeast(0L)
 
     recordSample(
       totalNs = totalNs,
       deadlineNs = deadlineNs,
       uiNs = uiNs,
-      gpuNs = gpuNs,
+      rtNs = rtNs,
       droppedFrames = droppedFrames,
       route = route,
+      delayNs = delayNs,
+      gpuNs = gpuNs,
       nowMillis = clockMillis(),
     )
   }
@@ -72,13 +79,17 @@ internal class FrameMetricsTracker(
     totalNs: Long,
     deadlineNs: Long,
     uiNs: Long,
-    gpuNs: Long,
+    rtNs: Long,
     droppedFrames: Int,
     route: String?,
+    delayNs: Long = 0L,
+    gpuNs: Long = 0L,
     nowMillis: Long = clockMillis(),
   ) {
     if (totalNs <= 0L) return
+    val safeDelayNs = delayNs.coerceAtLeast(0L)
     val safeUiNs = uiNs.coerceAtLeast(0L)
+    val safeRtNs = rtNs.coerceAtLeast(0L)
     val safeGpuNs = gpuNs.coerceAtLeast(0L)
     val safeDropped = droppedFrames.coerceAtLeast(0)
     val isJanky = deadlineNs > 0L && totalNs > deadlineNs
@@ -89,7 +100,9 @@ internal class FrameMetricsTracker(
     var warnMessage: String? = null
     synchronized(lock) {
       totalNsWindow[writeIndex] = totalNs
+      delayNsWindow[writeIndex] = safeDelayNs
       uiNsWindow[writeIndex] = safeUiNs
+      rtNsWindow[writeIndex] = safeRtNs
       gpuNsWindow[writeIndex] = safeGpuNs
       writeIndex = (writeIndex + 1) % windowSize
       if (windowCount < windowSize) windowCount++
@@ -109,7 +122,8 @@ internal class FrameMetricsTracker(
 
       if (isSevere && (lastWarnLogMillis == Long.MIN_VALUE || nowMillis - lastWarnLogMillis >= WARN_LOG_INTERVAL_MS)) {
         lastWarnLogMillis = nowMillis
-        warnMessage = "Severe frame on $routeKey: total=${formatMs(totalNs)}ms, ui=${formatMs(safeUiNs)}ms, " +
+        warnMessage = "Severe frame on $routeKey: total=${formatMs(totalNs)}ms, " +
+          "delay=${formatMs(safeDelayNs)}ms, ui=${formatMs(safeUiNs)}ms, rt=${formatMs(safeRtNs)}ms, " +
           "gpu=${formatMs(safeGpuNs)}ms, deadline=${formatMs(deadlineNs.coerceAtLeast(0L))}ms, dropped=$safeDropped"
       }
     }
@@ -122,11 +136,15 @@ internal class FrameMetricsTracker(
     val snapshot = synchronized(lock) {
       val count = windowCount
       val totals = LongArray(count)
+      val delays = LongArray(count)
       val uis = LongArray(count)
+      val rts = LongArray(count)
       val gpus = LongArray(count)
       for (i in 0 until count) {
         totals[i] = totalNsWindow[i]
+        delays[i] = delayNsWindow[i]
         uis[i] = uiNsWindow[i]
+        rts[i] = rtNsWindow[i]
         gpus[i] = gpuNsWindow[i]
       }
       val routes = routeStats.entries.map { (name, stats) ->
@@ -146,7 +164,9 @@ internal class FrameMetricsTracker(
         frozenFrames = frozenFrames,
         droppedFrames = totalDroppedFrames,
         totals = totals,
+        delays = delays,
         uis = uis,
+        rts = rts,
         gpus = gpus,
         routes = routes,
       )
@@ -164,15 +184,25 @@ internal class FrameMetricsTracker(
             "frozen(>=700ms)=${snapshot.frozenFrames}, dropped=${snapshot.droppedFrames}",
         )
         snapshot.totals.sort()
+        snapshot.delays.sort()
         snapshot.uis.sort()
+        snapshot.rts.sort()
         snapshot.gpus.sort()
         appendLine(
           "Recent window (${snapshot.totals.size} frames) totalMs: " +
             formatPercentiles(snapshot.totals),
         )
         appendLine(
+          "Recent window (${snapshot.delays.size} frames) delayMs: " +
+            formatPercentiles(snapshot.delays),
+        )
+        appendLine(
           "Recent window (${snapshot.uis.size} frames) uiMs: " +
             formatPercentiles(snapshot.uis),
+        )
+        appendLine(
+          "Recent window (${snapshot.rts.size} frames) rtMs: " +
+            formatPercentiles(snapshot.rts),
         )
         appendLine(
           "Recent window (${snapshot.gpus.size} frames) gpuMs: " +
@@ -240,7 +270,9 @@ internal class FrameMetricsTracker(
     val frozenFrames: Long,
     val droppedFrames: Long,
     val totals: LongArray,
+    val delays: LongArray,
     val uis: LongArray,
+    val rts: LongArray,
     val gpus: LongArray,
     val routes: List<RouteSnapshot>,
   )

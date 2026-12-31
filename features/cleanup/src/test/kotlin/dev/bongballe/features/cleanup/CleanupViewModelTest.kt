@@ -24,7 +24,9 @@ import dev.bongballe.libs.model.InsightStatus
 import dev.bongballe.libs.model.TrashedDocument
 import dev.bongballe.libs.model.UserPreferences
 import java.io.File
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -472,12 +474,114 @@ class CleanupViewModelTest {
       .isSameInstanceAs(largeBBefore)
   }
 
+  @Test
+  fun setFocusInsightId_duringInFlightInitialRebuild_stillResetsNonMatchingFilterOnPublish() = runTest(testDispatcher) {
+    val queueingDispatcher = QueueingDispatcher()
+    val insightRepo = FakeInsightRepository(listOf(sampleDuplicateInsight, sampleExactInsight))
+    val vm = createViewModel(
+      insightRepo = insightRepo,
+      defaultDispatcher = queueingDispatcher,
+    )
+
+    testDispatcher.scheduler.runCurrent()
+    assertThat(queueingDispatcher.pendingCount).isGreaterThan(0)
+    assertThat(vm.uiState.value.loaded).isFalse()
+
+    vm.selectFilter(CleanupFilter.Exact)
+    vm.setFocusInsightId(sampleDuplicateInsight.id.value)
+
+    queueingDispatcher.drainAll()
+    advanceUntilIdle()
+
+    val state = vm.uiState.value
+    assertThat(state.loaded).isTrue()
+    assertThat(state.activeFilter).isEqualTo(CleanupFilter.All)
+    assertThat(state.duplicateGroups.first { it.insightId == sampleDuplicateInsight.id }.isHighlighted).isTrue()
+  }
+
+  @Test
+  fun inFlightRebuild_dropsStaleGenerationAndPreservesInterleavedTogglesAndFocus() = runTest(testDispatcher) {
+    val largeB = sampleLargeFile.copy(
+      id = DocumentId("Download/Archive_2024.zip"),
+      displayName = "Archive_2024.zip",
+    )
+    val queueingDispatcher = QueueingDispatcher()
+    val insightRepo = FakeInsightRepository(listOf(sampleExactInsight))
+    val cleanupRepo = FakeCleanupRepository(listOf(sampleLargeFile))
+    val indexer = FakeDocumentIndexer()
+    val vm = createViewModel(
+      insightRepo = insightRepo,
+      cleanupRepo = cleanupRepo,
+      indexer = indexer,
+      defaultDispatcher = queueingDispatcher,
+    )
+
+    testDispatcher.scheduler.runCurrent()
+    queueingDispatcher.drainAll()
+    advanceUntilIdle()
+    assertThat(vm.uiState.value.loaded).isTrue()
+
+    // Queue rebuild generation A (adds largeB).
+    cleanupRepo.largeFiles = listOf(sampleLargeFile, largeB)
+    indexer.emitProgress(IndexProgress.Completed(indexedCount = 0, skippedCount = 0, removedCount = 0))
+    testDispatcher.scheduler.runCurrent()
+
+    // Queue rebuild generation B (adds sampleSimilarInsight).
+    insightRepo.setInsights(listOf(sampleExactInsight, sampleSimilarInsight))
+    testDispatcher.scheduler.runCurrent()
+    assertThat(queueingDispatcher.pendingCount).isEqualTo(2)
+
+    // Interleave toggles, filter selection, and focus while both rebuilds are in flight.
+    vm.toggleDuplicateMemberForTrash(sampleExactInsight.id, exactA.id)
+    vm.toggleLargeFileForTrash(sampleLargeFile.id)
+    vm.selectFilter(CleanupFilter.Exact)
+    vm.setFocusInsightId(sampleSimilarInsight.id.value)
+
+    // Complete generation B first.
+    queueingDispatcher.runLast()
+    testDispatcher.scheduler.runCurrent()
+
+    val afterGenB = vm.uiState.value
+    assertThat(afterGenB.duplicateGroups.map { it.insightId })
+      .containsExactly(sampleExactInsight.id, sampleSimilarInsight.id)
+    assertThat(afterGenB.largeFiles.map { it.documentId })
+      .containsExactly(sampleLargeFile.id, largeB.id)
+    assertThat(
+      afterGenB.duplicateGroups
+        .first { it.insightId == sampleExactInsight.id }
+        .members
+        .first { it.documentId == exactA.id }
+        .isSelectedForTrash,
+    ).isTrue()
+    assertThat(afterGenB.largeFiles.first { it.documentId == sampleLargeFile.id }.isSelectedForTrash).isTrue()
+    assertThat(afterGenB.activeFilter).isEqualTo(CleanupFilter.All)
+    assertThat(afterGenB.duplicateGroups.first { it.insightId == sampleSimilarInsight.id }.isHighlighted).isTrue()
+
+    // Complete stale generation A second; it must be dropped without overwriting state.
+    queueingDispatcher.runNext()
+    testDispatcher.scheduler.runCurrent()
+
+    val afterStaleGenA = vm.uiState.value
+    assertThat(afterStaleGenA.duplicateGroups.map { it.insightId })
+      .containsExactly(sampleExactInsight.id, sampleSimilarInsight.id)
+    assertThat(
+      afterStaleGenA.duplicateGroups
+        .first { it.insightId == sampleExactInsight.id }
+        .members
+        .first { it.documentId == exactA.id }
+        .isSelectedForTrash,
+    ).isTrue()
+    assertThat(afterStaleGenA.largeFiles.first { it.documentId == sampleLargeFile.id }.isSelectedForTrash).isTrue()
+    assertThat(afterStaleGenA.activeFilter).isEqualTo(CleanupFilter.All)
+  }
+
   private fun createViewModel(
     insightRepo: FakeInsightRepository = FakeInsightRepository(),
     cleanupRepo: FakeCleanupRepository = FakeCleanupRepository(),
     fileStorage: FakeFileStorageRepository = FakeFileStorageRepository(),
     syncTrigger: RecordingIndexSyncTrigger = RecordingIndexSyncTrigger(),
     indexer: FakeDocumentIndexer = FakeDocumentIndexer(),
+    defaultDispatcher: CoroutineDispatcher = testDispatcher,
   ): CleanupViewModel = CleanupViewModel(
     insightRepository = insightRepo,
     cleanupRepository = cleanupRepo,
@@ -487,7 +591,34 @@ class CleanupViewModelTest {
     appScope = appScope,
     clockMillis = { 1_767_139_200_000L },
     autoLoad = true,
+    ioDispatcher = testDispatcher,
+    defaultDispatcher = defaultDispatcher,
   )
+
+  private class QueueingDispatcher : CoroutineDispatcher() {
+    private val queue = ArrayDeque<Runnable>()
+
+    val pendingCount: Int
+      get() = queue.size
+
+    override fun dispatch(context: CoroutineContext, block: Runnable) {
+      queue.addLast(block)
+    }
+
+    fun runNext() {
+      queue.removeFirst().run()
+    }
+
+    fun runLast() {
+      queue.removeLast().run()
+    }
+
+    fun drainAll() {
+      while (queue.isNotEmpty()) {
+        queue.removeFirst().run()
+      }
+    }
+  }
 
   private class FakeInsightRepository(
     initial: List<Insight> = emptyList(),
@@ -499,6 +630,11 @@ class CleanupViewModelTest {
 
     init {
       initial.forEach { statusById[it.id] = it.status }
+    }
+
+    fun setInsights(insights: List<Insight>) {
+      insights.forEach { statusById.putIfAbsent(it.id, it.status) }
+      state.value = insights
     }
 
     override fun observeInsights(includeDismissed: Boolean): Flow<List<Insight>> =

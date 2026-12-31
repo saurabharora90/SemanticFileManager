@@ -9,6 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,6 +31,7 @@ import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -108,7 +110,10 @@ internal constructor(
     currentRouteProvider: () -> String?,
   ) {
     val latestProgressProvider by rememberUpdatedState(indexProgressProvider)
-    val latestRouteProvider by rememberUpdatedState(currentRouteProvider)
+    val routeProviderRef = remember { AtomicReference(currentRouteProvider) }
+    SideEffect {
+      routeProviderRef.set(currentRouteProvider)
+    }
     var sheetState by remember { mutableStateOf<BugReportUiState?>(null) }
     var isCapturingWindow by remember { mutableStateOf(false) }
     val latestSheetState by rememberUpdatedState(sheetState)
@@ -123,7 +128,7 @@ internal constructor(
         frameMetricsTracker.recordFrameMetrics(
           frameMetrics = frameMetrics,
           droppedFrames = droppedFrames,
-          route = latestRouteProvider(),
+          route = routeProviderRef.get().invoke(),
         )
       }
       val shakeListener = ShakeSensorListener(

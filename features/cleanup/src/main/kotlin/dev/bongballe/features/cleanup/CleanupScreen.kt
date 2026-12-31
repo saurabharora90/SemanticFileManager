@@ -32,7 +32,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -162,16 +161,16 @@ internal fun CleanupScreenContent(
     SideEffect { scrolledFocusId = null }
   }
   val pendingFocusId = uiState.focusInsightId?.takeIf { it != scrolledFocusId }
-  val latestVisibleGroups by rememberUpdatedState(uiState.visibleDuplicateGroups)
-  val latestShowFilterChips by rememberUpdatedState(uiState.showFilterChips)
-  if (uiState.loaded && pendingFocusId != null) {
+  val pendingFocusIndex = if (uiState.loaded && pendingFocusId != null) {
+    uiState.visibleDuplicateGroups.indexOfFirst { it.insightId.value == pendingFocusId }
+  } else {
+    -1
+  }
+  if (pendingFocusId != null && pendingFocusIndex >= 0) {
+    val headerCount = if (uiState.showFilterChips) 2 else 1
     LaunchedEffect(pendingFocusId) {
-      val idx = latestVisibleGroups.indexOfFirst { it.insightId.value == pendingFocusId }
-      if (idx >= 0) {
-        val headerCount = if (latestShowFilterChips) 2 else 1
-        listState.animateScrollToItem(headerCount + idx)
-        scrolledFocusId = pendingFocusId
-      }
+      listState.animateScrollToItem(headerCount + pendingFocusIndex)
+      scrolledFocusId = pendingFocusId
     }
   }
 

@@ -85,6 +85,7 @@ import dev.zacsweers.metro.binding
 import dev.zacsweers.metrox.android.ActivityKey
 import dev.zacsweers.metrox.viewmodel.LocalMetroViewModelFactory
 import dev.zacsweers.metrox.viewmodel.MetroViewModelFactory
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import logcat.LogPriority
@@ -142,7 +143,8 @@ class MainActivity(
       var shareCleanTarget by remember { mutableStateOf<DocumentId?>(null) }
       var suppressBottomChrome by remember { mutableStateOf(false) }
       var resumeTick by remember { mutableIntStateOf(0) }
-      val currentRouteHolder = remember { RouteNameHolder() }
+      val currentRouteRef = remember { AtomicReference<String?>(null) }
+      val currentRouteProvider = remember(currentRouteRef) { { currentRouteRef.get() } }
       val userPreferences by userPreferencesRepository.preferences.collectAsStateWithLifecycle(initialValue = null)
       val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -225,7 +227,7 @@ class MainActivity(
               AppEntryDestination.Onboarding -> {
                 val onboardingIndexProgress by documentIndexer.progress.collectAsStateWithLifecycle()
                 LaunchedEffect(Unit) {
-                  currentRouteHolder.value = "Onboarding"
+                  currentRouteRef.set("Onboarding")
                 }
                 OnboardingScreen(
                   hasAllFilesAccess = hasAllFilesAccess,
@@ -263,7 +265,7 @@ class MainActivity(
                 LaunchedEffect(navigationState) {
                   launch {
                     snapshotFlow { navigationState.currentRoute::class.simpleName }.collect { routeName ->
-                      currentRouteHolder.value = routeName
+                      currentRouteRef.set(routeName)
                     }
                   }
                   launch {
@@ -423,15 +425,13 @@ class MainActivity(
           bugReportHost.Overlay(
             activity = this@MainActivity,
             indexProgressProvider = { documentIndexer.progress.value },
-            currentRouteProvider = { currentRouteHolder.value },
+            currentRouteProvider = currentRouteProvider,
           )
         }
       }
     }
   }
 }
-
-private class RouteNameHolder(var value: String? = null)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

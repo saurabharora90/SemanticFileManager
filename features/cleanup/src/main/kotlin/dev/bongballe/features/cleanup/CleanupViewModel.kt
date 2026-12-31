@@ -58,7 +58,7 @@ class CleanupViewModel internal constructor(
   private val clockMillis: () -> Long,
   autoLoad: Boolean,
   private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-  private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
+  private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : ViewModel() {
 
   @Inject
@@ -100,8 +100,10 @@ class CleanupViewModel internal constructor(
   private var latestDuplicateInsights: List<Insight.Duplicate> = emptyList()
   private var latestLargeFiles: List<DocumentMetadata> = emptyList()
   private var insightsLoaded = false
+  private var publishedInsightsLoaded = false
   private var largeFilesLoaded = false
   private var rebuildGeneration = 0L
+  private var publishedGeneration = 0L
 
   init {
     if (autoLoad) {
@@ -233,6 +235,8 @@ class CleanupViewModel internal constructor(
     if (pendingFocusFilterReset && currentInsightsLoaded) {
       pendingFocusFilterReset = false
     }
+    publishedGeneration = generation
+    publishedInsightsLoaded = publishedInsightsLoaded || currentInsightsLoaded
     _uiState.update { state ->
       val nextFilter = when {
         shouldResetForFocus -> CleanupFilter.All
@@ -347,9 +351,10 @@ class CleanupViewModel internal constructor(
       if (group.isHighlighted == shouldHighlight) group else group.copy(isHighlighted = shouldHighlight)
     }
     val focusedGroup = insightId?.let { id -> updatedGroups.firstOrNull { it.insightId.value == id } }
-    val shouldResetForFocus = pendingFocusFilterReset && insightsLoaded &&
+    val hasCurrentPublishedInsights = publishedInsightsLoaded && publishedGeneration == rebuildGeneration
+    val shouldResetForFocus = pendingFocusFilterReset && hasCurrentPublishedInsights &&
       focusedGroup != null && !focusedGroup.kind.matchesCleanupFilter(current.activeFilter)
-    if (pendingFocusFilterReset && insightsLoaded) {
+    if (pendingFocusFilterReset && hasCurrentPublishedInsights) {
       pendingFocusFilterReset = false
     }
     _uiState.update { state ->

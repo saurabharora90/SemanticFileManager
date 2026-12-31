@@ -186,17 +186,6 @@ class FileThumbnailFetcher(
     }
   }
 
-  private fun resolveTargetSizePx(options: Options): Int {
-    val width = (options.size.width as? Dimension.Pixels)?.px ?: DEFAULT_THUMBNAIL_PX
-    val height = (options.size.height as? Dimension.Pixels)?.px ?: DEFAULT_THUMBNAIL_PX
-    val requested = maxOf(width, height)
-    return when {
-      requested <= COMPACT_THUMBNAIL_PX -> COMPACT_THUMBNAIL_PX
-      requested <= DEFAULT_THUMBNAIL_PX -> DEFAULT_THUMBNAIL_PX
-      else -> MAX_THUMBNAIL_PX
-    }
-  }
-
   class Factory(private val ioDispatcher: CoroutineDispatcher) : Fetcher.Factory<FilePreviewRequest> {
     private val generalRenderContext: CoroutineContext =
       ioDispatcher.limitedParallelism(MAX_CONCURRENT_GENERAL_RENDERS)
@@ -220,15 +209,26 @@ class FileThumbnailFetcher(
     }
   }
 
-  private companion object {
-    const val COMPACT_THUMBNAIL_PX = 160
-    const val DEFAULT_THUMBNAIL_PX = 256
-    const val MAX_THUMBNAIL_PX = 512
-    const val MAX_CONCURRENT_GENERAL_RENDERS = 4
-    const val MAX_CONCURRENT_VIDEO_RENDERS = 2
-    const val SLOW_RENDER_LOG_THRESHOLD_MS = 50L
-    const val THUMBNAIL_WEBP_QUALITY = 80
-    const val MIME_WEBP = "image/webp"
+  internal companion object {
+    internal const val COMPACT_THUMBNAIL_PX = 160
+    internal const val DEFAULT_THUMBNAIL_PX = 256
+    internal const val MAX_THUMBNAIL_PX = 512
+    private const val MAX_CONCURRENT_GENERAL_RENDERS = 4
+    private const val MAX_CONCURRENT_VIDEO_RENDERS = 2
+    private const val SLOW_RENDER_LOG_THRESHOLD_MS = 50L
+    private const val THUMBNAIL_WEBP_QUALITY = 80
+    private const val MIME_WEBP = "image/webp"
+
+    internal fun resolveTargetSizePx(options: Options): Int {
+      val width = (options.size.width as? Dimension.Pixels)?.px ?: DEFAULT_THUMBNAIL_PX
+      val height = (options.size.height as? Dimension.Pixels)?.px ?: DEFAULT_THUMBNAIL_PX
+      val requested = maxOf(width, height)
+      return when {
+        requested <= COMPACT_THUMBNAIL_PX -> COMPACT_THUMBNAIL_PX
+        requested <= DEFAULT_THUMBNAIL_PX -> DEFAULT_THUMBNAIL_PX
+        else -> MAX_THUMBNAIL_PX
+      }
+    }
   }
 }
 

@@ -159,7 +159,6 @@ fun SfmFileThumbnail(
       }
       .clickable(
         role = Role.Button,
-        onClickLabel = "Open $displayName",
         onClick = onClick,
       )
   } else {
