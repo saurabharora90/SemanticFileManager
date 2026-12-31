@@ -1,0 +1,243 @@
+package dev.bongballe.features.search
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.bongballe.libs.base.openFileNatively
+import dev.bongballe.libs.design.SfmEmptyStateCard
+import dev.bongballe.libs.design.SfmModalBottomSheet
+import dev.bongballe.libs.design.SfmSectionHeader
+import dev.bongballe.libs.design.SfmSectionHeaderDefaults
+import dev.bongballe.libs.design.SfmSnackbarHost
+import dev.bongballe.libs.model.DocumentId
+import dev.zacsweers.metrox.viewmodel.metroViewModel
+import kotlinx.coroutines.launch
+import dev.bongballe.libs.design.R as DesignR
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SearchBottomSheet(
+  launchRequest: SearchLaunchRequest,
+  onDismissRequest: () -> Unit,
+  modifier: Modifier = Modifier,
+  viewModel: SearchViewModel = metroViewModel(),
+) {
+  val context = LocalContext.current
+  val actionScope = rememberCoroutineScope()
+  val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+  val snackbarHostState = remember { SnackbarHostState() }
+  val focusRequester = remember { FocusRequester() }
+
+  LaunchedEffect(launchRequest.id) {
+    viewModel.applyLaunchRequest(launchRequest)
+    if (launchRequest.initialQuery.isBlank()) {
+      focusRequester.requestFocus()
+    }
+  }
+
+  LaunchedEffect(uiState.snackbarEvent) {
+    val event = uiState.snackbarEvent ?: return@LaunchedEffect
+    snackbarHostState.showSnackbar(message = event.text, duration = SnackbarDuration.Short)
+    viewModel.consumeSnackbar(event.id)
+  }
+
+  val openDocument: (DocumentId) -> Unit = { docId ->
+    viewModel.onResultOpened()
+    actionScope.launch {
+      val opened = openFileNatively(context, viewModel.resolveFile(docId), viewModel.ioContext)
+      if (!opened) {
+        viewModel.showMessage("No app available to open this file.")
+      }
+    }
+  }
+
+  SfmModalBottomSheet(
+    onDismissRequest = onDismissRequest,
+    modifier = modifier,
+  ) {
+    SearchSheetContent(
+      uiState = uiState,
+      focusRequester = focusRequester,
+      snackbarHostState = snackbarHostState,
+      onQueryChange = viewModel::onQueryChange,
+      onSubmitQuery = viewModel::onSubmitQuery,
+      onClearQuery = viewModel::clearQuery,
+      onClearScope = viewModel::clearScope,
+      onSelectSuggestion = viewModel::onSelectSuggestion,
+      onAskOnDevice = viewModel::askOnDevice,
+      onOpenDocument = openDocument,
+      onDone = onDismissRequest,
+    )
+  }
+}
+
+@Composable
+internal fun SearchSheetContent(
+  uiState: SearchUiState,
+  onQueryChange: (String) -> Unit,
+  onSubmitQuery: () -> Unit,
+  onClearQuery: () -> Unit,
+  onClearScope: () -> Unit,
+  onSelectSuggestion: (String) -> Unit,
+  onAskOnDevice: () -> Unit,
+  onOpenDocument: (DocumentId) -> Unit,
+  onDone: () -> Unit,
+  modifier: Modifier = Modifier,
+  focusRequester: FocusRequester = remember { FocusRequester() },
+  snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
+) {
+  val colors = MaterialTheme.colorScheme
+  val typography = MaterialTheme.typography
+
+  Column(
+    modifier = modifier
+      .fillMaxWidth()
+      .heightIn(min = 320.dp, max = 640.dp)
+      .navigationBarsPadding()
+      .imePadding(),
+  ) {
+    SearchInputHeader(
+      query = uiState.query,
+      scopedDossierName = uiState.scopedDossierName,
+      focusRequester = focusRequester,
+      onQueryChange = onQueryChange,
+      onSubmitQuery = onSubmitQuery,
+      onClearQuery = onClearQuery,
+      onClearScope = onClearScope,
+      onDone = onDone,
+      modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+    )
+
+    if (uiState.isSearching) {
+      LinearProgressIndicator(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 16.dp, vertical = 4.dp),
+        color = colors.primary,
+        trackColor = colors.primaryContainer.copy(alpha = 0.4f),
+      )
+    }
+
+    LazyColumn(
+      modifier = Modifier
+        .fillMaxWidth()
+        .weight(1f, fill = false),
+      contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      if (uiState.isZeroQuery) {
+        item(key = "zero_query") {
+          SearchZeroQueryContent(
+            discovery = uiState.discovery,
+            onSelectSuggestion = onSelectSuggestion,
+          )
+        }
+      } else {
+        if (uiState.askState.isLoading) {
+          item(key = "ask_loading") {
+            SearchAskLoadingCard()
+          }
+        } else {
+          val answer = uiState.askState.answer
+          if (answer != null) {
+            item(key = "ask_answer") {
+              SearchAskAnswerCard(
+                answer = answer,
+                onOpenDocument = onOpenDocument,
+              )
+            }
+          } else if (uiState.canAskOnDevice) {
+            item(key = "ask_prompt") {
+              SearchAskPromptChip(onClick = onAskOnDevice)
+            }
+          }
+        }
+
+        if (uiState.contentHits.isNotEmpty()) {
+          items(uiState.contentHits, key = { "content:${it.documentId.relativePath}" }) { item ->
+            SearchResultRow(
+              item = item,
+              query = uiState.query,
+              onClick = { onOpenDocument(item.documentId) },
+            )
+          }
+        }
+
+        if (uiState.instantHits.isNotEmpty()) {
+          if (uiState.contentHits.isNotEmpty()) {
+            item(key = "filename_header") {
+              SfmSectionHeader(
+                title = { SfmSectionHeaderDefaults.Title("Filename matches") },
+              )
+            }
+          }
+          items(uiState.instantHits, key = { "instant:${it.documentId.relativePath}" }) { item ->
+            SearchResultRow(
+              item = item,
+              query = uiState.query,
+              onClick = { onOpenDocument(item.documentId) },
+            )
+          }
+        }
+
+        if (uiState.showNoMatches) {
+          item(key = "no_matches") {
+            SfmEmptyStateCard(
+              icon = {
+                Icon(
+                  painter = painterResource(id = DesignR.drawable.ic_design_search),
+                  contentDescription = null,
+                  tint = colors.onSurfaceVariant,
+                  modifier = Modifier.size(32.dp),
+                )
+              },
+              title = {
+                Text(
+                  text = "No matches found",
+                  style = typography.titleMediumEmphasized,
+                )
+              },
+              subtitle = {
+                Text(
+                  text = "Try a shorter keyword or check that the file is in an indexed folder.",
+                  style = typography.bodyMedium,
+                  color = colors.onSurfaceVariant,
+                  textAlign = TextAlign.Center,
+                )
+              },
+            )
+          }
+        }
+      }
+    }
+
+    SfmSnackbarHost(hostState = snackbarHostState)
+  }
+}
