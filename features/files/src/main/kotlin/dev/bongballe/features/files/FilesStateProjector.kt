@@ -94,7 +94,7 @@ internal data class FilesSourceState(
   val scanned: ScannedCorpusState = ScannedCorpusState(),
   val semantic: SemanticSourceState = SemanticSourceState(),
   val mutations: MutationOverlayState = MutationOverlayState(),
-  val sortOrder: FilesSortOrder = FilesSortOrder.NAME,
+  val sortOrder: FilesSortOrder = FilesSortOrder.NEWEST,
   val selectedType: FileTypeCategory? = null,
   val typeSelectionSeq: Long = 0L,
   val nowEpochMillis: Long,
