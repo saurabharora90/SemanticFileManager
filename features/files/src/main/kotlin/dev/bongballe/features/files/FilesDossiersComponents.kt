@@ -514,6 +514,7 @@ internal fun DossierDetailContent(
   onToggleSelectAll: () -> Unit,
   onAskAboutDossier: () -> Unit,
   modifier: Modifier = Modifier,
+  onBadgeClick: (FileEntryItem) -> Unit = {},
   sharedTransitionScope: SharedTransitionScope? = null,
   animatedVisibilityScope: AnimatedVisibilityScope? = null,
 ) {
@@ -623,6 +624,7 @@ internal fun DossierDetailContent(
           onClick = { onFileClick(file) },
           onLongClick = { onFileLongClick(file) },
           onMoreClick = { onMoreClick(file) },
+          onBadgeClick = { onBadgeClick(file) },
           showParentPill = true,
           modifier = Modifier.animateItem(
             fadeInSpec = motion.defaultEffectsSpec(),

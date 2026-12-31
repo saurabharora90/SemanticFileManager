@@ -13,6 +13,12 @@ import dev.bongballe.data.index.DossierRepository
 import dev.bongballe.data.index.IndexSyncTrigger
 import dev.bongballe.data.index.InsightRepository
 import dev.bongballe.libs.base.DispatcherType
+import dev.bongballe.libs.base.deriveSourceLabel
+import dev.bongballe.libs.base.formatDueDateMonthDay
+import dev.bongballe.libs.base.formatDuplicateGroupRationale
+import dev.bongballe.libs.base.formatDuplicateGroupTitle
+import dev.bongballe.libs.base.formatDuplicateLocationLabels
+import dev.bongballe.libs.base.formatRelativeDuePhrase
 import dev.bongballe.libs.base.qualifier.WithDispatcherType
 import dev.bongballe.libs.base.qualifier.WithScope
 import dev.bongballe.libs.model.DocumentId
@@ -21,6 +27,9 @@ import dev.bongballe.libs.model.DocumentType
 import dev.bongballe.libs.model.ExtractionStatus
 import dev.bongballe.libs.model.IndexProgress
 import dev.bongballe.libs.model.IndexSyncMode
+import dev.bongballe.libs.model.Insight
+import dev.bongballe.libs.model.InsightId
+import dev.bongballe.libs.model.InsightStatus
 import dev.bongballe.libs.model.TrashedDocument
 import dev.bongballe.libs.model.UserPreferences
 import dev.zacsweers.metro.AppScope
@@ -202,6 +211,11 @@ class FilesViewModel internal constructor(
         projection.folderSizes,
         projection.hasLoadedFromDisk,
       )
+      val nextActiveInsightSheet = state.activeInsightSheet?.takeIf { sheet ->
+        sources.value.semantic.insights.any {
+          it.id == sheet.insightId && it.status != InsightStatus.DONE && it.status != InsightStatus.DISMISSED
+        }
+      }
       val candidate = state.copy(
         currentDirectory = projection.directory,
         isAtStorageRoot = projection.isAtStorageRoot,
@@ -211,6 +225,7 @@ class FilesViewModel internal constructor(
         files = projection.files,
         isLoading = !projection.isDirectoryLoaded,
         actionSheetItem = nextActionSheetItem,
+        activeInsightSheet = nextActiveInsightSheet,
         detailsTarget = nextDetailsTarget,
         typeSummaries = projection.typeSummaries,
         typeFiles = nextTypeFiles,
@@ -838,6 +853,161 @@ class FilesViewModel internal constructor(
     _uiState.update { it.copy(actionSheetItem = null) }
   }
 
+  fun resolveFile(documentId: DocumentId): File = fileStorage.resolveFile(documentId)
+
+  fun openInsightSheet(item: FileEntryItem) {
+    _uiState.update { it.copy(actionSheetItem = null) }
+    val badge = item.badge ?: return
+    val insight = sources.value.semantic.insights.firstOrNull {
+      it.id == badge.insightId && it.status != InsightStatus.DISMISSED && it.status != InsightStatus.DONE
+    }
+    if (insight == null) {
+      showMessage("Insight is no longer active")
+      return
+    }
+    val sheet = when (insight) {
+      is Insight.Deadline -> {
+        val now = clockMillis()
+        val monthDay = formatDueDateMonthDay(insight.dueDateIso) ?: ("DUE" to "?")
+        ActiveFileInsightSheet.Deadline(
+          insightId = insight.id,
+          title = insight.title,
+          dueDateIso = insight.dueDateIso,
+          monthShort = monthDay.first,
+          dayOfMonth = monthDay.second,
+          relativeDuePhrase = formatRelativeDuePhrase(insight.dueDateIso, now) ?: insight.dueDateIso,
+          documentId = item.documentId ?: insight.documentIds.first(),
+          sourceFileName = item.name,
+          sourceType = item.documentType,
+          contextSnippet = insight.contextSnippet,
+        )
+      }
+      is Insight.Duplicate -> {
+        val isHidden = sources.value.mutations.hiddenDocumentFilter()
+        val remainingMembers = insight.group.members.filterNot { isHidden(it.id) }
+        if (remainingMembers.size < 2) {
+          showMessage("Duplicate already resolved")
+          return
+        }
+        val sortedMembers = remainingMembers.sortedWith(
+          compareByDescending<DocumentMetadata> { it.id == insight.group.suggestedKeepId }
+            .thenByDescending { it.lastModifiedEpochMillis }
+            .thenBy { it.displayName.lowercase() },
+        )
+        val effectiveKeepId = sortedMembers.firstOrNull { it.id == insight.group.suggestedKeepId }?.id
+          ?: sortedMembers.first().id
+        val locationLabels = formatDuplicateLocationLabels(sortedMembers.map { it.id.relativePath })
+        val members = sortedMembers.map { meta ->
+          DuplicateSheetMember(
+            documentId = meta.id,
+            displayName = meta.displayName,
+            type = meta.type,
+            sizeBytes = meta.sizeBytes,
+            sourceLabel = locationLabels[meta.id.relativePath] ?: deriveSourceLabel(meta.id.relativePath),
+            isSelectedForTrash = meta.id != effectiveKeepId,
+            isSuggestedKeep = meta.id == effectiveKeepId,
+          )
+        }
+        ActiveFileInsightSheet.Duplicate(
+          insightId = insight.id,
+          kind = insight.group.kind,
+          title = formatDuplicateGroupTitle(insight.group.kind, members.size),
+          rationale = formatDuplicateGroupRationale(insight.group.kind, members.map { it.documentId.relativePath }),
+          members = members,
+        )
+      }
+      else -> {
+        showMessage("Insight is no longer active")
+        return
+      }
+    }
+    _uiState.update { it.copy(activeInsightSheet = sheet) }
+  }
+
+  fun dismissInsightSheet() {
+    _uiState.update { it.copy(activeInsightSheet = null) }
+  }
+
+  fun toggleDuplicateSheetMember(documentId: DocumentId) {
+    _uiState.update { state ->
+      val sheet = state.activeInsightSheet as? ActiveFileInsightSheet.Duplicate ?: return@update state
+      val updated = sheet.copy(
+        members = sheet.members.map { member ->
+          if (member.documentId == documentId) {
+            member.copy(isSelectedForTrash = !member.isSelectedForTrash)
+          } else {
+            member
+          }
+        },
+      )
+      state.copy(activeInsightSheet = updated)
+    }
+  }
+
+  fun ignoreInsight(
+    insightId: InsightId,
+    kind: FileBadgeKind,
+    onResolveInsights: (Collection<InsightId>) -> Unit = {},
+  ) {
+    _uiState.update { it.copy(activeInsightSheet = null) }
+    viewModelScope.launch {
+      appScope.async {
+        insightRepository.updateStatus(insightId, InsightStatus.DISMISSED)
+        onResolveInsights(listOf(insightId))
+        logcat(LOG_TAG, LogPriority.INFO) { "Ignored insight from Files sheet: id=${insightId.value}" }
+      }.await()
+      val message = if (kind == FileBadgeKind.DEADLINE) "Ignored reminder" else "Ignored duplicate group"
+      showMessage(message)
+    }
+  }
+
+  fun markDeadlineAddedToCalendar(
+    insightId: InsightId,
+    onResolveInsights: (Collection<InsightId>) -> Unit = {},
+  ) {
+    _uiState.update { it.copy(activeInsightSheet = null) }
+    viewModelScope.launch {
+      appScope.async {
+        insightRepository.updateStatus(insightId, InsightStatus.DONE)
+        onResolveInsights(listOf(insightId))
+        logcat(LOG_TAG, LogPriority.INFO) { "Marked deadline added to calendar from Files: id=${insightId.value}" }
+      }.await()
+    }
+  }
+
+  fun trashDuplicateSheetSelection(onResolveInsights: (Collection<InsightId>) -> Unit = {}) {
+    val sheet = _uiState.value.activeInsightSheet as? ActiveFileInsightSheet.Duplicate ?: return
+    val selectedMembers = sheet.members.filter { it.isSelectedForTrash }
+    if (selectedMembers.isEmpty()) return
+    val allMemberIds = sources.value.semantic.insights
+      .firstOrNull { it.id == sheet.insightId }
+      ?.documentIds
+      ?.toSet()
+      ?: sheet.members.map { it.documentId }.toSet()
+    val now = clockMillis()
+    val items = selectedMembers.map { member ->
+      val file = fileStorage.resolveFile(member.documentId)
+      FileEntryItem(
+        file = file,
+        documentId = member.documentId,
+        name = member.displayName,
+        isDirectory = false,
+        documentType = member.type,
+        sizeBytes = member.sizeBytes,
+        childCount = null,
+        lastModifiedEpochMillis = now,
+        parentLabel = member.sourceLabel,
+        relativePath = member.documentId.relativePath,
+      )
+    }
+    _uiState.update { it.copy(activeInsightSheet = null) }
+    trashItemsInternal(
+      items = items,
+      insightToResolve = sheet.insightId to allMemberIds,
+      onResolveInsights = onResolveInsights,
+    )
+  }
+
   fun openRenameDialog(item: FileEntryItem) {
     _uiState.update { it.copy(actionSheetItem = null, renameTarget = item) }
   }
@@ -1064,7 +1234,11 @@ class FilesViewModel internal constructor(
     trashItemsInternal(itemsToTrash)
   }
 
-  private fun trashItemsInternal(items: List<FileEntryItem>) {
+  private fun trashItemsInternal(
+    items: List<FileEntryItem>,
+    insightToResolve: Pair<InsightId, Set<DocumentId>>? = null,
+    onResolveInsights: (Collection<InsightId>) -> Unit = {},
+  ) {
     val eligible = items.filter { it.documentId != null }
     if (eligible.isEmpty()) return
     val now = clockMillis()
@@ -1095,6 +1269,7 @@ class FilesViewModel internal constructor(
     trashJob?.cancel()
 
     _uiState.update { it.copy(selectedPaths = it.selectedPaths - targetPaths) }
+    val previouslyHidden = sources.value.mutations.hiddenDocumentFilter()
     val pendingOp = PendingTrashOp(
       opId = opId,
       targetIds = targetIds,
@@ -1130,10 +1305,26 @@ class FilesViewModel internal constructor(
               logcat(LogPriority.WARN) { "Trash denied for ${docId.relativePath}: ${e.asLog()}" }
             }
           }
-          logcat(LogPriority.INFO) {
-            "Batch trash committed: requested=${eligible.size}, trashed=${trashedDocs.size}, failed=${failedIds.size}"
+          val trashedIdSet = trashedDocs.mapTo(HashSet()) { it.id }
+          val resolvedInsights = mutableListOf<InsightId>()
+          if (insightToResolve != null) {
+            val (insightId, allMemberIds) = insightToResolve
+            val remainingCount = allMemberIds.count { it !in trashedIdSet && !previouslyHidden(it) }
+            if (allMemberIds.size >= 2 && trashedIdSet.isNotEmpty() && remainingCount <= 1) {
+              insightRepository.updateStatus(insightId, InsightStatus.DONE)
+              resolvedInsights.add(insightId)
+              onResolveInsights(resolvedInsights)
+            }
           }
-          TrashBatchOutcome(trashedDocs = trashedDocs, failedIds = failedIds.toSet())
+          logcat(LogPriority.INFO) {
+            "Batch trash committed: requested=${eligible.size}, trashed=${trashedDocs.size}, " +
+              "failed=${failedIds.size}, resolvedInsights=${resolvedInsights.size}"
+          }
+          TrashBatchOutcome(
+            trashedDocs = trashedDocs,
+            failedIds = failedIds.toSet(),
+            resolvedInsightIds = resolvedInsights,
+          )
         }
       }.await()
 
@@ -1184,6 +1375,7 @@ class FilesViewModel internal constructor(
             snackbarEvent = FilesSnackbarEvent.UndoTrash(
               id = snackbarIds.getAndIncrement(),
               trashedItems = trashedPairs,
+              resolvedInsightIds = outcome.resolvedInsightIds,
             ),
           )
         }
@@ -1204,7 +1396,10 @@ class FilesViewModel internal constructor(
     }
   }
 
-  fun undoTrash(items: List<Pair<DocumentId, String>>) {
+  fun undoTrash(
+    items: List<Pair<DocumentId, String>>,
+    resolvedInsightIds: List<InsightId> = emptyList(),
+  ) {
     if (items.isEmpty()) return
     val targetIds = items.map { it.first }.toSet()
     val opId = mutationOpIds.getAndIncrement()
@@ -1243,7 +1438,15 @@ class FilesViewModel internal constructor(
               logcat(LogPriority.WARN) { "Restore failed: path=${docId.relativePath}" }
             }
           }
-          logcat(LogPriority.INFO) { "Batch restore committed: requested=${items.size}, restored=${restored.size}" }
+          if (restored.isNotEmpty()) {
+            for (insightId in resolvedInsightIds) {
+              insightRepository.updateStatus(insightId, InsightStatus.SEEN)
+            }
+          }
+          logcat(LogPriority.INFO) {
+            "Batch restore committed: requested=${items.size}, restored=${restored.size}, " +
+              "reopenedInsights=${if (restored.isNotEmpty()) resolvedInsightIds.size else 0}"
+          }
           restored
         }
       }.await()
@@ -1724,7 +1927,11 @@ class FilesViewModel internal constructor(
     return segments
   }
 
-  private data class TrashBatchOutcome(val trashedDocs: List<TrashedDocument>, val failedIds: Set<DocumentId>)
+  private data class TrashBatchOutcome(
+    val trashedDocs: List<TrashedDocument>,
+    val failedIds: Set<DocumentId>,
+    val resolvedInsightIds: List<InsightId> = emptyList(),
+  )
 
   private data class FolderPickerOutcome(
     val succeededCount: Int,

@@ -77,6 +77,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -341,6 +342,7 @@ internal fun FoldersLensList(
   onMoreClick: (FileEntryItem) -> Unit,
   onSortSelect: (FilesSortOrder) -> Unit,
   modifier: Modifier = Modifier,
+  onBadgeClick: (FileEntryItem) -> Unit = {},
   storageSummary: StorageSummary? = null,
   showSortSelector: Boolean = true,
   listState: LazyListState = rememberLazyListState(),
@@ -508,6 +510,7 @@ internal fun FoldersLensList(
             onClick = { onFileClick(file) },
             onLongClick = { onItemLongClick(file) },
             onMoreClick = { onMoreClick(file) },
+            onBadgeClick = { onBadgeClick(file) },
             context = context,
             isPreview = isPreview,
             modifier = Modifier.animateItem(
@@ -542,6 +545,7 @@ internal fun FoldersLensList(
                 isPreview = isPreview,
                 onClick = { onFileClick(file) },
                 onLongClick = { onItemLongClick(file) },
+                onBadgeClick = { onBadgeClick(file) },
                 modifier = Modifier.weight(1f),
               )
             }
@@ -1033,6 +1037,7 @@ internal fun FileListRow(
   isSelectionMode: Boolean = false,
   isSelected: Boolean = false,
   onLongClick: () -> Unit = {},
+  onBadgeClick: (() -> Unit)? = null,
   showParentPill: Boolean = false,
   context: Context = LocalContext.current,
   isPreview: Boolean = LocalInspectionMode.current,
@@ -1146,7 +1151,10 @@ internal fun FileListRow(
         Row(verticalAlignment = Alignment.CenterVertically) {
           item.badge?.let { badge ->
             Spacer(modifier = Modifier.width(10.dp))
-            SemanticFileBadgePill(badge = badge)
+            SemanticFileBadgePill(
+              badge = badge,
+              onClick = if (!isSelectionMode) onBadgeClick else null,
+            )
           }
           Spacer(modifier = Modifier.width(10.dp))
           IconButton(onClick = onMoreClick) {
@@ -1172,6 +1180,7 @@ internal fun FileGridCard(
   onClick: () -> Unit,
   onLongClick: () -> Unit,
   modifier: Modifier = Modifier,
+  onBadgeClick: (() -> Unit)? = null,
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
@@ -1284,7 +1293,12 @@ internal fun FileGridCard(
           modifier = Modifier.fillMaxWidth(),
           verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-          item.badge?.let { badge -> GridSemanticBadgePill(badge = badge) }
+          item.badge?.let { badge ->
+            GridSemanticBadgePill(
+              badge = badge,
+              onClick = if (!isSelectionMode) onBadgeClick else null,
+            )
+          }
           if (showFileName) {
             Text(
               text = item.name,
@@ -1337,12 +1351,14 @@ private fun GridPreviewScrim(
 private fun GridSemanticBadgePill(
   badge: FileBadge,
   modifier: Modifier = Modifier,
+  onClick: (() -> Unit)? = null,
 ) {
   val colors = MaterialTheme.colorScheme
   val (containerColor, contentColor) = when (badge.kind) {
     FileBadgeKind.DEADLINE -> colors.tertiaryContainer to colors.onTertiaryContainer
     FileBadgeKind.DUPLICATE -> colors.error to colors.onError
   }
+  val clickModifier = if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier
   Surface(
     modifier = modifier,
     shape = CircleShape,
@@ -1354,7 +1370,7 @@ private fun GridSemanticBadgePill(
       style = MaterialTheme.typography.labelSmallEmphasized,
       maxLines = 1,
       overflow = TextOverflow.Ellipsis,
-      modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+      modifier = clickModifier.padding(horizontal = 7.dp, vertical = 2.dp),
     )
   }
 }
@@ -1493,12 +1509,13 @@ internal fun FileTypeIconBadge(
 internal fun SemanticFileBadgePill(
   badge: FileBadge,
   modifier: Modifier = Modifier,
+  onClick: (() -> Unit)? = null,
 ) {
   val tone = when (badge.kind) {
     FileBadgeKind.DEADLINE -> SfmBadgeTone.Warning
     FileBadgeKind.DUPLICATE -> SfmBadgeTone.Error
   }
-  SfmStatusBadge(modifier = modifier, tone = tone) {
+  SfmStatusBadge(modifier = modifier, tone = tone, onClick = onClick) {
     Text(
       text = badge.label,
       style = MaterialTheme.typography.labelSmallEmphasized,

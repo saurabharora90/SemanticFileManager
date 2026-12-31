@@ -35,6 +35,7 @@ import dev.bongballe.libs.design.SfmFolderPickerDefaults
 import dev.bongballe.libs.design.SfmFolderPickerItem
 import dev.bongballe.libs.model.DocumentType
 import java.io.File
+import dev.bongballe.libs.design.R as DesignR
 
 @Composable
 internal fun FileActionSheetContent(
@@ -50,6 +51,7 @@ internal fun FileActionSheetContent(
   onTrashClick: () -> Unit,
   modifier: Modifier = Modifier,
   onRemoveFromDossierClick: (() -> Unit)? = null,
+  onBadgeInsightClick: (() -> Unit)? = null,
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
@@ -143,6 +145,55 @@ internal fun FileActionSheetContent(
       }
     }
 
+    val badge = item.badge
+    if (badge != null && onBadgeInsightClick != null) {
+      val insightStyle = when (badge.kind) {
+        FileBadgeKind.DEADLINE -> InsightRowStyle(
+          containerColor = colors.secondaryContainer,
+          contentColor = colors.onSecondaryContainer,
+          iconRes = DesignR.drawable.ic_design_calendar_add,
+          label = "View deadline · ${badge.label}",
+        )
+        FileBadgeKind.DUPLICATE -> InsightRowStyle(
+          containerColor = colors.tertiaryContainer,
+          contentColor = colors.onTertiaryContainer,
+          iconRes = DesignR.drawable.ic_design_sparkle,
+          label = "Review duplicate",
+        )
+      }
+      Surface(
+        onClick = onBadgeInsightClick,
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = insightStyle.containerColor,
+        contentColor = insightStyle.contentColor,
+      ) {
+        Row(
+          modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          Icon(
+            painter = painterResource(id = insightStyle.iconRes),
+            contentDescription = null,
+            modifier = Modifier.size(20.dp),
+          )
+          Text(
+            text = insightStyle.label,
+            style = typography.titleSmallEmphasized,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+          )
+          Icon(
+            painter = painterResource(id = DesignR.drawable.ic_design_chevron_right),
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+          )
+        }
+      }
+    }
+
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
       SheetListActionRow(
         iconRes = R.drawable.ic_files_edit,
@@ -202,6 +253,13 @@ internal fun FileActionSheetContent(
     }
   }
 }
+
+private data class InsightRowStyle(
+  val containerColor: Color,
+  val contentColor: Color,
+  @DrawableRes val iconRes: Int,
+  val label: String,
+)
 
 @Composable
 private fun SheetQuickActionTile(

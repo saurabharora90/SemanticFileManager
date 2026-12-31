@@ -2,7 +2,9 @@ package dev.bongballe.features.files
 
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentType
+import dev.bongballe.libs.model.DuplicateKind
 import dev.bongballe.libs.model.IndexProgress
+import dev.bongballe.libs.model.InsightId
 import dev.bongballe.libs.model.TrashedDocument
 import java.io.File
 
@@ -69,7 +71,51 @@ enum class FileBadgeKind {
   DUPLICATE,
 }
 
-data class FileBadge(val label: String, val kind: FileBadgeKind)
+data class FileBadge(val insightId: InsightId, val label: String, val kind: FileBadgeKind)
+
+data class DuplicateSheetMember(
+  val documentId: DocumentId,
+  val displayName: String,
+  val type: DocumentType,
+  val sizeBytes: Long,
+  val sourceLabel: String,
+  val isSelectedForTrash: Boolean,
+  val isSuggestedKeep: Boolean,
+)
+
+sealed interface ActiveFileInsightSheet {
+  val insightId: InsightId
+
+  data class Deadline(
+    override val insightId: InsightId,
+    val title: String,
+    val dueDateIso: String,
+    val monthShort: String,
+    val dayOfMonth: String,
+    val relativeDuePhrase: String,
+    val documentId: DocumentId,
+    val sourceFileName: String,
+    val sourceType: DocumentType,
+    val contextSnippet: String,
+  ) : ActiveFileInsightSheet
+
+  data class Duplicate(
+    override val insightId: InsightId,
+    val kind: DuplicateKind,
+    val title: String,
+    val rationale: String,
+    val members: List<DuplicateSheetMember>,
+  ) : ActiveFileInsightSheet {
+    val selectedCount: Int
+      get() = members.count { it.isSelectedForTrash }
+
+    val selectedBytes: Long
+      get() = members.filter { it.isSelectedForTrash }.sumOf { it.sizeBytes }
+
+    val allSelectedForTrash: Boolean
+      get() = members.isNotEmpty() && members.all { it.isSelectedForTrash }
+  }
+}
 
 data class FileEntryItem(
   val file: File,
@@ -122,7 +168,11 @@ sealed interface FilesSnackbarEvent {
 
   data class Message(override val id: Long, val text: String) : FilesSnackbarEvent
 
-  data class UndoTrash(override val id: Long, val trashedItems: List<Pair<DocumentId, String>>) : FilesSnackbarEvent
+  data class UndoTrash(
+    override val id: Long,
+    val trashedItems: List<Pair<DocumentId, String>>,
+    val resolvedInsightIds: List<InsightId> = emptyList(),
+  ) : FilesSnackbarEvent
 }
 
 data class FilesUiState(
@@ -149,6 +199,7 @@ data class FilesUiState(
   val isLoading: Boolean = true,
   val indexProgress: IndexProgress = IndexProgress.Idle,
   val actionSheetItem: FileEntryItem? = null,
+  val activeInsightSheet: ActiveFileInsightSheet? = null,
   val renameTarget: FileEntryItem? = null,
   val detailsTarget: FileEntryItem? = null,
   val addToDossierTarget: FileEntryItem? = null,

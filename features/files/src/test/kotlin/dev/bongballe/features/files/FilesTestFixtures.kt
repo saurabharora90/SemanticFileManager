@@ -10,6 +10,7 @@ import androidx.compose.ui.unit.dp
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentType
 import dev.bongballe.libs.model.IndexProgress
+import dev.bongballe.libs.model.InsightId
 import dev.bongballe.libs.model.TrashedDocument
 import dev.bongballe.libs.theme.SemanticFileManagerTheme
 import java.io.File
@@ -60,7 +61,7 @@ internal fun sampleFiles(): List<FileEntryItem> = listOf(
     lastModifiedEpochMillis = TEST_NOW_MILLIS,
     parentLabel = "Download",
     relativePath = "Download/Lease_2027_Final.pdf",
-    badge = FileBadge("Due in 12d", FileBadgeKind.DEADLINE),
+    badge = FileBadge(InsightId("deadline:lease"), "Due in 12d", FileBadgeKind.DEADLINE),
     dossierName = "Apartment",
   ),
   FileEntryItem(
@@ -87,7 +88,7 @@ internal fun sampleFiles(): List<FileEntryItem> = listOf(
     lastModifiedEpochMillis = TEST_NOW_MILLIS - TimeUnit.DAYS.toMillis(10),
     parentLabel = "Download",
     relativePath = "Download/StateFarm_Policy_2026.pdf",
-    badge = FileBadge("Duplicate", FileBadgeKind.DUPLICATE),
+    badge = FileBadge(InsightId("dup:policy"), "Duplicate", FileBadgeKind.DUPLICATE),
   ),
   FileEntryItem(
     file = File(testDownload(), "BoardingPass_SFO.png"),
@@ -271,7 +272,7 @@ internal fun FilesTestHost(state: FilesUiState) {
         onBatchCopy = {},
         onBatchTrash = {},
         onTypeSelect = {},
-        onReviewReclaimable = {},
+        onReviewReclaimable = { _ -> },
         onDossierClick = {},
         onDossierBack = {},
         onDossierTogglePin = {},

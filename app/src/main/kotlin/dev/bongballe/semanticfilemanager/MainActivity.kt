@@ -76,6 +76,7 @@ import dev.bongballe.semanticfilemanager.ui.onboarding.OnboardingScreen
 import dev.bongballe.semanticfilemanager.ui.onboarding.resolveAppEntryDestination
 import dev.bongballe.semanticfilemanager.ui.shell.AppShell
 import dev.bongballe.semanticfilemanager.work.IndexWorkScheduler
+import dev.bongballe.semanticfilemanager.work.ResumeSyncGate
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.ContributesIntoMap
 import dev.zacsweers.metro.Inject
@@ -95,6 +96,7 @@ class MainActivity(
   private val documentIndexer: DocumentIndexer,
   private val userPreferencesRepository: UserPreferencesRepository,
   private val workScheduler: IndexWorkScheduler,
+  private val resumeSyncGate: ResumeSyncGate,
   private val dossierLabelEnricher: DossierLabelEnricher,
   private val bugReportHost: BugReportHost,
   private val insightNotificationPublisher: InsightNotificationPublisher,
@@ -150,6 +152,10 @@ class MainActivity(
         }
       }
 
+      LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        resumeSyncGate.onStop(isChangingConfigurations = isChangingConfigurations)
+      }
+
       LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         val granted = Environment.isExternalStorageManager()
         if (granted != hasAllFilesAccess) {
@@ -161,15 +167,7 @@ class MainActivity(
         hasNotificationPermission = hasNotificationRuntimePermission(context)
         notificationsEnabled = areNotificationsEnabled(context)
         resumeTick++
-        if (granted) {
-          logcat(LogPriority.DEBUG) { "Ensuring periodic and MediaStore observer sync on resume" }
-          workScheduler.schedulePeriodicSync()
-          workScheduler.ensureMediaStoreObserverScheduled()
-        }
-      }
-
-      LaunchedEffect(hasAllFilesAccess) {
-        if (hasAllFilesAccess) {
+        if (resumeSyncGate.shouldScheduleSyncOnResume(hasAllFilesAccess = granted)) {
           logcat(LogPriority.INFO) { "Scheduling immediate, periodic, and MediaStore observer sync" }
           workScheduler.enqueueImmediateSync()
           workScheduler.schedulePeriodicSync()
@@ -347,10 +345,13 @@ class MainActivity(
                         commandSheetContext = "Ask about $dossierName"
                         showCommandSheet = true
                       },
-                      onReviewReclaimable = {
-                        logcat(LogPriority.DEBUG) { "Navigating to Review & clean from Files" }
-                        navigationState.navigate(AppRoute.Cleanup())
+                      onReviewReclaimable = { focusInsightId ->
+                        logcat(LogPriority.DEBUG) {
+                          "Navigating to Review & clean from Files: hasFocus=${focusInsightId != null}"
+                        }
+                        navigationState.navigate(AppRoute.Cleanup(focusInsightId = focusInsightId))
                       },
+                      onResolveInsights = insightNotificationPublisher::cancelNotifications,
                       reselectTick = filesReselectTick,
                       pendingNavigation = pendingFilesNavigation,
                       onConsumePendingNavigation = { pendingFilesNavigation = null },
