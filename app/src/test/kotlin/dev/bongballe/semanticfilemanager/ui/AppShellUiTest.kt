@@ -74,14 +74,14 @@ class AppShellUiTest {
     }
 
     composeTestRule.onNodeWithText("Allow access to your files").performScrollTo().assertIsDisplayed()
-    composeTestRule.onNodeWithText("All files access").performScrollTo().assertIsDisplayed()
-    composeTestRule.onNodeWithText("Private on-device AI").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithText("All your folders").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithText("100% on your phone").performScrollTo().assertIsDisplayed()
 
-    composeTestRule.onNodeWithText("Learn how permissions work").performClick()
+    composeTestRule.onNodeWithText("About permissions").performClick()
     composeTestRule.onNodeWithText("How permissions work").assertIsDisplayed()
     composeTestRule.onNodeWithText("Got it").performClick()
 
-    composeTestRule.onNodeWithText("Grant file access").performClick()
+    composeTestRule.onNodeWithText("Allow file access").performClick()
     assertThat(grantClicks).isEqualTo(1)
   }
 

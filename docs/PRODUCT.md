@@ -35,9 +35,9 @@ in your files without ever uploading your documents.**
 |---|---|
 | **Documents never leave the device.** | User files, extracted text, OCR text, embeddings, and the local ObjectBox index stay on-device with `android:allowBackup="false"` and exclude-all backup rules. Network (`INTERNET`) is permitted for analytics, crash reporting, Play Services OCR downloads, and model delivery, never for uploading user documents. |
 | **File manager first.** | Core file management is fast, complete, and ad-free, justifying `MANAGE_EXTERNAL_STORAGE` on Play and delivering Day-1 utility. |
-| **Deterministic-first, LLM-elevated.** | Instant daily utility (search, OCR, Share Clean, deadlines, duplicates, Dossiers) runs fast (<100 ms) without blocking on an LLM. System-managed on-device Gemini Nano (via Android AICore / ML Kit GenAI Prompt API) powers deep reasoning (Ask RAG, comparisons, smart dossier labels) on supported devices with zero per-app model weights. |
-| **Global by default.** | No US-only or English-only assumptions: locale-aware multi-script OCR (Latin, Devanagari, Chinese, Japanese, Korean with Play Services model install and Share Clean Latin fallback), international phone/bank/national-ID redaction, A4 default PDF sizing, localized date/deadline parsing, Unicode tokenization, and data-driven dossier labels. |
-| **Zero-move safety.** | Virtual organization (Living Dossiers) never moves user files without explicit action. Cleanup and browser deletes *always* go to 30-day undoable Trash; notifications never delete directly. |
+| **Deterministic-first, LLM-elevated.** | Instant daily utility (search, OCR, Share Clean, deadlines, duplicates, Collections) runs fast (<100 ms) without blocking on an LLM. System-managed on-device Gemini Nano (via Android AICore / ML Kit GenAI Prompt API) powers deep reasoning (Ask RAG, comparisons, smart collection names) on supported devices with zero per-app model weights. |
+| **Global by default.** | No US-only or English-only assumptions: locale-aware multi-script OCR (Latin, Devanagari, Chinese, Japanese, Korean with Play Services model install and Share Clean Latin fallback), international phone/bank/national-ID redaction, A4 default PDF sizing, localized date/deadline parsing, Unicode tokenization, and data-driven collection labels. |
+| **Zero-move safety.** | Virtual organization (Collections) never moves user files without explicit action. Cleanup and browser deletes *always* go to 30-day undoable Trash; notifications never delete directly. |
 
 ---
 
@@ -47,7 +47,7 @@ Features are segmented into disciplined milestones so V1 ships fast and tight, w
 slot cleanly into the same architecture and 2-tab UI shell (see [DESIGN](DESIGN.md)).
 
 ### V1: The Killer Core *(Initial Release)*
-*Goal: Install for the best private Android file manager; stay for instant search, Share Clean, Living Dossiers, proactive insights, and private Ask.*
+*Goal: Install for the best private Android file manager; stay for instant search, Share Clean, Collections, proactive insights, and private Ask.*
 
 1. **Core File Manager (Table Stakes)**
    - Browse, search, copy, move, rename, share (to user-chosen apps), 30-day undoable Trash (for both files and directories), and restore.
@@ -63,7 +63,7 @@ slot cleanly into the same architecture and 2-tab UI shell (see [DESIGN](DESIGN.
    - Ask natural-language questions across your files from the floating Command Bar (powered by local retrieval + shared Gemini Nano via Android AICore on supported devices).
    - Answers render as structured interactive Material 3 / A2UI cards (facts, timelines, comparisons, document lists) with **clickable page-level citations**, never walls of text.
    - Multi-turn follow-ups with automatic context compaction; destructive actions always require explicit in-app confirmation.
-4. **Living Dossiers (Zero-Move Virtual Binders)**
+4. **Collections (Zero-Move Virtual Binders)**
    - Automatically groups related files scattered across primary storage **without moving a single file on disk**.
    - Powered by `EmbeddingGemma` agglomerative clustering with a sparse TF-IDF fallback when embeddings are unavailable, and c-TF-IDF Unicode cluster naming (no hardcoded US life categories). Foreground Gemini Nano refinement can polish names on supported devices when the app is open.
    - User-editable: rename, merge, pin to `Now`, or exclude folders.
@@ -94,14 +94,14 @@ slot cleanly into the same architecture and 2-tab UI shell (see [DESIGN](DESIGN.
 
 - **One-Tap Packet Builder:** Assemble 4 to 6 related files (rental, visa, or insurance claim packet), batch-run **Share Clean** (redact + watermark), and merge into a single ordered PDF for the Android Share Sheet.
 - **Ephemeral File Auto-Expiry (TTL):** Recognizes short-lived files (boarding passes, QR tickets, menus, OTP PDFs) and offers to auto-move them to Trash after the event passes.
-- **Document "X-Ray" Viewer:** Built-in native viewer with an optional X-Ray toggle highlighting dates, amounts, and obligations directly on the page + a "Related files in this Dossier" drawer.
+- **Document "X-Ray" Viewer:** Built-in native viewer with an optional X-Ray toggle highlighting dates, amounts, and obligations directly on the page + a "Related files in this Collection" drawer.
 - **Local Smart Rules:** User-defined local automation rules (e.g., auto-rename scans in `Download/`, archive superseded statements).
 
 ### V4 / Later: High-Stakes & Multimodal Expansion
 *Deliberately deferred until core V1 to V3 are rock solid.*
 
 - **Sensitive File Radar + Encrypted Local Vault:** Proactively flags unprotected sensitive files in `Download/` or messaging media and moves them into a Keystore/AES-GCM biometric vault.
-- **On-Device Audio / Voice Note Indexing:** Local transcription (Whisper/Moonshine) linking voice memos to Living Dossiers.
+- **On-Device Audio / Voice Note Indexing:** Local transcription (Whisper/Moonshine) linking voice memos to Collections.
 - **Opt-In External Assistant (AppFunctions):** Strictly off by default with explicit disclosure if ever added, since cloud assistants conflict with the documents-never-leave-device guarantee.
 - **Cloud Sources (Drive, Gmail, Adobe):** User-initiated save-to-phone / system file picker without uploading local archives.
 
@@ -116,7 +116,7 @@ New / changed file -> WorkManager (MediaStore content-URI observer + access gran
                       -> Insight Store (ObjectBox): {kind, docs, date, bytes, status}
                          |- Notification (short, throttled) --tap--+
                          |- "Now" tab card (interactive UI)  <-----+ deep link
-                         +- Inline badges in "Files" & "Dossiers"
+                         +- Inline badges in "Files" & "Collections"
 ```
 
 | Insight Kind | Notification | Tap / `Now` Card |
@@ -156,5 +156,5 @@ Analytics and crash reporting may use network connectivity, while user document 
 |---|---|
 | **Pricing model** | Open (to finalize before launch). Zero cloud inference cost makes a **one-time Pro unlock** or **low annual pass** on top of a free core file manager viable via Play Billing. |
 | **Play `MANAGE_EXTERNAL_STORAGE` review** | Lead with full core file manager in store listing, screenshots, and demo video; document management is an explicitly supported Play use case. |
-| **AICore / Gemini Nano availability** | Devices without AICore embeddings degrade honestly to candidate-chunk BM25 keyword-only search and TF-IDF dossier clustering. Optional LLM features (Ask, smart dossier labels) use shared system-managed Gemini Nano via Android AICore with runtime availability checks and foreground-only execution. |
+| **AICore / Gemini Nano availability** | Devices without AICore embeddings degrade honestly to candidate-chunk BM25 keyword-only search and TF-IDF collection clustering. Optional LLM features (Ask, smart collection names) use shared system-managed Gemini Nano via Android AICore with runtime availability checks and foreground-only execution. |
 | **Notification fatigue** | Strict deduping, bulk-arrival batching, weekly cap on savings digests, deferred foreground notifications (only when `totalCount > 0`), and per-type toggles. |

@@ -41,10 +41,10 @@ internal fun CleanupSummaryHeroCard(
   val dupLabel = if (duplicateGroupCount == 1) "1 duplicate group" else "$duplicateGroupCount duplicate groups"
   val largeLabel = if (largeFileCount == 1) "1 large untouched file" else "$largeFileCount large untouched files"
   val subtitle = when {
-    duplicateGroupCount > 0 && largeFileCount > 0 -> "$dupLabel · $largeLabel · Always undoable"
-    duplicateGroupCount > 0 -> "$dupLabel · Review card by card · Always undoable"
-    largeFileCount > 0 -> "$largeLabel · Always undoable"
-    else -> "Review items below · Always undoable"
+    duplicateGroupCount > 0 && largeFileCount > 0 -> "$dupLabel · $largeLabel"
+    duplicateGroupCount > 0 -> dupLabel
+    largeFileCount > 0 -> largeLabel
+    else -> "Review items below"
   }
   SfmHeroCard(
     modifier = modifier,

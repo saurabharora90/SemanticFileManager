@@ -222,13 +222,13 @@ internal fun FileActionSheetContent(
       if (!item.isDirectory) {
         SheetListActionRow(
           iconRes = R.drawable.ic_files_dossier,
-          label = "Add to Dossier",
+          label = "Add to collection",
           onClick = onAddToDossierClick,
         )
         onRemoveFromDossierClick?.let { onRemove ->
           SheetListActionRow(
             iconRes = R.drawable.ic_files_remove_circle,
-            label = "Remove from Dossier",
+            label = "Remove from collection",
             onClick = onRemove,
           )
         }
@@ -458,7 +458,7 @@ internal fun FileDetailsDialog(
         DetailLine(label = "Location", value = target.relativePath)
         DetailLine(label = "Modified", value = modifiedText)
         target.dossierName?.let { dossier ->
-          DetailLine(label = "Dossier", value = dossier)
+          DetailLine(label = "Collection", value = dossier)
         }
         Text(
           text = "Indexed locally on this device.",

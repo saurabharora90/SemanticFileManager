@@ -167,7 +167,7 @@ testing rules.
     search, international deadlines, duplicate/version-chain detection, sparse TF-IDF & c-TF-IDF dossiers.
   - `:data:llm`: shared Gemini Nano (ML Kit GenAI Prompt API via Android AICore) pipelines sharing
     `DocumentTypeResolver`.
-  - `:features:files`: 4-lens file browser (`Folders`, `Dossiers`, `Types`, `Trash`), multi-select,
+  - `:features:files`: 4-lens file browser (`Folders`, `Collections`, `Types`, `Trash`), multi-select,
     dossier CRUD, `FileStorageRepository.trashDocument()`, and `IndexSyncTrigger`.
   - `:app`: Metro `AppGraph`, Navigation 3 (2-tab + floating Command Bar shell), `IndexStatusCard`
     deferred camera/OCR messaging, WorkManager wiring (`IndexWorkScheduler`, `IndexWorker`),

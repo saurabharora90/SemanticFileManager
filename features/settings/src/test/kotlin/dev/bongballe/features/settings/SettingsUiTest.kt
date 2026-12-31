@@ -63,7 +63,7 @@ class SettingsUiTest {
     composeTestRule.onNodeWithText("On-device intelligence").performScrollTo().assertIsDisplayed()
     composeTestRule.onNodeWithText("Gemini Nano · Ready").performScrollTo().assertIsDisplayed()
     composeTestRule.onNodeWithText("OCR for screenshots & scans").performScrollTo().performClick()
-    composeTestRule.onNodeWithText("Smart dossier labels").performScrollTo().performClick()
+    composeTestRule.onNodeWithText("Smart collection names").performScrollTo().performClick()
 
     composeTestRule.onNodeWithText("Index & folders").performScrollTo().assertIsDisplayed()
     composeTestRule.onNodeWithText("1,482 files · 38.0 MB").performScrollTo().assertIsDisplayed()

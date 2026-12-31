@@ -784,7 +784,7 @@ class FilesViewModel internal constructor(
     _uiState.update { it.copy(renameDossierTarget = null) }
     if (trimmed.isEmpty()) {
       logcat(LogPriority.DEBUG) { "Rejected blank dossier rename for id=$dossierId" }
-      showMessage("Dossier name cannot be empty")
+      showMessage("Collection name cannot be empty")
       return
     }
     viewModelScope.launch {
@@ -809,10 +809,10 @@ class FilesViewModel internal constructor(
     _uiState.update { it.copy(addToDossierTarget = null) }
     if (item.isDirectory || docId == null) {
       logcat(LogPriority.WARN) { "Rejected add-to-dossier for non-storage item: name=${item.name}" }
-      showMessage("Only files inside storage can be added to dossiers")
+      showMessage("Only files on your device can be added to collections")
       return
     }
-    val dossierName = _uiState.value.dossiers.firstOrNull { it.id == dossierId }?.name ?: "dossier"
+    val dossierName = _uiState.value.dossiers.firstOrNull { it.id == dossierId }?.name ?: "collection"
     viewModelScope.launch {
       appScope.async {
         dossierRepository.addDocumentToDossier(dossierId, docId)
@@ -831,7 +831,7 @@ class FilesViewModel internal constructor(
         "Rejected dossier creation: blankName=${trimmed.isEmpty()}, isDir=${item.isDirectory}, " +
           "hasDocId=${docId != null}"
       }
-      showMessage("Enter a valid dossier name")
+      showMessage("Enter a collection name")
       return
     }
     viewModelScope.launch {
@@ -840,7 +840,7 @@ class FilesViewModel internal constructor(
         logcat(LogPriority.INFO) { "Dossier create committed: id=${created.id}, path=${docId.relativePath}" }
         created
       }.await()
-      showMessage("Created dossier $trimmed")
+      showMessage("Created collection $trimmed")
     }
   }
 

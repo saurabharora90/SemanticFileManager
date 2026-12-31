@@ -30,7 +30,7 @@ class CleanupUiTest {
   val composeTestRule = createComposeRule()
 
   @Test
-  fun cleanupScreen_usesPerCardActionsSplitFilterChipsAndUndoableCopy() {
+  fun cleanupScreen_usesPerCardActionsAndSplitFilterChips() {
     var ignored: InsightId? = null
     var trashedGroup: InsightId? = null
     var selectedFilter: CleanupFilter? = null
@@ -50,7 +50,8 @@ class CleanupUiTest {
     }
 
     composeTestRule.onNodeWithText("Review & clean").assertIsDisplayed()
-    composeTestRule.onNodeWithText("3 duplicate groups · 1 large untouched file · Always undoable").assertIsDisplayed()
+    composeTestRule.onNodeWithText("3 duplicate groups · 1 large untouched file").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Always undoable", substring = true, ignoreCase = true).assertDoesNotExist()
     assertThat(
       composeTestRule.onAllNodesWithText("will be freed", substring = true, ignoreCase = true)
         .fetchSemanticsNodes(),
@@ -191,11 +192,11 @@ class CleanupUiTest {
       )
     }
 
-    composeTestRule.onNodeWithText("All copies will move to Trash (always undoable)").assertDoesNotExist()
+    composeTestRule.onNodeWithText("All copies will move to Trash").assertDoesNotExist()
 
     composeTestRule.runOnIdle { uiState = allCheckedState }
 
-    composeTestRule.onNodeWithText("All copies will move to Trash (always undoable)").assertIsDisplayed()
+    composeTestRule.onNodeWithText("All copies will move to Trash").assertIsDisplayed()
   }
 
   @Test

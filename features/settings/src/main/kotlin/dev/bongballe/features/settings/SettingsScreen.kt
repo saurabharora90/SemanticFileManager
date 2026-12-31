@@ -179,8 +179,10 @@ internal fun SettingsScreenContent(
         )
         SfmGroupedCardDefaults.Divider()
         SfmGroupedItem(
-          headlineContent = { SfmGroupedItemDefaults.Headline("Smart dossier labels") },
-          supportingContent = { SfmGroupedItemDefaults.SupportingText("Refine auto-named dossiers with Gemini Nano") },
+          headlineContent = { SfmGroupedItemDefaults.Headline("Smart collection names") },
+          supportingContent = {
+            SfmGroupedItemDefaults.SupportingText("Improve auto-named collections with Gemini Nano")
+          },
           trailingContent = {
             SfmGroupedItemDefaults.Switch(
               checked = uiState.preferences.smartDossierLabelsEnabled,

@@ -70,22 +70,22 @@ internal fun formatEmbedderStatusForInspector(
 internal fun formatLocalModelSummary(availability: LlmAvailability): LocalModelSummary = when (availability) {
   is LlmAvailability.Ready -> LocalModelSummary(
     headline = "${availability.modelName} · Ready",
-    detail = "Uses the system-managed Gemini Nano model via Android AICore for Ask answers and smart dossier " +
-      "labels. No extra model weights are stored by this app, and documents stay on-device.",
+    detail = "Uses the system-managed Gemini Nano model via Android AICore for Ask answers and smart collection " +
+      "names. No extra model weights are stored by this app, and documents stay on-device.",
     tone = LocalModelStatusTone.Ready,
     availability = availability,
   )
   LlmAvailability.Downloadable -> LocalModelSummary(
     headline = "Gemini Nano ready to set up",
     detail = "This device supports the shared Gemini Nano model through Android AICore. Activate it to enable " +
-      "Ask answers and smart dossier labels with zero per-app model weights.",
+      "Ask answers and smart collection names with zero per-app model weights.",
     tone = LocalModelStatusTone.Unavailable,
     availability = availability,
   )
   LlmAvailability.Downloading -> LocalModelSummary(
     headline = "Preparing Gemini Nano...",
     detail = "Android AICore is preparing the shared Gemini Nano model on this device. Keyword search, OCR, " +
-      "and dossiers keep working in the meantime.",
+      "and collections keep working in the meantime.",
     tone = LocalModelStatusTone.Checking,
     availability = availability,
   )
