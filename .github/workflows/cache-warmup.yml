@@ -4,6 +4,10 @@ on:
   push:
     branches: [ main ]
 
+concurrency:
+  group: cache-warmup
+  cancel-in-progress: true
+
 jobs:
   warmup:
     runs-on: ubuntu-latest
@@ -24,4 +28,4 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
 
       - name: Warm up cache
-        run: ./gradlew assembleDebug testDebugUnitTest testReleaseUnitTest
+        run: ./gradlew spotlessCheck lintDebug ciDetekt dependencyGuard assembleDebug globalCiUnitTest globalCiVerifyRoborazzi
