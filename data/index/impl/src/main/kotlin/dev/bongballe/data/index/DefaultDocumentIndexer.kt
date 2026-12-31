@@ -649,9 +649,12 @@ internal constructor(
 
         if (batchPages.isNotEmpty()) {
           extractedPageCount += batchPages.count { it.text.isNotBlank() }
-          if (!inspectedSubject && batchPages.any { it.text.isNotBlank() }) {
+          val fallbackToPageSubject = if (!inspectedSubject && batchPages.any { it.text.isNotBlank() }) {
             documentSubjectHint = deadlineExtractor.extractDocumentSubject(batchPages)
             inspectedSubject = true
+            false
+          } else {
+            !inspectedSubject
           }
           deadlines.addAll(
             deadlineExtractor.extract(
@@ -660,6 +663,7 @@ internal constructor(
               pages = batchPages,
               nowEpochMillis = nowEpochMillis,
               documentSubjectHint = documentSubjectHint,
+              fallbackToPageSubject = fallbackToPageSubject,
             ),
           )
           batchPages.forEach { page ->

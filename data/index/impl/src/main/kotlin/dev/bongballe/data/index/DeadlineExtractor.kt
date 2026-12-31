@@ -36,11 +36,13 @@ internal class DeadlineExtractor(
     pages: List<DocumentPage>,
     nowEpochMillis: Long,
     documentSubjectHint: String? = null,
+    fallbackToPageSubject: Boolean = true,
   ): List<Insight.Deadline> {
     val locale = localeProvider()
     val config = getLocaleConfig(locale)
     val today = Instant.ofEpochMilli(nowEpochMillis).atZone(zoneIdProvider()).toLocalDate()
-    val documentSubject = documentSubjectHint?.takeIf { it.isNotBlank() } ?: extractDocumentSubject(pages, config)
+    val documentSubject = documentSubjectHint?.takeIf { it.isNotBlank() }
+      ?: if (fallbackToPageSubject) extractDocumentSubject(pages, config) else null
     val fallbackFilename = humanizeFilename(displayName)
 
     val results = mutableListOf<Insight.Deadline>()
@@ -117,10 +119,15 @@ internal class DeadlineExtractor(
     return null
   }
 
+  private fun isNoiseLine(line: String): Boolean =
+    URL_REGEX.containsMatchIn(line) ||
+      STATUS_BAR_REGEX.containsMatchIn(line) ||
+      PAGE_NUMBER_REGEX.matches(line) ||
+      line.count(Char::isLetter) < MIN_SUBJECT_LETTERS
+
   private fun isValidSubjectLine(line: String, config: LocaleDateConfig): Boolean {
     if (line.length !in MIN_SUBJECT_LEN..MAX_SUBJECT_LEN) return false
-    if (URL_REGEX.containsMatchIn(line)) return false
-    if (STATUS_BAR_REGEX.containsMatchIn(line) || PAGE_NUMBER_REGEX.matches(line)) return false
+    if (isNoiseLine(line)) return false
     if (METADATA_LABEL_REGEX.containsMatchIn(line)) return false
     if (extractDateMatches(line, config.monthMap, config.monthRegexes, config.dayFirstDefault).isNotEmpty()) {
       return false
@@ -128,7 +135,7 @@ internal class DeadlineExtractor(
     val nonWs = line.filterNot(Char::isWhitespace)
     if (nonWs.isEmpty()) return false
     val letterCount = nonWs.count(Char::isLetter)
-    return letterCount >= MIN_SUBJECT_LETTERS && letterCount.toDouble() / nonWs.length >= MIN_SUBJECT_LETTER_RATIO
+    return letterCount.toDouble() / nonWs.length >= MIN_SUBJECT_LETTER_RATIO
   }
 
   private fun shortenHeaderSegment(line: String): String {
@@ -159,7 +166,9 @@ internal class DeadlineExtractor(
     if (upperWord in UPPERCASE_CONNECTORS && !isFirstWord) {
       return word.lowercase(Locale.ROOT)
     }
-    if (letters.length in 2..3 && upperWord !in UPPERCASE_CONNECTORS && letters.all(Char::isUpperCase)) {
+    val isConsonantAcronym = letters.length in 2..4 &&
+      letters.all { it in 'A'..'Z' && it !in ASCII_VOWELS_AND_Y }
+    if (isConsonantAcronym || upperWord in KNOWN_UPPERCASE_ACRONYMS) {
       return word
     }
     return word.lowercase(Locale.ROOT).replaceFirstChar { it.titlecase(Locale.ROOT) }
@@ -292,6 +301,7 @@ internal class DeadlineExtractor(
   private fun extractClausePhrase(sentence: String, accepted: AcceptedMatch, locale: Locale): String {
     var phrase = if (accepted.fromAfterSlice) {
       sentence.substring(accepted.match.end)
+        .trimStart()
         .replace(LEADING_AFTER_CONNECTOR_REGEX, "")
         .trim()
         .trimEnd('.', ':', ',', ';', '!', '?', '-', '–', '—')
@@ -418,7 +428,7 @@ internal class DeadlineExtractor(
 
     if (cleanedSentence.length < SHORT_SENTENCE_CONTEXT_THRESHOLD) {
       val prevRaw = sentences.getOrNull(sentenceIndex - 1)?.trim()
-      if (prevRaw != null && isUsefulPrecedingContext(prevRaw, title, cleanedSentence)) {
+      if (prevRaw != null && isUsefulPrecedingContext(prevRaw, title, cleanedSentence, documentSubject)) {
         val combined = "$prevRaw · $cleanedSentence"
         if (combined.length <= MAX_SNIPPET_CHARS) return combined
       }
@@ -430,13 +440,26 @@ internal class DeadlineExtractor(
     return cleanedSentence
   }
 
-  private fun isUsefulPrecedingContext(prevRaw: String, title: String, sentence: String): Boolean {
+  private fun isUsefulPrecedingContext(
+    prevRaw: String,
+    title: String,
+    sentence: String,
+    documentSubject: String?,
+  ): Boolean {
     if (prevRaw.length !in MIN_PREV_CONTEXT_LEN..MAX_PREV_CONTEXT_LEN) return false
-    if (BULLET_START_REGEX.containsMatchIn(prevRaw)) return false
+    if (prevRaw.startsWith('#') || BULLET_START_REGEX.containsMatchIn(prevRaw)) return false
+    if (isNoiseLine(prevRaw)) return false
     if (NEGATION_REGEX.containsMatchIn(prevRaw)) return false
     if (PERSON_LABEL_REGEX.containsMatchIn(prevRaw)) return false
-    val lowerPrev = prevRaw.lowercase(Locale.ROOT)
-    return lowerPrev !in title.lowercase(Locale.ROOT) && lowerPrev !in sentence.lowercase(Locale.ROOT)
+    val normalizedPrev = prevRaw.replace(WHITESPACE_REGEX, " ").trim()
+    val lowerPrev = normalizedPrev.lowercase(Locale.ROOT)
+    val shortenedLowerPrev = shortenHeaderSegment(normalizedPrev).lowercase(Locale.ROOT)
+    val lowerTitle = title.lowercase(Locale.ROOT)
+    val lowerSentence = sentence.lowercase(Locale.ROOT)
+    if (lowerPrev in lowerTitle || lowerPrev in lowerSentence) return false
+    if (shortenedLowerPrev in lowerTitle || shortenedLowerPrev in lowerSentence) return false
+    val lowerSubject = documentSubject?.lowercase(Locale.ROOT)
+    return lowerSubject == null || (lowerSubject !in lowerPrev && lowerPrev !in lowerSubject)
   }
 
   private fun isUsefulSubjectContext(subject: String, title: String, sentence: String): Boolean {
@@ -706,7 +729,7 @@ internal class DeadlineExtractor(
     val FILENAME_SEPARATOR_REGEX = Regex("[_-]+")
     val BULLET_START_REGEX = Regex("^[-*•]\\s*")
     val LEADING_BULLET_REGEX = Regex("^(?:[-*•#]+\\s+)+")
-    val SUBCLAUSE_BOUNDARY_REGEX = Regex("(?:[,:|]|\\s+-\\s+)")
+    val SUBCLAUSE_BOUNDARY_REGEX = Regex("(?:[,:]\\s+|\\||\\s+-\\s+)")
     val DOTTED_ACRONYM_REGEX = Regex("^[A-Z](?:\\.[A-Z])+\\.?$")
     val URL_REGEX = Regex("(?i)(?:https?://|www\\.)")
     val PAGE_NUMBER_REGEX = Regex("(?i)^page\\s+\\d+(?:\\s+of\\s+\\d+)?$")
@@ -741,7 +764,22 @@ internal class DeadlineExtractor(
       UNICODE_FLAGS,
     ).toRegex()
 
-    val UPPERCASE_CONNECTORS = setOf("THE", "AND", "FOR", "OF", "IN", "ON", "TO", "AT", "BY", "OR")
+    val ASCII_VOWELS_AND_Y = setOf('A', 'E', 'I', 'O', 'U', 'Y')
+    val UPPERCASE_CONNECTORS = setOf(
+      "THE", "AND", "FOR", "OF", "IN", "ON", "TO", "AT", "BY", "OR",
+      "DE", "DU", "LA", "LE", "LES", "DES", "ET",
+      "DER", "DIE", "DAS", "UND", "VON", "ZU",
+      "DEL", "EL", "LOS", "LAS", "Y",
+      "DI", "DA", "IL", "LO", "DO", "DOS", "E",
+    )
+    val KNOWN_UPPERCASE_ACRONYMS = setOf(
+      "IRS", "HOA", "VAT", "GST", "EIN", "PIN", "VIN", "TIN", "ITIN", "SSN", "DOB", "ID", "IT",
+      "US", "USA", "UK", "EU", "UN", "AC", "ER", "GP", "CPA", "MBA", "DDS", "DVM",
+      "HSA", "FSA", "HMO", "PPO", "EPO", "IRA", "APR", "APY", "ATM", "SLA", "NDA", "MSA", "SOW",
+      "PTO", "ROI", "FAQ", "URL", "API", "HVAC", "COBRA", "FMLA", "HIPAA", "SEPA", "IBAN", "BIC",
+      "SWIFT", "NIF", "NIE", "CURP", "ABN", "ACN", "TFN", "PAN", "UPI", "GSTIN", "SIN", "CRA",
+      "HMRC", "DVLA", "AAA", "AARP",
+    )
     val BARE_VALIDITY_ADJECTIVES = setOf("valid", "gültig", "valable", "válido", "valido")
     val GENERIC_DEADLINE_NOUNS = setOf(
       "policy", "invoice", "payment", "bill", "coverage", "contract", "agreement", "subscription",

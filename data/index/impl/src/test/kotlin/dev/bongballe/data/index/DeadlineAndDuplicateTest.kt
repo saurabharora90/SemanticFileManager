@@ -456,6 +456,7 @@ class DeadlineAndDuplicateTest {
     ).single()
     assertThat(opaqueOnly.title).isEqualTo("Payment due")
     assertThat(opaqueOnly.title).doesNotContain("IMG_")
+    assertThat(opaqueOnly.contextSnippet).isEqualTo("Payment due 2027-02-01.")
   }
 
   @Test
@@ -496,6 +497,158 @@ class DeadlineAndDuplicateTest {
     assertThat(longDeadline.contextSnippet).contains("2027-04-20")
     assertThat(longDeadline.contextSnippet).startsWith("…")
     assertThat(longDeadline.contextSnippet).endsWith("…")
+  }
+
+  @Test
+  fun deadlineExtractor_handlesNoiseShortenedHeadersSpaceAfterDateTokensAndAcronyms() {
+    val today = java.time.LocalDate.of(2026, 10, 1)
+    val nowMillis = today.atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli()
+    val usExtractor = DeadlineExtractor(
+      localeProvider = { java.util.Locale.US },
+      zoneIdProvider = { java.time.ZoneOffset.UTC },
+    )
+    val deExtractor = DeadlineExtractor(
+      localeProvider = { java.util.Locale.GERMANY },
+      zoneIdProvider = { java.time.ZoneOffset.UTC },
+    )
+    val frExtractor = DeadlineExtractor(
+      localeProvider = { java.util.Locale.FRANCE },
+      zoneIdProvider = { java.time.ZoneOffset.UTC },
+    )
+
+    val shortenedHeader = usExtractor.extract(
+      documentId = DocumentId("Documents/IMG_001.pdf"),
+      displayName = "IMG_001.pdf",
+      pages = listOf(
+        DocumentPage(1, "PACIFIC POWER & LIGHT - MONTHLY ELECTRIC BILL STATEMENT\nPayment due 2027-02-01."),
+      ),
+      nowEpochMillis = nowMillis,
+    ).single()
+    assertThat(shortenedHeader.title).isEqualTo("Pacific Power & Light · Payment due")
+    assertThat(shortenedHeader.contextSnippet).isEqualTo("Payment due 2027-02-01.")
+
+    val markdownHeading = usExtractor.extract(
+      documentId = DocumentId("Documents/IMG_002.pdf"),
+      displayName = "IMG_002.pdf",
+      pages = listOf(DocumentPage(1, "# Apartment Lease\nPayment due 2027-02-01.")),
+      nowEpochMillis = nowMillis,
+    ).single()
+    assertThat(markdownHeading.contextSnippet).isEqualTo("Payment due 2027-02-01.")
+
+    val pageAndUrl = usExtractor.extract(
+      documentId = DocumentId("Documents/IMG_003.pdf"),
+      displayName = "IMG_003.pdf",
+      pages = listOf(DocumentPage(1, "Page 1 of 3\nhttps://example.com\nPayment due 2027-02-01.")),
+      nowEpochMillis = nowMillis,
+    ).single()
+    assertThat(pageAndUrl.contextSnippet).isEqualTo("Payment due 2027-02-01.")
+
+    val isAfterDate = usExtractor.extract(
+      documentId = DocumentId("Documents/IMG_004.pdf"),
+      displayName = "IMG_004.pdf",
+      pages = listOf(DocumentPage(1, "2027-03-15 is the payment due date.")),
+      nowEpochMillis = nowMillis,
+    ).single()
+    assertThat(isAfterDate.title).doesNotMatch("(?i)^is\\s.*")
+    assertThat(isAfterDate.title).contains("Payment due date")
+
+    val dashAfterDate = usExtractor.extract(
+      documentId = DocumentId("Documents/IMG_005.pdf"),
+      displayName = "IMG_005.pdf",
+      pages = listOf(DocumentPage(1, "March 15, 2027 - Renewal due")),
+      nowEpochMillis = nowMillis,
+    ).single()
+    assertThat(dashAfterDate.title).doesNotMatch("^-.*")
+    assertThat(dashAfterDate.title).contains("Renewal due")
+
+    val currencyBefore = usExtractor.extract(
+      documentId = DocumentId("Documents/IMG_006.pdf"),
+      displayName = "IMG_006.pdf",
+      pages = listOf(
+        DocumentPage(
+          1,
+          "Per your apartment lease agreement, your remaining balance of \$1,250.00 has payment due on 2027-05-15.",
+        ),
+      ),
+      nowEpochMillis = nowMillis,
+    ).single()
+    assertThat(currencyBefore.title).contains("\$1,250.00")
+
+    val timeBefore = usExtractor.extract(
+      documentId = DocumentId("Documents/IMG_007.pdf"),
+      displayName = "IMG_007.pdf",
+      pages = listOf(
+        DocumentPage(
+          1,
+          "Following your recent dental exam, your follow-up cleaning at 9:30 AM has an appointment on 2027-05-20.",
+        ),
+      ),
+      nowEpochMillis = nowMillis,
+    ).single()
+    assertThat(timeBefore.title).contains("9:30 AM")
+
+    val euDecimalBefore = deExtractor.extract(
+      documentId = DocumentId("Documents/IMG_008.pdf"),
+      displayName = "IMG_008.pdf",
+      pages = listOf(
+        DocumentPage(
+          1,
+          "Gemäß Ihrem Vertrag, beträgt die offene Rechnung 1.250,00 EUR zahlbar bis 15.05.2027.",
+        ),
+      ),
+      nowEpochMillis = nowMillis,
+    ).single()
+    assertThat(euDecimalBefore.title).contains("1.250,00")
+
+    val taxCaps = usExtractor.extract(
+      documentId = DocumentId("Documents/IMG_009.pdf"),
+      displayName = "IMG_009.pdf",
+      pages = listOf(DocumentPage(1, "ANNUAL TAX RETURN\nPayment due 2027-04-15.")),
+      nowEpochMillis = nowMillis,
+    ).single()
+    assertThat(taxCaps.title).contains("Annual Tax Return")
+
+    val gasCaps = usExtractor.extract(
+      documentId = DocumentId("Documents/IMG_010.pdf"),
+      displayName = "IMG_010.pdf",
+      pages = listOf(DocumentPage(1, "MONTHLY GAS BILL\nPayment due 2027-04-15.")),
+      nowEpochMillis = nowMillis,
+    ).single()
+    assertThat(gasCaps.title).contains("Monthly Gas Bill")
+
+    val irsCaps = usExtractor.extract(
+      documentId = DocumentId("Documents/IMG_011.pdf"),
+      displayName = "IMG_011.pdf",
+      pages = listOf(DocumentPage(1, "IRS TAX NOTICE\nPayment due 2027-04-15.")),
+      nowEpochMillis = nowMillis,
+    ).single()
+    assertThat(irsCaps.title).contains("IRS Tax Notice")
+
+    val derCaps = deExtractor.extract(
+      documentId = DocumentId("Documents/IMG_012.pdf"),
+      displayName = "IMG_012.pdf",
+      pages = listOf(DocumentPage(1, "DER VERTRAG\nZahlbar bis 15.04.2027.")),
+      nowEpochMillis = nowMillis,
+    ).single()
+    assertThat(derCaps.title).contains("Der Vertrag")
+
+    val lesCaps = frExtractor.extract(
+      documentId = DocumentId("Documents/IMG_013.pdf"),
+      displayName = "IMG_013.pdf",
+      pages = listOf(DocumentPage(1, "LES FACTURES\nÉchéance le 15/04/2027.")),
+      nowEpochMillis = nowMillis,
+    ).single()
+    assertThat(lesCaps.title).contains("Les Factures")
+
+    val noFallback = usExtractor.extract(
+      documentId = DocumentId("Documents/scan_02.pdf"),
+      displayName = "scan_02.pdf",
+      pages = listOf(DocumentPage(26, "SECTION 26 APPENDIX\nPayment due 2027-02-01.")),
+      nowEpochMillis = nowMillis,
+      documentSubjectHint = null,
+      fallbackToPageSubject = false,
+    ).single()
+    assertThat(noFallback.title).isEqualTo("Payment due")
   }
 
   private fun meta(
