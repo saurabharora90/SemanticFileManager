@@ -119,14 +119,19 @@ class IndexEvalTest {
     val deadlineTruth = json.decodeFromString<DeadlineGroundTruth>(
       readResource("evals/ground_truth/deadlines.json"),
     )
-    val extracted = insightRepo.observeInsights().first()
+    val deadlineInsights = insightRepo.observeInsights().first()
       .filterIsInstance<Insight.Deadline>()
+    val extracted = deadlineInsights
       .map { it.documentIds.first().relativePath to it.dueDateIso }
       .toSet()
     val expectedPairs = deadlineTruth.expected.map { it.documentId to it.dueDateIso }.toSet()
     val matched = (extracted intersect expectedPairs).size
     val recall = matched.toDouble() / expectedPairs.size.coerceAtLeast(1)
     assertThat(recall).isAtLeast(0.85)
+    for (deadline in deadlineInsights) {
+      assertThat(deadline.contextSnippet).isNotEmpty()
+      assertThat(deadline.title).doesNotContain("Due: ")
+    }
 
     for (forbidden in deadlineTruth.forbidden) {
       assertThat(extracted).doesNotContain(forbidden.documentId to forbidden.dueDateIso)
