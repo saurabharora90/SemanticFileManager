@@ -1,23 +1,43 @@
 package dev.bongballe.semanticfilemanager.ui
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.Text
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
 import dev.bongballe.libs.design.SfmNestedScaffold
 import dev.bongballe.libs.model.IndexProgress
 import dev.bongballe.libs.screenshot.setContentWithTheme
+import dev.bongballe.semanticfilemanager.navigation.TopLevelTab
 import dev.bongballe.semanticfilemanager.navigation.rememberAppNavigationState
 import dev.bongballe.semanticfilemanager.ui.onboarding.OnboardingScreen
 import dev.bongballe.semanticfilemanager.ui.onboarding.OnboardingStep
@@ -137,5 +157,205 @@ class AppShellUiTest {
     composeTestRule.onNodeWithText("Search / Ask").assertDoesNotExist()
     composeTestRule.onNode(hasText("Now") and isSelectable()).assertDoesNotExist()
     composeTestRule.onNode(hasText("Files") and isSelectable()).assertDoesNotExist()
+  }
+
+  @Test
+  fun appShell_collapsesDockOnScrollDownAndExpandsOnScrollUp() {
+    var commandClicks = 0
+    composeTestRule.setContentWithTheme {
+      val navState = rememberAppNavigationState(startTab = TopLevelTab.Files)
+      AppShell(
+        navigationState = navState,
+        onOpenCommandSearch = { commandClicks++ },
+        nowContent = { _, _ -> Text("Now Content") },
+        filesContent = { innerPadding, _, filesModifier ->
+          LazyColumn(
+            modifier = filesModifier.testTag("filesScrollList"),
+            contentPadding = innerPadding,
+          ) {
+            items(30) { index ->
+              Text(
+                text = "File row $index",
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .height(64.dp)
+                  .padding(horizontal = 16.dp),
+              )
+            }
+          }
+        },
+        settingsContent = { _, _ -> Text("Settings Content") },
+      )
+    }
+
+    composeTestRule.onNodeWithTag("filesScrollList").performTouchInput { swipeUp() }
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNode(hasText("Now") and isSelectable()).assertDoesNotExist()
+    composeTestRule.onNode(hasText("Files") and isSelectable()).assertDoesNotExist()
+    composeTestRule.onNodeWithText("Search / Ask").assertDoesNotExist()
+    composeTestRule.onNodeWithContentDescription("Files").assertIsDisplayed()
+    composeTestRule.onNodeWithContentDescription("Search / Ask").assertIsDisplayed().performClick()
+    assertThat(commandClicks).isEqualTo(1)
+
+    composeTestRule.onNodeWithTag("filesScrollList").performTouchInput { swipeDown() }
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNode(hasText("Now") and isSelectable()).assertIsDisplayed()
+    composeTestRule.onNode(hasText("Files") and isSelectable()).assertIsDisplayed()
+    composeTestRule.onNodeWithText("Search / Ask").assertIsDisplayed()
+  }
+
+  @Test
+  fun appShell_tappingCollapsedActiveTabExpandsDockWithoutReselecting() {
+    val reselects = mutableListOf<TopLevelTab>()
+    lateinit var capturedNavState: dev.bongballe.semanticfilemanager.navigation.AppNavigationState
+    composeTestRule.setContentWithTheme {
+      val navState = rememberAppNavigationState(startTab = TopLevelTab.Files)
+      capturedNavState = navState
+      LaunchedEffect(navState) {
+        navState.reselectEvents.collect { reselects.add(it) }
+      }
+      AppShell(
+        navigationState = navState,
+        onOpenCommandSearch = {},
+        nowContent = { _, _ -> Text("Now Content") },
+        filesContent = { innerPadding, _, filesModifier ->
+          LazyColumn(
+            modifier = filesModifier.testTag("filesScrollList"),
+            contentPadding = innerPadding,
+          ) {
+            items(30) { index ->
+              Text(
+                text = "File row $index",
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .height(64.dp)
+                  .padding(horizontal = 16.dp),
+              )
+            }
+          }
+        },
+        settingsContent = { _, _ -> Text("Settings Content") },
+      )
+    }
+
+    composeTestRule.onNodeWithTag("filesScrollList").performTouchInput { swipeUp() }
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNode(hasText("Now") and isSelectable()).assertDoesNotExist()
+    composeTestRule.onNodeWithContentDescription("Files").assertIsDisplayed().performClick()
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNode(hasText("Now") and isSelectable()).assertIsDisplayed()
+    composeTestRule.onNode(hasText("Files") and isSelectable()).assertIsDisplayed()
+    composeTestRule.onNodeWithText("Search / Ask").assertIsDisplayed()
+    assertThat(reselects).isEmpty()
+
+    composeTestRule.onNode(hasText("Now") and isSelectable()).performClick()
+    composeTestRule.waitForIdle()
+    assertThat(capturedNavState.selectedTab).isEqualTo(TopLevelTab.Now)
+  }
+
+  @Test
+  fun appShell_doesNotCollapseDockWhenContentCannotScroll() {
+    composeTestRule.setContentWithTheme {
+      val navState = rememberAppNavigationState(startTab = TopLevelTab.Now)
+      AppShell(
+        navigationState = navState,
+        onOpenCommandSearch = {},
+        nowContent = { _, nowModifier ->
+          LazyColumn(modifier = nowModifier.testTag("shortList")) {
+            items(2) { index ->
+              Text(
+                text = "Short row $index",
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .height(48.dp),
+              )
+            }
+          }
+        },
+        filesContent = { _, _, _ -> Text("Files Content") },
+        settingsContent = { _, _ -> Text("Settings Content") },
+      )
+    }
+
+    composeTestRule.onNodeWithTag("shortList").performTouchInput { swipeUp() }
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNode(hasText("Now") and isSelectable()).assertIsDisplayed()
+    composeTestRule.onNode(hasText("Files") and isSelectable()).assertIsDisplayed()
+    composeTestRule.onNodeWithText("Search / Ask").assertIsDisplayed()
+  }
+
+  @Test
+  fun appShell_collapsesAndExpandsWithChildPreScrollConsumer() {
+    var consumedHeaderOffset by mutableFloatStateOf(0f)
+    composeTestRule.setContentWithTheme {
+      val navState = rememberAppNavigationState(startTab = TopLevelTab.Files)
+      val headerConnection = remember {
+        object : NestedScrollConnection {
+          private val headerLimitPx = 400f
+
+          override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+            val previous = consumedHeaderOffset
+            val updated = (previous + available.y).coerceIn(-headerLimitPx, 0f)
+            consumedHeaderOffset = updated
+            return Offset(x = 0f, y = updated - previous)
+          }
+        }
+      }
+      AppShell(
+        navigationState = navState,
+        onOpenCommandSearch = {},
+        nowContent = { _, _ -> Text("Now Content") },
+        filesContent = { innerPadding, _, filesModifier ->
+          Column(
+            modifier = filesModifier
+              .fillMaxSize()
+              .nestedScroll(headerConnection),
+          ) {
+            LazyColumn(
+              modifier = Modifier
+                .fillMaxSize()
+                .testTag("preScrollList"),
+              contentPadding = innerPadding,
+            ) {
+              items(2) { index ->
+                Text(
+                  text = "Row $index",
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .height(64.dp),
+                )
+              }
+            }
+          }
+        },
+        settingsContent = { _, _ -> Text("Settings Content") },
+      )
+    }
+
+    composeTestRule.onNodeWithTag("preScrollList").performTouchInput {
+      swipeUp(startY = centerY, endY = centerY - 220f)
+    }
+    composeTestRule.waitForIdle()
+
+    assertThat(consumedHeaderOffset).isLessThan(0f)
+    composeTestRule.onNode(hasText("Now") and isSelectable()).assertDoesNotExist()
+    composeTestRule.onNodeWithText("Search / Ask").assertDoesNotExist()
+    composeTestRule.onNodeWithContentDescription("Files").assertIsDisplayed()
+    composeTestRule.onNodeWithContentDescription("Search / Ask").assertIsDisplayed()
+
+    composeTestRule.onNodeWithTag("preScrollList").performTouchInput {
+      swipeDown(startY = centerY, endY = centerY + 220f)
+    }
+    composeTestRule.waitForIdle()
+
+    assertThat(consumedHeaderOffset).isEqualTo(0f)
+    composeTestRule.onNode(hasText("Now") and isSelectable()).assertIsDisplayed()
+    composeTestRule.onNode(hasText("Files") and isSelectable()).assertIsDisplayed()
+    composeTestRule.onNodeWithText("Search / Ask").assertIsDisplayed()
   }
 }

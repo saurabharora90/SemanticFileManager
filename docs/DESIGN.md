@@ -45,6 +45,13 @@ the entire app lives inside **two primary destinations** plus **one persistent f
 This shell stays constant from V1 through V4. Every future capability extends one of these three
 surfaces cleanly.
 
+On scroll down across `Now` or `Files`, the floating dock collapses with Material 3 Expressive
+spring motion (`MaterialTheme.motionScheme`) into two `56.dp` corner circles: the active tab's
+icon circle on the start edge (tap to re-expand without reselecting) and a two-tone Search +
+Sparkle icon circle on the end edge (tap to open Search / Ask). Scrolling up re-expands the full
+dock, while the center gap stays open with no scrim so content and touch input pass through.
+Touch exploration (TalkBack) keeps the dock expanded.
+
 ---
 
 ## 3. Surface Breakdown (and How Features Scale V1 -> V4)
