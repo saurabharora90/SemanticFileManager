@@ -74,6 +74,12 @@ internal interface IndexStore {
     maxResults: Int,
   ): List<ChunkText>
   fun getLeadingChunkTextsByDocument(maxChunksPerDoc: Int = 2): Map<DocumentId, List<String>>
+  fun getLeadingChunkTextsForDocuments(
+    ids: Set<DocumentId>,
+    maxChunksPerDoc: Int = 2,
+  ): Map<DocumentId, List<String>> =
+    getLeadingChunkTextsByDocument(maxChunksPerDoc).filterKeys { it in ids }
+  fun observeIndexChanges(): Flow<Unit>
 
   fun observeInsights(): Flow<List<Insight>>
   fun getAllInsights(): List<Insight>

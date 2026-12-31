@@ -1,7 +1,9 @@
 package dev.bongballe.libs.design
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -81,6 +83,25 @@ class SfmCommandBarTest {
         trailingContent = { SfmCommandBarDefaults.SparkleIcon() },
       ) {
         SfmCommandBarDefaults.Placeholder("Search or ask your files...")
+      }
+    }
+    composeTestRule.onRoot().captureRoboImage()
+  }
+
+  @Test
+  fun command_bar_spotlight() {
+    composeTestRule.setContentWithTheme {
+      val colors = MaterialTheme.colorScheme
+      SfmCommandBar(
+        onClick = {},
+        modifier = Modifier.padding(16.dp),
+        containerColor = colors.primaryContainer,
+        contentColor = colors.onPrimaryContainer,
+        border = BorderStroke(1.5.dp, colors.primary),
+        leadingContent = { SfmCommandBarDefaults.SearchIcon() },
+        trailingContent = { SfmCommandBarDefaults.SparkleIcon() },
+      ) {
+        SfmCommandBarDefaults.Placeholder("Search / Ask")
       }
     }
     composeTestRule.onRoot().captureRoboImage()

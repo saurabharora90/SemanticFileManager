@@ -99,6 +99,8 @@ class DefaultUserPreferencesRepositoryTest {
       repo.setWeeklyStorageDigestEnabled(false)
       repo.setOnboardingCompleted(true)
       repo.setLastStorageDigestNotifiedEpochMillis(1_735_000_000_000L)
+      repo.setHasCompletedFirstSearch(true)
+      repo.setSearchNudgeDismissed(true)
 
       val updated = repo.getPreferences()
       assertThat(updated.ocrEnabled).isFalse()
@@ -108,6 +110,8 @@ class DefaultUserPreferencesRepositoryTest {
       assertThat(updated.weeklyStorageDigestEnabled).isFalse()
       assertThat(updated.onboardingCompleted).isTrue()
       assertThat(updated.lastStorageDigestNotifiedEpochMillis).isEqualTo(1_735_000_000_000L)
+      assertThat(updated.hasCompletedFirstSearch).isTrue()
+      assertThat(updated.searchNudgeDismissed).isTrue()
 
       closeScopes()
       val reloaded = createRepository()

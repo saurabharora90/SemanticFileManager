@@ -8,11 +8,14 @@ import dev.bongballe.libs.base.DispatcherType
 import dev.bongballe.libs.base.qualifier.WithDispatcherType
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
+import dev.bongballe.libs.model.DocumentType
 import dev.bongballe.libs.model.Dossier
 import dev.bongballe.libs.model.DuplicateGroup
+import dev.bongballe.libs.model.ExtractionStatus
 import dev.bongballe.libs.model.Insight
 import dev.bongballe.libs.model.InsightId
 import dev.bongballe.libs.model.InsightStatus
+import dev.bongballe.libs.model.SearchDiscoverySnapshot
 import dev.bongballe.libs.model.SearchHit
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.ContributesBinding
@@ -22,8 +25,11 @@ import java.util.UUID
 import kotlin.coroutines.CoroutineContext
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.withContext
 import logcat.LogPriority
 import logcat.asLog
@@ -274,12 +280,67 @@ internal constructor(
           score = normalizedScore,
           semanticScore = vec?.score ?: 0f,
           keywordScore = kw?.score ?: 0f,
+          documentType = doc.metadata.type,
         )
       }
     }.sortedWith(
       compareByDescending<SearchHit> { it.score }
         .thenByDescending { it.semanticScore + it.keywordScore },
     ).take(limit)
+  }
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  override fun observeSearchDiscovery(maxSuggestions: Int): Flow<SearchDiscoverySnapshot> =
+    store.observeIndexChanges()
+      .mapLatest {
+        withContext(ioContext) {
+          computeSearchDiscovery(maxSuggestions)
+        }
+      }
+      .distinctUntilChanged()
+
+  private fun computeSearchDiscovery(maxSuggestions: Int): SearchDiscoverySnapshot {
+    val startMark = TimeSource.Monotonic.markNow()
+    val allDocs = store.getAllDocumentMetadata()
+    val dossiers = store.getAllDossiers()
+    val indexed = allDocs.filter {
+      !it.isTrashed && it.extractionStatus == ExtractionStatus.INDEXED
+    }
+    val sampleImageIds = indexed
+      .asSequence()
+      .filter { it.type == DocumentType.IMAGE }
+      .sortedByDescending { it.lastModifiedEpochMillis }
+      .take(MAX_DISCOVERY_SAMPLE_IMAGES)
+      .map { it.id }
+      .toSet()
+    val sampleTextIds = indexed
+      .asSequence()
+      .filter {
+        it.type == DocumentType.PDF ||
+          it.type == DocumentType.DOCX ||
+          it.type == DocumentType.TEXT ||
+          it.type == DocumentType.MARKDOWN
+      }
+      .sortedByDescending { it.lastModifiedEpochMillis }
+      .take(MAX_DISCOVERY_SAMPLE_TEXT_DOCS)
+      .map { it.id }
+      .toSet()
+    val sampledChunks = store.getLeadingChunkTextsForDocuments(
+      ids = sampleImageIds + sampleTextIds,
+      maxChunksPerDoc = DISCOVERY_CHUNKS_PER_DOC,
+    )
+    val snapshot = SearchSuggestionBuilder.build(
+      documents = allDocs,
+      dossiers = dossiers,
+      leadingChunks = sampledChunks,
+      maxSuggestions = maxSuggestions,
+    )
+    logcat(LogPriority.DEBUG) {
+      "Search discovery refreshed: docs=${snapshot.searchableDocumentCount}, " +
+        "images=${snapshot.searchableImageCount}, suggestions=${snapshot.suggestions.size}, " +
+        "elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
+    }
+    return snapshot
   }
 
   private data class RankedCandidate(val rank: Int, val pageNumber: Int, val text: String, val score: Float)
@@ -292,6 +353,9 @@ internal constructor(
     const val MIN_KEYWORD_BM25 = 0.15f
     const val MIN_VECTOR_COSINE = 0.20f
     const val MAX_SNIPPET_CHARS = 220
+    const val MAX_DISCOVERY_SAMPLE_IMAGES = 20
+    const val MAX_DISCOVERY_SAMPLE_TEXT_DOCS = 20
+    const val DISCOVERY_CHUNKS_PER_DOC = 2
   }
 }
 

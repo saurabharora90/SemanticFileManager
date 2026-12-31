@@ -311,6 +311,42 @@ internal class ObjectBoxIndexStore private constructor(
     }
   }
 
+  override fun getLeadingChunkTextsForDocuments(
+    ids: Set<DocumentId>,
+    maxChunksPerDoc: Int,
+  ): Map<DocumentId, List<String>> {
+    if (ids.isEmpty() || maxChunksPerDoc <= 0) return emptyMap()
+    val paths = ids.map { it.relativePath }.toTypedArray()
+    val byDoc = HashMap<DocumentId, MutableList<Pair<Int, String>>>()
+    val condition = ChunkEntity_.documentPath
+      .oneOf(paths, QueryBuilder.StringOrder.CASE_SENSITIVE)
+      .and(ChunkEntity_.chunkIndex.less(maxChunksPerDoc.toLong()))
+    chunkBox.query(condition).build().use { query ->
+      for (entity in query.find()) {
+        val docId = DocumentId(entity.documentPath)
+        byDoc.getOrPut(docId) { mutableListOf() }.add(entity.chunkIndex to entity.text)
+      }
+    }
+    return byDoc.mapValues { (_, entries) ->
+      entries.sortedBy { it.first }.map { it.second }
+    }
+  }
+
+  override fun observeIndexChanges(): Flow<Unit> = callbackFlow {
+    val docSub = boxStore.subscribe(DocumentEntity::class.java).observer {
+      trySend(Unit)
+    }
+    val dossierSub = boxStore.subscribe(DossierEntity::class.java).onlyChanges().observer {
+      trySend(Unit)
+    }
+    awaitClose {
+      docSub.cancel()
+      dossierSub.cancel()
+    }
+  }
+    .conflate()
+    .flowOn(ioContext)
+
   private fun <E, T> observeEntity(
     entityClass: Class<E>,
     reader: () -> T,

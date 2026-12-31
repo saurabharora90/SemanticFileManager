@@ -444,6 +444,14 @@ class SettingsViewModelTest {
     override suspend fun setLastStorageDigestNotifiedEpochMillis(epochMillis: Long) {
       state.update { it.copy(lastStorageDigestNotifiedEpochMillis = epochMillis) }
     }
+
+    override suspend fun setHasCompletedFirstSearch(completed: Boolean) {
+      state.update { it.copy(hasCompletedFirstSearch = completed) }
+    }
+
+    override suspend fun setSearchNudgeDismissed(dismissed: Boolean) {
+      state.update { it.copy(searchNudgeDismissed = dismissed) }
+    }
   }
 
   private class FakeDocumentIndexer(

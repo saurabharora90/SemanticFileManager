@@ -714,6 +714,12 @@ class AppGraphAndWorkTest {
     override suspend fun setLastStorageDigestNotifiedEpochMillis(epochMillis: Long) {
       state.value = state.value.copy(lastStorageDigestNotifiedEpochMillis = epochMillis)
     }
+    override suspend fun setHasCompletedFirstSearch(completed: Boolean) {
+      state.value = state.value.copy(hasCompletedFirstSearch = completed)
+    }
+    override suspend fun setSearchNudgeDismissed(dismissed: Boolean) {
+      state.value = state.value.copy(searchNudgeDismissed = dismissed)
+    }
   }
 
   private class FakeDossierRepository(initial: List<Dossier>) : DossierRepository {
