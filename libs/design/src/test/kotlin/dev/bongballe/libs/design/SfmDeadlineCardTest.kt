@@ -7,6 +7,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -60,7 +64,9 @@ class SfmDeadlineCardTest {
     }
 
     composeTestRule.onNodeWithText("Ignore").performClick()
-    composeTestRule.onNodeWithText("Lease_2027_Final.pdf").performClick()
+    composeTestRule.onNodeWithText("Lease_2027_Final.pdf")
+      .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+      .performClick()
     composeTestRule.onNodeWithText("Add to calendar").performClick()
 
     assertThat(ignoreClicks).isEqualTo(1)

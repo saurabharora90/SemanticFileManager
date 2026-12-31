@@ -1,5 +1,6 @@
 package dev.bongballe.libs.base
 
+import dev.bongballe.libs.model.DuplicateKind
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -147,6 +148,31 @@ fun formatDuplicateLocationLabels(relativePaths: List<String>): Map<String, Stri
     }
   }
   return result
+}
+
+fun formatDuplicateGroupTitle(kind: DuplicateKind, memberCount: Int): String {
+  val label = when (kind) {
+    DuplicateKind.EXACT -> "Exact duplicate"
+    DuplicateKind.VERSION_CHAIN -> "Version chain"
+    DuplicateKind.NEAR -> "Similar files"
+  }
+  return "$label · $memberCount files"
+}
+
+fun formatDuplicateGroupRationale(kind: DuplicateKind, relativePaths: List<String>): String {
+  val folderCount = relativePaths
+    .map { it.replace('\\', '/').trim('/').substringBeforeLast('/', "") }
+    .distinct()
+    .size
+  return when (kind) {
+    DuplicateKind.EXACT -> if (folderCount > 1) {
+      "Identical file in $folderCount folders"
+    } else {
+      "Identical file copies in the same folder"
+    }
+    DuplicateKind.VERSION_CHAIN -> "Same document family, keeping newest copy"
+    DuplicateKind.NEAR -> "Visually or closely matching files, keeping best copy"
+  }
 }
 
 private fun parseIsoDateOrNull(isoDate: String): LocalDate? = try {

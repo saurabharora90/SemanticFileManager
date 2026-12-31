@@ -1,6 +1,7 @@
 package dev.bongballe.libs.base
 
 import com.google.common.truth.Truth.assertThat
+import dev.bongballe.libs.model.DuplicateKind
 import java.time.Instant
 import java.time.ZoneOffset
 import org.junit.Test
@@ -130,5 +131,43 @@ class FormattersTest {
         "Download/a (1).pdf" to "Downloads",
       ),
     )
+  }
+
+  @Test
+  fun formatDuplicateGroupTitleAndRationale_coverAllKindsAndFolderCounts() {
+    assertThat(formatDuplicateGroupTitle(DuplicateKind.EXACT, 2)).isEqualTo("Exact duplicate · 2 files")
+    assertThat(formatDuplicateGroupTitle(DuplicateKind.VERSION_CHAIN, 3)).isEqualTo("Version chain · 3 files")
+    assertThat(formatDuplicateGroupTitle(DuplicateKind.NEAR, 4)).isEqualTo("Similar files · 4 files")
+
+    assertThat(
+      formatDuplicateGroupRationale(
+        DuplicateKind.EXACT,
+        listOf("Documents/policy.pdf", "Download/policy.pdf"),
+      ),
+    ).isEqualTo("Identical file in 2 folders")
+    assertThat(
+      formatDuplicateGroupRationale(
+        DuplicateKind.EXACT,
+        listOf("Download/a.pdf", "Download/a (1).pdf"),
+      ),
+    ).isEqualTo("Identical file copies in the same folder")
+    assertThat(
+      formatDuplicateGroupRationale(
+        DuplicateKind.EXACT,
+        listOf("Documents\\2026\\a.pdf", "Documents/2026/a (1).pdf"),
+      ),
+    ).isEqualTo("Identical file copies in the same folder")
+    assertThat(
+      formatDuplicateGroupRationale(
+        DuplicateKind.VERSION_CHAIN,
+        listOf("Documents/v1.pdf", "Documents/v2.pdf"),
+      ),
+    ).isEqualTo("Same document family, keeping newest copy")
+    assertThat(
+      formatDuplicateGroupRationale(
+        DuplicateKind.NEAR,
+        listOf("Pictures/a.jpg", "Pictures/b.jpg"),
+      ),
+    ).isEqualTo("Visually or closely matching files, keeping best copy")
   }
 }

@@ -24,6 +24,7 @@ foundry {
 }
 
 dependencies {
+  api(project(":libs:model"))
   implementation(libs.androidx.core.ktx)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)

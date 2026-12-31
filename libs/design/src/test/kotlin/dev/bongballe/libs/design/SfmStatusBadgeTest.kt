@@ -6,6 +6,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -41,7 +45,9 @@ class SfmStatusBadgeTest {
         Text("Duplicate", style = MaterialTheme.typography.labelSmallEmphasized)
       }
     }
-    composeTestRule.onNodeWithText("Duplicate").performClick()
+    composeTestRule.onNodeWithText("Duplicate")
+      .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+      .performClick()
     assertThat(clicks).isEqualTo(1)
   }
 

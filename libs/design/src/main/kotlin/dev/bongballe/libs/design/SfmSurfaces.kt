@@ -20,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 
 /** Section header row with slot-based title and optional trailing action. */
@@ -102,7 +103,7 @@ fun SfmStatusBadge(
     label = "statusBadgeContentColor",
   )
   val border = if (tone == SfmBadgeTone.Outline) BorderStroke(1.dp, colors.outlineVariant) else null
-  val clickModifier = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
+  val clickModifier = if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier
 
   Surface(
     modifier = modifier,
