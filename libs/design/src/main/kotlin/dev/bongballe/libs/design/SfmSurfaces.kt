@@ -1,7 +1,5 @@
 package dev.bongballe.libs.design
 
-import androidx.compose.animation.Animatable
-import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
@@ -19,10 +17,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -154,32 +148,6 @@ fun SfmEmptyStateCard(
   }
 }
 
-private class ColorAnimationGate(val initialColor: Color) {
-  var hasChanged: Boolean = false
-}
-
-@Composable
-internal fun rememberDeferredColorOnChange(
-  targetValue: Color,
-  animationSpec: AnimationSpec<Color>,
-): () -> Color {
-  val gate = remember { ColorAnimationGate(initialColor = targetValue) }
-  if (targetValue != gate.initialColor) {
-    gate.hasChanged = true
-  }
-  if (gate.hasChanged) {
-    val animatable = remember { Animatable(gate.initialColor) }
-    val latestSpec by rememberUpdatedState(animationSpec)
-    LaunchedEffect(animatable, targetValue) {
-      if (animatable.targetValue != targetValue) {
-        animatable.animateTo(targetValue, latestSpec)
-      }
-    }
-    return { animatable.value }
-  }
-  return { gate.initialColor }
-}
-
 /** Reusable tonal card row supporting optional click, long-click, selection state, and slots. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -208,7 +176,7 @@ fun SfmListItemCard(
   trailingContent: (@Composable () -> Unit)? = null,
 ) {
   val motion = MaterialTheme.motionScheme
-  val containerColorProvider = rememberDeferredColorOnChange(
+  val animatedContainerColor = rememberLazyAnimatedColor(
     targetValue = containerColor,
     animationSpec = motion.fastEffectsSpec(),
   )
@@ -231,7 +199,7 @@ fun SfmListItemCard(
     Row(
       modifier = Modifier
         .fillMaxWidth()
-        .drawBehind { drawRect(color = containerColorProvider()) }
+        .drawBehind { drawRect(color = animatedContainerColor.value) }
         .then(interactionModifier)
         .defaultMinSize(minHeight = minHeight)
         .padding(contentPadding),

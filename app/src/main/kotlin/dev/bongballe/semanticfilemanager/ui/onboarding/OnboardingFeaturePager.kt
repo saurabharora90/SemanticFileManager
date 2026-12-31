@@ -1,8 +1,5 @@
 package dev.bongballe.semanticfilemanager.ui.onboarding
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,19 +21,24 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import dev.bongballe.libs.design.SfmPrimaryButton
+import dev.bongballe.libs.design.rememberLazyAnimatedColor
+import dev.bongballe.libs.design.rememberLazyAnimatedDp
 import dev.bongballe.semanticfilemanager.R
 import kotlinx.coroutines.launch
 
@@ -51,10 +53,10 @@ internal fun OnboardingFeaturePager(
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
-  val motion = MaterialTheme.motionScheme
   val clampedInitial = initialPage.coerceIn(0, FEATURE_PAGE_COUNT - 1)
   val pagerState = rememberPagerState(initialPage = clampedInitial, pageCount = { FEATURE_PAGE_COUNT })
   val coroutineScope = rememberCoroutineScope()
+  val currentPage = pagerState.currentPage
 
   Column(
     modifier = modifier
@@ -131,43 +133,26 @@ internal fun OnboardingFeaturePager(
         verticalAlignment = Alignment.CenterVertically,
       ) {
         repeat(FEATURE_PAGE_COUNT) { index ->
-          val isSelected = pagerState.currentPage == index
-          val dotWidth by animateDpAsState(
-            targetValue = if (isSelected) 24.dp else 8.dp,
-            animationSpec = motion.fastSpatialSpec(),
-            label = "onboardingDotWidth",
-          )
-          val dotColor by animateColorAsState(
-            targetValue = if (isSelected) colors.primary else colors.outlineVariant,
-            animationSpec = motion.fastEffectsSpec(),
-            label = "onboardingDotColor",
-          )
-          Box(
-            modifier = Modifier
-              .size(width = dotWidth, height = 8.dp)
-              .clip(CircleShape)
-              .background(dotColor)
-              .semantics {
-                contentDescription = "Slide ${index + 1} of $FEATURE_PAGE_COUNT"
-                selected = isSelected
+          PagerIndicatorDot(
+            index = index,
+            isSelected = currentPage == index,
+            onClick = {
+              coroutineScope.launch {
+                pagerState.animateScrollToPage(index)
               }
-              .clickable(role = Role.Tab) {
-                coroutineScope.launch {
-                  pagerState.animateScrollToPage(index)
-                }
-              },
+            },
           )
         }
       }
 
-      val isLastPage = pagerState.currentPage == FEATURE_PAGE_COUNT - 1
+      val isLastPage = currentPage == FEATURE_PAGE_COUNT - 1
       SfmPrimaryButton(
         onClick = {
           if (isLastPage) {
             onContinueClick()
           } else {
             coroutineScope.launch {
-              pagerState.animateScrollToPage(pagerState.currentPage + 1)
+              pagerState.animateScrollToPage(currentPage + 1)
             }
           }
         },
@@ -182,6 +167,44 @@ internal fun OnboardingFeaturePager(
       }
     }
   }
+}
+
+@Composable
+private fun PagerIndicatorDot(
+  index: Int,
+  isSelected: Boolean,
+  onClick: () -> Unit,
+) {
+  val colors = MaterialTheme.colorScheme
+  val motion = MaterialTheme.motionScheme
+  val dotWidth = rememberLazyAnimatedDp(
+    targetValue = if (isSelected) 24.dp else 8.dp,
+    animationSpec = motion.fastSpatialSpec(),
+  )
+  val dotColor = rememberLazyAnimatedColor(
+    targetValue = if (isSelected) colors.primary else colors.outlineVariant,
+    animationSpec = motion.fastEffectsSpec(),
+  )
+  Box(
+    modifier = Modifier
+      .height(8.dp)
+      .layout { measurable, constraints ->
+        val widthPx = constraints.constrainWidth(dotWidth.value.roundToPx().coerceAtLeast(0))
+        val placeable = measurable.measure(
+          Constraints.fixed(width = widthPx, height = constraints.maxHeight),
+        )
+        layout(placeable.width, placeable.height) {
+          placeable.placeRelative(0, 0)
+        }
+      }
+      .clip(CircleShape)
+      .drawBehind { drawRect(color = dotColor.value) }
+      .semantics {
+        contentDescription = "Slide ${index + 1} of $FEATURE_PAGE_COUNT"
+        selected = isSelected
+      }
+      .clickable(role = Role.Tab, onClick = onClick),
+  )
 }
 
 @Composable

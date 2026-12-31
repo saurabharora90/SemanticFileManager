@@ -4,10 +4,7 @@ import android.content.Context
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -69,7 +66,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -79,14 +75,18 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
 import coil3.compose.AsyncImage
 import dev.bongballe.libs.design.FileVisualKind
 import dev.bongballe.libs.design.SfmBadgeTone
@@ -102,6 +102,9 @@ import dev.bongballe.libs.design.SfmSectionHeaderDefaults
 import dev.bongballe.libs.design.SfmStatusBadge
 import dev.bongballe.libs.design.SfmTonalButton
 import dev.bongballe.libs.design.rememberFilePreviewRequest
+import dev.bongballe.libs.design.rememberLazyAnimatedColor
+import dev.bongballe.libs.design.rememberLazyAnimatedDp
+import dev.bongballe.libs.design.rememberLazyAnimatedFloat
 import java.io.File
 import kotlin.math.roundToInt
 import dev.bongballe.libs.design.R as DesignR
@@ -175,29 +178,45 @@ internal fun BreadcrumbPillBar(
         modifier = Modifier
           .weight(1f)
           .fillMaxHeight()
-          .drawWithContent {
-            drawContent()
+          .drawWithCache {
             val fadeWidthPx = 24.dp.toPx().coerceAtMost(size.width / 2f)
             val isLtr = layoutDirection == LayoutDirection.Ltr
-            if (scrollState.canScrollBackward) {
-              val startX = if (isLtr) 0f else size.width - fadeWidthPx
-              val endX = if (isLtr) fadeWidthPx else size.width
-              val gradColors = if (isLtr) listOf(fadeColor, Color.Transparent) else listOf(Color.Transparent, fadeColor)
-              drawRect(
-                brush = Brush.horizontalGradient(colors = gradColors, startX = startX, endX = endX),
-                topLeft = Offset(x = startX, y = 0f),
-                size = Size(width = fadeWidthPx, height = size.height),
-              )
+            val startFadeStartX = if (isLtr) 0f else size.width - fadeWidthPx
+            val startFadeEndX = if (isLtr) fadeWidthPx else size.width
+            val startFadeColors = if (isLtr) {
+              listOf(fadeColor, Color.Transparent)
+            } else {
+              listOf(Color.Transparent, fadeColor)
             }
-            if (scrollState.canScrollForward) {
-              val startX = if (isLtr) size.width - fadeWidthPx else 0f
-              val endX = if (isLtr) size.width else fadeWidthPx
-              val gradColors = if (isLtr) listOf(Color.Transparent, fadeColor) else listOf(fadeColor, Color.Transparent)
-              drawRect(
-                brush = Brush.horizontalGradient(colors = gradColors, startX = startX, endX = endX),
-                topLeft = Offset(x = startX, y = 0f),
-                size = Size(width = fadeWidthPx, height = size.height),
-              )
+            val startFadeBrush = Brush.horizontalGradient(
+              colors = startFadeColors,
+              startX = startFadeStartX,
+              endX = startFadeEndX,
+            )
+            val endFadeStartX = if (isLtr) size.width - fadeWidthPx else 0f
+            val endFadeEndX = if (isLtr) size.width else fadeWidthPx
+            val endFadeColors = if (isLtr) {
+              listOf(Color.Transparent, fadeColor)
+            } else {
+              listOf(fadeColor, Color.Transparent)
+            }
+            val endFadeBrush = Brush.horizontalGradient(
+              colors = endFadeColors,
+              startX = endFadeStartX,
+              endX = endFadeEndX,
+            )
+            val edgeSize = Size(width = fadeWidthPx, height = size.height)
+            val startTopLeft = Offset(x = startFadeStartX, y = 0f)
+            val endTopLeft = Offset(x = endFadeStartX, y = 0f)
+
+            onDrawWithContent {
+              drawContent()
+              if (scrollState.canScrollBackward) {
+                drawRect(brush = startFadeBrush, topLeft = startTopLeft, size = edgeSize)
+              }
+              if (scrollState.canScrollForward) {
+                drawRect(brush = endFadeBrush, topLeft = endTopLeft, size = edgeSize)
+              }
             }
           },
       ) {
@@ -436,6 +455,8 @@ private fun FoldersListLayout(
   val motion = MaterialTheme.motionScheme
   val density = LocalDensity.current
   val thumbnailSizePx = remember(density) { with(density) { 40.dp.roundToPx() } }
+  val fadeSpec = remember(motion) { motion.defaultEffectsSpec<Float>() }
+  val placementSpec = remember(motion) { motion.defaultSpatialSpec<IntOffset>() }
 
   LazyColumn(
     state = listState,
@@ -456,9 +477,9 @@ private fun FoldersListLayout(
           modifier = Modifier
             .padding(bottom = 8.dp)
             .animateItem(
-              fadeInSpec = motion.defaultEffectsSpec(),
-              placementSpec = motion.defaultSpatialSpec(),
-              fadeOutSpec = motion.defaultEffectsSpec(),
+              fadeInSpec = fadeSpec,
+              placementSpec = placementSpec,
+              fadeOutSpec = fadeSpec,
             ),
         )
       }
@@ -480,9 +501,9 @@ private fun FoldersListLayout(
           modifier = Modifier
             .padding(bottom = 4.dp)
             .animateItem(
-              fadeInSpec = motion.defaultEffectsSpec(),
-              placementSpec = motion.defaultSpatialSpec(),
-              fadeOutSpec = motion.defaultEffectsSpec(),
+              fadeInSpec = fadeSpec,
+              placementSpec = placementSpec,
+              fadeOutSpec = fadeSpec,
             ),
         )
       }
@@ -501,9 +522,9 @@ private fun FoldersListLayout(
           onLongClick = { onItemLongClick(folder) },
           onMoreClick = { onMoreClick(folder) },
           modifier = Modifier.animateItem(
-            fadeInSpec = motion.defaultEffectsSpec(),
-            placementSpec = motion.defaultSpatialSpec(),
-            fadeOutSpec = motion.defaultEffectsSpec(),
+            fadeInSpec = fadeSpec,
+            placementSpec = placementSpec,
+            fadeOutSpec = fadeSpec,
           ),
         )
       }
@@ -525,9 +546,9 @@ private fun FoldersListLayout(
           modifier = Modifier
             .padding(top = if (folders.isEmpty()) 0.dp else 12.dp, bottom = 4.dp)
             .animateItem(
-              fadeInSpec = motion.defaultEffectsSpec(),
-              placementSpec = motion.defaultSpatialSpec(),
-              fadeOutSpec = motion.defaultEffectsSpec(),
+              fadeInSpec = fadeSpec,
+              placementSpec = placementSpec,
+              fadeOutSpec = fadeSpec,
             ),
         )
       }
@@ -551,9 +572,9 @@ private fun FoldersListLayout(
           thumbnailSizePx = thumbnailSizePx,
           isPreview = isPreview,
           modifier = Modifier.animateItem(
-            fadeInSpec = motion.defaultEffectsSpec(),
-            placementSpec = motion.defaultSpatialSpec(),
-            fadeOutSpec = motion.defaultEffectsSpec(),
+            fadeInSpec = fadeSpec,
+            placementSpec = placementSpec,
+            fadeOutSpec = fadeSpec,
           ),
         )
       }
@@ -565,9 +586,9 @@ private fun FoldersListLayout(
           title = "This folder is empty",
           subtitle = "Documents and screenshots added here will show up automatically.",
           modifier = Modifier.animateItem(
-            fadeInSpec = motion.defaultEffectsSpec(),
-            placementSpec = motion.defaultSpatialSpec(),
-            fadeOutSpec = motion.defaultEffectsSpec(),
+            fadeInSpec = fadeSpec,
+            placementSpec = placementSpec,
+            fadeOutSpec = fadeSpec,
           ),
         )
       }
@@ -597,6 +618,8 @@ private fun FoldersGridLayout(
   modifier: Modifier = Modifier,
 ) {
   val motion = MaterialTheme.motionScheme
+  val fadeSpec = remember(motion) { motion.defaultEffectsSpec<Float>() }
+  val placementSpec = remember(motion) { motion.defaultSpatialSpec<IntOffset>() }
 
   LazyVerticalGrid(
     columns = GridCells.Fixed(GRID_COLUMN_COUNT),
@@ -623,9 +646,9 @@ private fun FoldersGridLayout(
           modifier = Modifier
             .padding(bottom = 8.dp)
             .animateItem(
-              fadeInSpec = motion.defaultEffectsSpec(),
-              placementSpec = motion.defaultSpatialSpec(),
-              fadeOutSpec = motion.defaultEffectsSpec(),
+              fadeInSpec = fadeSpec,
+              placementSpec = placementSpec,
+              fadeOutSpec = fadeSpec,
             ),
         )
       }
@@ -649,9 +672,9 @@ private fun FoldersGridLayout(
             null
           },
           modifier = Modifier.animateItem(
-            fadeInSpec = motion.defaultEffectsSpec(),
-            placementSpec = motion.defaultSpatialSpec(),
-            fadeOutSpec = motion.defaultEffectsSpec(),
+            fadeInSpec = fadeSpec,
+            placementSpec = placementSpec,
+            fadeOutSpec = fadeSpec,
           ),
         )
       }
@@ -667,9 +690,9 @@ private fun FoldersGridLayout(
           isSelected = folder.relativePath in selectedPaths,
           onLongClick = { onItemLongClick(folder) },
           modifier = Modifier.animateItem(
-            fadeInSpec = motion.defaultEffectsSpec(),
-            placementSpec = motion.defaultSpatialSpec(),
-            fadeOutSpec = motion.defaultEffectsSpec(),
+            fadeInSpec = fadeSpec,
+            placementSpec = placementSpec,
+            fadeOutSpec = fadeSpec,
           ),
         )
       }
@@ -695,9 +718,9 @@ private fun FoldersGridLayout(
           modifier = Modifier
             .padding(top = if (folders.isEmpty()) 0.dp else 8.dp)
             .animateItem(
-              fadeInSpec = motion.defaultEffectsSpec(),
-              placementSpec = motion.defaultSpatialSpec(),
-              fadeOutSpec = motion.defaultEffectsSpec(),
+              fadeInSpec = fadeSpec,
+              placementSpec = placementSpec,
+              fadeOutSpec = fadeSpec,
             ),
         )
       }
@@ -716,9 +739,9 @@ private fun FoldersGridLayout(
           onLongClick = { onItemLongClick(file) },
           onBadgeClick = { onBadgeClick(file) },
           modifier = Modifier.animateItem(
-            fadeInSpec = motion.defaultEffectsSpec(),
-            placementSpec = motion.defaultSpatialSpec(),
-            fadeOutSpec = motion.defaultEffectsSpec(),
+            fadeInSpec = fadeSpec,
+            placementSpec = placementSpec,
+            fadeOutSpec = fadeSpec,
           ),
         )
       }
@@ -734,9 +757,9 @@ private fun FoldersGridLayout(
           title = "This folder is empty",
           subtitle = "Documents and screenshots added here will show up automatically.",
           modifier = Modifier.animateItem(
-            fadeInSpec = motion.defaultEffectsSpec(),
-            placementSpec = motion.defaultSpatialSpec(),
-            fadeOutSpec = motion.defaultEffectsSpec(),
+            fadeInSpec = fadeSpec,
+            placementSpec = placementSpec,
+            fadeOutSpec = fadeSpec,
           ),
         )
       }
@@ -873,29 +896,31 @@ private fun SelectionCheckIndicator(
 ) {
   val colors = MaterialTheme.colorScheme
   val motion = MaterialTheme.motionScheme
-  val fillColor = animateColorAsState(
+  val fillColor = rememberLazyAnimatedColor(
     targetValue = if (isSelected) colors.primary else unselectedFillColor,
     animationSpec = motion.fastEffectsSpec(),
-    label = "selectionCheckFill",
   )
-  val borderColor = animateColorAsState(
+  val borderColor = rememberLazyAnimatedColor(
     targetValue = if (isSelected) selectedBorderColor else unselectedBorderColor,
     animationSpec = motion.fastEffectsSpec(),
-    label = "selectionCheckBorder",
   )
 
   Box(
     modifier = Modifier
       .size(24.dp)
       .clip(CircleShape)
-      .drawBehind {
+      .drawWithCache {
         val strokeWidthPx = 2.dp.toPx()
-        drawCircle(color = fillColor.value)
-        drawCircle(
-          color = borderColor.value,
-          radius = (size.minDimension - strokeWidthPx) / 2f,
-          style = Stroke(width = strokeWidthPx),
-        )
+        val stroke = Stroke(width = strokeWidthPx)
+        val strokeRadius = (size.minDimension - strokeWidthPx) / 2f
+        onDrawBehind {
+          drawCircle(color = fillColor.value)
+          drawCircle(
+            color = borderColor.value,
+            radius = strokeRadius,
+            style = stroke,
+          )
+        }
       },
     contentAlignment = Alignment.Center,
   ) {
@@ -931,50 +956,56 @@ internal fun FolderListRow(
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
   val motion = MaterialTheme.motionScheme
-  val countLabel = item.childCount?.let { count -> if (count == 1) "1 item" else "$count items" }
-  val sizeLabel = item.sizeBytes?.let(::formatByteSize)
-  val dateLabel = formatRelativeDate(item.lastModifiedEpochMillis, nowEpochMillis)
-  val subtitle = listOfNotNull(countLabel, sizeLabel, dateLabel).joinToString(" · ")
-  val containerColor by animateColorAsState(
+  val subtitle = remember(item.childCount, item.sizeBytes, item.lastModifiedEpochMillis, nowEpochMillis) {
+    val countLabel = item.childCount?.let { count -> if (count == 1) "1 item" else "$count items" }
+    val sizeLabel = item.sizeBytes?.let(::formatByteSize)
+    val dateLabel = formatRelativeDate(item.lastModifiedEpochMillis, nowEpochMillis)
+    listOfNotNull(countLabel, sizeLabel, dateLabel).joinToString(" · ")
+  }
+  val containerColor = rememberLazyAnimatedColor(
     targetValue = if (isSelected) colors.primaryContainer else colors.surfaceContainerLow,
     animationSpec = motion.fastEffectsSpec(),
-    label = "folderRowContainerColor",
   )
-  val contentColor by animateColorAsState(
+  val contentColor = rememberLazyAnimatedColor(
     targetValue = if (isSelected) colors.onPrimaryContainer else colors.onSurface,
     animationSpec = motion.fastEffectsSpec(),
-    label = "folderRowContentColor",
   )
-  val subtitleColor by animateColorAsState(
+  val subtitleColor = rememberLazyAnimatedColor(
     targetValue = if (isSelected) colors.onPrimaryContainer.copy(alpha = 0.8f) else colors.onSurfaceVariant,
     animationSpec = motion.fastEffectsSpec(),
-    label = "folderRowSubtitleColor",
   )
-  val folderTint by animateColorAsState(
+  val folderTint = rememberLazyAnimatedColor(
     targetValue = if (isSelected) colors.onPrimaryContainer else colors.tertiary,
     animationSpec = motion.fastEffectsSpec(),
-    label = "folderRowIconTint",
   )
-  val endPadding by animateDpAsState(
-    targetValue = if (isSelectionMode) 14.dp else 2.dp,
+  val extraEndPadding = rememberLazyAnimatedDp(
+    targetValue = if (isSelectionMode) 12.dp else 0.dp,
     animationSpec = motion.fastSpatialSpec(),
-    label = "folderRowEndPadding",
   )
 
   Surface(
     modifier = modifier
       .fillMaxWidth()
       .clip(shape)
+      .drawBehind { drawRect(color = containerColor.value) }
       .combinedClickable(onClick = onClick, onLongClick = onLongClick),
     shape = shape,
-    color = containerColor,
-    contentColor = contentColor,
+    color = Color.Transparent,
+    contentColor = contentColor.value,
   ) {
     Row(
       modifier = Modifier
+        .layout { measurable, constraints ->
+          val extraEndPx = extraEndPadding.value.roundToPx().coerceAtLeast(0)
+          val placeable = measurable.measure(constraints.offset(horizontal = -extraEndPx))
+          val width = constraints.constrainWidth(placeable.width + extraEndPx)
+          layout(width, placeable.height) {
+            placeable.placeRelative(x = 0, y = 0)
+          }
+        }
         .padding(
           start = 12.dp,
-          end = endPadding,
+          end = 2.dp,
           top = 6.dp,
           bottom = 6.dp,
         )
@@ -999,7 +1030,7 @@ internal fun FolderListRow(
       Icon(
         painter = painterResource(id = R.drawable.ic_files_folder),
         contentDescription = null,
-        tint = folderTint,
+        tint = folderTint.value,
         modifier = Modifier.size(28.dp),
       )
       Spacer(modifier = Modifier.width(10.dp))
@@ -1013,7 +1044,7 @@ internal fun FolderListRow(
         Text(
           text = subtitle,
           style = typography.bodySmall,
-          color = subtitleColor,
+          color = subtitleColor.value,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
         )
@@ -1056,15 +1087,13 @@ private fun GridTileFrame(
   val motion = MaterialTheme.motionScheme
   val outerShape = MaterialTheme.shapes.large
   val innerShape = MaterialTheme.shapes.medium
-  val frameColor = animateColorAsState(
+  val frameColor = rememberLazyAnimatedColor(
     targetValue = if (isSelected) colors.primaryContainer else Color.Transparent,
     animationSpec = motion.fastEffectsSpec(),
-    label = "gridTileFrameColor",
   )
-  val contentScale = animateFloatAsState(
+  val contentScale = rememberLazyAnimatedFloat(
     targetValue = if (isSelected) GRID_SELECTED_SCALE else 1f,
     animationSpec = motion.fastSpatialSpec(),
-    label = "gridTileContentScale",
   )
   val borderModifier = if (isSelected) {
     Modifier.border(width = 1.5.dp, color = colors.primary, shape = outerShape)
@@ -1217,19 +1246,15 @@ internal fun FileListRow(
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
   val motion = MaterialTheme.motionScheme
-  val dateLabel = formatRelativeDate(item.lastModifiedEpochMillis, nowEpochMillis)
-  val subtitle = listOfNotNull(item.sizeBytes?.let(::formatByteSize), dateLabel).joinToString(" · ")
+  val subtitle = remember(item.sizeBytes, item.lastModifiedEpochMillis, nowEpochMillis) {
+    val dateLabel = formatRelativeDate(item.lastModifiedEpochMillis, nowEpochMillis)
+    listOfNotNull(item.sizeBytes?.let(::formatByteSize), dateLabel).joinToString(" · ")
+  }
   val containerColor = if (isSelected) colors.primaryContainer else colors.surfaceContainerLow
   val contentColor = if (isSelected) colors.onPrimaryContainer else colors.onSurface
-  val subtitleColor by animateColorAsState(
+  val subtitleColor = rememberLazyAnimatedColor(
     targetValue = if (isSelected) colors.onPrimaryContainer.copy(alpha = 0.8f) else colors.onSurfaceVariant,
     animationSpec = motion.fastEffectsSpec(),
-    label = "fileRowSubtitleColor",
-  )
-  val endPadding by animateDpAsState(
-    targetValue = if (isSelectionMode) 14.dp else 2.dp,
-    animationSpec = motion.fastSpatialSpec(),
-    label = "fileRowEndPadding",
   )
 
   SfmListItemCard(
@@ -1240,7 +1265,7 @@ internal fun FileListRow(
     shape = shape,
     containerColor = containerColor,
     contentColor = contentColor,
-    contentPadding = PaddingValues(start = 12.dp, end = endPadding, top = 6.dp, bottom = 6.dp),
+    contentPadding = PaddingValues(start = 12.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
     minHeight = 60.dp,
     leadingContent = {
       Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1281,7 +1306,7 @@ internal fun FileListRow(
         Text(
           text = subtitle,
           style = typography.bodySmall,
-          color = subtitleColor,
+          color = subtitleColor.value,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
         )
@@ -1303,28 +1328,30 @@ internal fun FileListRow(
       }
     },
     trailingContent = {
-      AnimatedVisibility(
-        visible = !isSelectionMode,
-        enter = fadeIn(motion.fastEffectsSpec()) +
-          expandHorizontally(motion.fastSpatialSpec(), expandFrom = Alignment.End),
-        exit = fadeOut(motion.fastEffectsSpec()) +
-          shrinkHorizontally(motion.fastSpatialSpec(), shrinkTowards = Alignment.End),
-        label = "fileTrailingActions",
-      ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          item.badge?.let { badge ->
-            SemanticFileBadgePill(
-              badge = badge,
-              onClick = if (!isSelectionMode) onBadgeClick else null,
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-          }
-          IconButton(onClick = onMoreClick) {
-            Icon(
-              painter = painterResource(id = R.drawable.ic_files_more_vert),
-              contentDescription = "More actions for ${item.name}",
-              tint = colors.onSurfaceVariant,
-            )
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        AnimatedVisibility(
+          visible = !isSelectionMode,
+          enter = fadeIn(motion.fastEffectsSpec()) +
+            expandHorizontally(motion.fastSpatialSpec(), expandFrom = Alignment.End),
+          exit = fadeOut(motion.fastEffectsSpec()) +
+            shrinkHorizontally(motion.fastSpatialSpec(), shrinkTowards = Alignment.End),
+          label = "fileTrailingActions",
+        ) {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            item.badge?.let { badge ->
+              SemanticFileBadgePill(
+                badge = badge,
+                onClick = if (!isSelectionMode) onBadgeClick else null,
+              )
+              Spacer(modifier = Modifier.width(6.dp))
+            }
+            IconButton(onClick = onMoreClick) {
+              Icon(
+                painter = painterResource(id = R.drawable.ic_files_more_vert),
+                contentDescription = "More actions for ${item.name}",
+                tint = colors.onSurfaceVariant,
+              )
+            }
           }
         }
       }
@@ -1518,9 +1545,13 @@ private fun GridSemanticBadgePill(
   onClick: (() -> Unit)? = null,
 ) {
   val colors = MaterialTheme.colorScheme
-  val (containerColor, contentColor) = when (badge.kind) {
-    FileBadgeKind.DEADLINE -> colors.tertiaryContainer to colors.onTertiaryContainer
-    FileBadgeKind.DUPLICATE -> colors.error to colors.onError
+  val containerColor = when (badge.kind) {
+    FileBadgeKind.DEADLINE -> colors.tertiaryContainer
+    FileBadgeKind.DUPLICATE -> colors.error
+  }
+  val contentColor = when (badge.kind) {
+    FileBadgeKind.DEADLINE -> colors.onTertiaryContainer
+    FileBadgeKind.DUPLICATE -> colors.onError
   }
   val clickModifier = if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier
   Surface(
@@ -1573,6 +1604,8 @@ internal fun <T> BucketSummaryList(
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
   val motion = MaterialTheme.motionScheme
+  val fadeSpec = remember(motion) { motion.defaultEffectsSpec<Float>() }
+  val placementSpec = remember(motion) { motion.defaultSpatialSpec<IntOffset>() }
 
   LazyColumn(
     state = listState,
@@ -1586,47 +1619,51 @@ internal fun <T> BucketSummaryList(
     verticalArrangement = Arrangement.spacedBy(2.dp),
   ) {
     if (storageSummary != null) {
-      item(key = "types_storage_summary") {
+      item(key = "types_storage_summary", contentType = "storage_summary") {
         InternalStorageSummaryCard(
           summary = storageSummary,
           showPercentFooter = true,
           modifier = Modifier
             .padding(bottom = 10.dp)
             .animateItem(
-              fadeInSpec = motion.defaultEffectsSpec(),
-              placementSpec = motion.defaultSpatialSpec(),
-              fadeOutSpec = motion.defaultEffectsSpec(),
+              fadeInSpec = fadeSpec,
+              placementSpec = placementSpec,
+              fadeOutSpec = fadeSpec,
             ),
         )
       }
     }
-    item(key = "bucket_header") {
+    item(key = "bucket_header", contentType = "section_header") {
       SectionHeaderRow(
         title = title,
         modifier = Modifier
           .padding(bottom = 4.dp)
           .animateItem(
-            fadeInSpec = motion.defaultEffectsSpec(),
-            placementSpec = motion.defaultSpatialSpec(),
-            fadeOutSpec = motion.defaultEffectsSpec(),
+            fadeInSpec = fadeSpec,
+            placementSpec = placementSpec,
+            fadeOutSpec = fadeSpec,
           ),
       )
     }
     if (items.isEmpty()) {
-      item(key = "empty_buckets") {
+      item(key = "empty_buckets", contentType = "empty_state") {
         EmptyStateCard(
           iconRes = R.drawable.ic_files_folder_outlined,
           title = "No files found",
           subtitle = "Files on your device will be grouped by type automatically.",
           modifier = Modifier.animateItem(
-            fadeInSpec = motion.defaultEffectsSpec(),
-            placementSpec = motion.defaultSpatialSpec(),
-            fadeOutSpec = motion.defaultEffectsSpec(),
+            fadeInSpec = fadeSpec,
+            placementSpec = placementSpec,
+            fadeOutSpec = fadeSpec,
           ),
         )
       }
     } else {
-      itemsIndexed(items, key = { _, summary -> labelOf(summary.bucket) }) { index, summary ->
+      itemsIndexed(
+        items,
+        key = { _, summary -> labelOf(summary.bucket) },
+        contentType = { _, _ -> "bucket_row" },
+      ) { index, summary ->
         val label = labelOf(summary.bucket)
         val countText = if (summary.fileCount == 1) "1 file" else "${summary.fileCount} files"
         Surface(
@@ -1634,9 +1671,9 @@ internal fun <T> BucketSummaryList(
           modifier = Modifier
             .fillMaxWidth()
             .animateItem(
-              fadeInSpec = motion.defaultEffectsSpec(),
-              placementSpec = motion.defaultSpatialSpec(),
-              fadeOutSpec = motion.defaultEffectsSpec(),
+              fadeInSpec = fadeSpec,
+              placementSpec = placementSpec,
+              fadeOutSpec = fadeSpec,
             ),
           shape = SfmGroupedCardDefaults.itemShape(index, items.size),
           color = colors.surfaceContainerLow,
@@ -1726,14 +1763,9 @@ internal fun TrashLensList(
   modifier: Modifier = Modifier,
   listState: LazyListState = rememberLazyListState(),
 ) {
-  val colors = MaterialTheme.colorScheme
-  val typography = MaterialTheme.typography
   val motion = MaterialTheme.motionScheme
-  val emptyTrashBorderColor by animateColorAsState(
-    targetValue = if (trashedItems.isNotEmpty()) colors.error else colors.outlineVariant,
-    animationSpec = motion.fastEffectsSpec(),
-    label = "emptyTrashBorderColor",
-  )
+  val fadeSpec = remember(motion) { motion.defaultEffectsSpec<Float>() }
+  val placementSpec = remember(motion) { motion.defaultSpatialSpec<IntOffset>() }
 
   LazyColumn(
     state = listState,
@@ -1746,51 +1778,29 @@ internal fun TrashLensList(
     ),
     verticalArrangement = Arrangement.spacedBy(2.dp),
   ) {
-    item(key = "trash_banner") {
-      Surface(
+    item(key = "trash_banner", contentType = "trash_banner") {
+      TrashRetentionBanner(
+        hasItems = trashedItems.isNotEmpty(),
+        onEmptyTrashClick = onEmptyTrashClick,
         modifier = Modifier
-          .fillMaxWidth()
           .padding(bottom = 10.dp)
           .animateItem(
-            fadeInSpec = motion.defaultEffectsSpec(),
-            placementSpec = motion.defaultSpatialSpec(),
-            fadeOutSpec = motion.defaultEffectsSpec(),
+            fadeInSpec = fadeSpec,
+            placementSpec = placementSpec,
+            fadeOutSpec = fadeSpec,
           ),
-        shape = MaterialTheme.shapes.extraLarge,
-        color = colors.surfaceContainerHigh,
-        contentColor = colors.onSurface,
-      ) {
-        Row(
-          modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-          Text(
-            text = "Items are permanently deleted after 30 days",
-            style = typography.bodyMedium,
-            modifier = Modifier.weight(1f),
-          )
-          SfmOutlinedButton(
-            onClick = onEmptyTrashClick,
-            enabled = trashedItems.isNotEmpty(),
-            contentColor = colors.error,
-            borderColor = emptyTrashBorderColor,
-          ) {
-            Text(text = "Empty Trash", style = typography.labelLargeEmphasized, maxLines = 1)
-          }
-        }
-      }
+      )
     }
     if (trashedItems.isEmpty()) {
-      item(key = "empty_trash") {
+      item(key = "empty_trash", contentType = "empty_state") {
         EmptyStateCard(
           iconRes = R.drawable.ic_files_trash,
           title = "Trash is empty",
           subtitle = "Files and folders you move to Trash stay here for 30 days.",
           modifier = Modifier.animateItem(
-            fadeInSpec = motion.defaultEffectsSpec(),
-            placementSpec = motion.defaultSpatialSpec(),
-            fadeOutSpec = motion.defaultEffectsSpec(),
+            fadeInSpec = fadeSpec,
+            placementSpec = placementSpec,
+            fadeOutSpec = fadeSpec,
           ),
         )
       }
@@ -1798,6 +1808,7 @@ internal fun TrashLensList(
       itemsIndexed(
         trashedItems,
         key = { _, entry -> "${entry.document.id.relativePath}:${entry.document.trashedAtEpochMillis}" },
+        contentType = { _, _ -> "trash_item" },
       ) { index, entry ->
         TrashItemCard(
           entry = entry,
@@ -1805,11 +1816,53 @@ internal fun TrashLensList(
           shape = SfmGroupedCardDefaults.itemShape(index, trashedItems.size),
           onRestoreClick = { onRestoreClick(entry) },
           modifier = Modifier.animateItem(
-            fadeInSpec = motion.defaultEffectsSpec(),
-            placementSpec = motion.defaultSpatialSpec(),
-            fadeOutSpec = motion.defaultEffectsSpec(),
+            fadeInSpec = fadeSpec,
+            placementSpec = placementSpec,
+            fadeOutSpec = fadeSpec,
           ),
         )
+      }
+    }
+  }
+}
+
+@Composable
+private fun TrashRetentionBanner(
+  hasItems: Boolean,
+  onEmptyTrashClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val colors = MaterialTheme.colorScheme
+  val typography = MaterialTheme.typography
+  val motion = MaterialTheme.motionScheme
+  val emptyTrashBorderColor = rememberLazyAnimatedColor(
+    targetValue = if (hasItems) colors.error else colors.outlineVariant,
+    animationSpec = motion.fastEffectsSpec(),
+  )
+
+  Surface(
+    modifier = modifier.fillMaxWidth(),
+    shape = MaterialTheme.shapes.extraLarge,
+    color = colors.surfaceContainerHigh,
+    contentColor = colors.onSurface,
+  ) {
+    Row(
+      modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      Text(
+        text = "Items are permanently deleted after 30 days",
+        style = typography.bodyMedium,
+        modifier = Modifier.weight(1f),
+      )
+      SfmOutlinedButton(
+        onClick = onEmptyTrashClick,
+        enabled = hasItems,
+        contentColor = colors.error,
+        borderColor = emptyTrashBorderColor.value,
+      ) {
+        Text(text = "Empty Trash", style = typography.labelLargeEmphasized, maxLines = 1)
       }
     }
   }
@@ -1825,15 +1878,22 @@ private fun TrashItemCard(
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
-  val deletedLabel = formatTrashDeletedAgo(entry.document.trashedAtEpochMillis, nowEpochMillis)
-  val subtitle = if (entry.document.isDirectory) {
-    if (entry.document.sizeBytes > 0L) {
-      "Folder · ${formatByteSize(entry.document.sizeBytes)} · $deletedLabel"
+  val subtitle = remember(
+    entry.document.isDirectory,
+    entry.document.sizeBytes,
+    entry.document.trashedAtEpochMillis,
+    nowEpochMillis,
+  ) {
+    val deletedLabel = formatTrashDeletedAgo(entry.document.trashedAtEpochMillis, nowEpochMillis)
+    if (entry.document.isDirectory) {
+      if (entry.document.sizeBytes > 0L) {
+        "Folder · ${formatByteSize(entry.document.sizeBytes)} · $deletedLabel"
+      } else {
+        "Folder · $deletedLabel"
+      }
     } else {
-      "Folder · $deletedLabel"
+      "${formatByteSize(entry.document.sizeBytes)} · $deletedLabel"
     }
-  } else {
-    "${formatByteSize(entry.document.sizeBytes)} · $deletedLabel"
   }
 
   Surface(

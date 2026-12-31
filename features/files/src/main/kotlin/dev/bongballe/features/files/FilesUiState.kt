@@ -231,10 +231,10 @@ data class FilesUiState(
   val shouldSuppressBottomChrome: Boolean
     get() = isSelectionMode || activeDossier != null || isSubfolderFocus
 
-  val visibleSelectableItems: List<FileEntryItem>
-    get() = when {
-      activeDossier != null -> {
-        val dossier = activeDossier!!
+  val visibleSelectableItems: List<FileEntryItem> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+    val dossier = activeDossier
+    when {
+      dossier != null -> {
         val available = availableDossierFilters(dossier.files)
         val effectiveFilter = if (activeDossierFilter in available) activeDossierFilter else DossierFilter.All
         filterDossierFiles(dossier.files, effectiveFilter)
@@ -243,22 +243,27 @@ data class FilesUiState(
       activeLens == FilesLens.TYPES && selectedType != null -> typeFiles
       else -> emptyList()
     }
+  }
 
-  val selectedItems: List<FileEntryItem>
-    get() = if (selectedPaths.isEmpty()) {
+  val selectedItems: List<FileEntryItem> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+    if (selectedPaths.isEmpty()) {
       emptyList()
     } else {
       visibleSelectableItems.filter { it.relativePath in selectedPaths }
     }
+  }
 
-  val singleSelectedItem: FileEntryItem?
-    get() = selectedItems.singleOrNull()
+  val singleSelectedItem: FileEntryItem? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+    selectedItems.singleOrNull()
+  }
 
-  val hasSelectedFiles: Boolean
-    get() = selectedItems.any { !it.isDirectory }
+  val hasSelectedFiles: Boolean by lazy(LazyThreadSafetyMode.PUBLICATION) {
+    selectedItems.any { !it.isDirectory }
+  }
 
-  val hasTrashableSelection: Boolean
-    get() = selectedItems.any { it.documentId != null }
+  val hasTrashableSelection: Boolean by lazy(LazyThreadSafetyMode.PUBLICATION) {
+    selectedItems.any { it.documentId != null }
+  }
 
   val canHandleBack: Boolean
     get() = when {

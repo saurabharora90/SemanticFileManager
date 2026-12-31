@@ -1,33 +1,32 @@
 package dev.bongballe.libs.design
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 
@@ -35,15 +34,15 @@ import androidx.compose.ui.unit.dp
 @Composable
 fun SfmChipRow(
   modifier: Modifier = Modifier,
-  listState: LazyListState = rememberLazyListState(),
+  scrollState: ScrollState = rememberScrollState(),
   contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp),
   horizontalArrangement: Arrangement.Horizontal = Arrangement.spacedBy(6.dp),
-  content: LazyListScope.() -> Unit,
+  content: @Composable RowScope.() -> Unit,
 ) {
-  LazyRow(
-    modifier = modifier,
-    state = listState,
-    contentPadding = contentPadding,
+  Row(
+    modifier = modifier
+      .horizontalScroll(scrollState)
+      .padding(contentPadding),
     horizontalArrangement = horizontalArrangement,
     content = content,
   )
@@ -61,26 +60,26 @@ fun SfmFilterChip(
 ) {
   val colors = MaterialTheme.colorScheme
   val motion = MaterialTheme.motionScheme
-  val containerColor by animateColorAsState(
+  val containerColor = rememberLazyAnimatedColor(
     targetValue = if (selected) colors.onSurface else colors.surfaceContainerHigh,
     animationSpec = motion.fastEffectsSpec(),
-    label = "filterChipContainerColor",
   )
-  val contentColor by animateColorAsState(
+  val contentColor = rememberLazyAnimatedColor(
     targetValue = if (selected) colors.surface else colors.onSurface,
     animationSpec = motion.fastEffectsSpec(),
-    label = "filterChipContentColor",
   )
 
   Surface(
     onClick = onClick,
     modifier = modifier,
     shape = CircleShape,
-    color = containerColor,
-    contentColor = contentColor,
+    color = Color.Transparent,
+    contentColor = contentColor.value,
   ) {
     Row(
-      modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+      modifier = Modifier
+        .drawShapedBackground(CircleShape) { containerColor.value }
+        .padding(horizontal = 12.dp, vertical = 8.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
       if (leadingContent != null) {

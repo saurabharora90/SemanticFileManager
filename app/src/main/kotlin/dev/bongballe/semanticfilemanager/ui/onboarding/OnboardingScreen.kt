@@ -39,7 +39,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,10 +48,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
@@ -89,7 +90,7 @@ fun OnboardingScreen(
   var step by rememberSaveable { mutableStateOf(initialStep) }
   var showPermissionsSheet by remember { mutableStateOf(false) }
 
-  LaunchedEffect(hasAllFilesAccess, showNotificationStep) {
+  SideEffect(hasAllFilesAccess, showNotificationStep) {
     if (hasAllFilesAccess && showNotificationStep) {
       step = OnboardingStep.Notifications
     } else if (!hasAllFilesAccess && step == OnboardingStep.Notifications) {
@@ -385,9 +386,9 @@ private fun LiveIndexingStatusPill(indexProgress: IndexProgress) {
   val typography = MaterialTheme.typography
   val isInspection = LocalInspectionMode.current
   val shouldPulse = !isInspection && indexProgress !is IndexProgress.Completed
-  val dotAlpha = if (shouldPulse) {
+  val dotAlphaState: State<Float>? = if (shouldPulse) {
     val transition = rememberInfiniteTransition(label = "indexingDotPulse")
-    val animatedAlpha by transition.animateFloat(
+    transition.animateFloat(
       initialValue = 1f,
       targetValue = 0.35f,
       animationSpec = infiniteRepeatable(
@@ -396,9 +397,8 @@ private fun LiveIndexingStatusPill(indexProgress: IndexProgress) {
       ),
       label = "indexingDotAlpha",
     )
-    animatedAlpha
   } else {
-    1f
+    null
   }
 
   Surface(
@@ -414,7 +414,7 @@ private fun LiveIndexingStatusPill(indexProgress: IndexProgress) {
       Box(
         modifier = Modifier
           .size(8.dp)
-          .alpha(dotAlpha)
+          .graphicsLayer { alpha = dotAlphaState?.value ?: 1f }
           .background(color = colors.primary, shape = CircleShape),
       )
       Text(

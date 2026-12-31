@@ -28,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -76,34 +77,35 @@ fun CleanupScreen(
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val snackbarHostState = remember { SnackbarHostState() }
 
-  LaunchedEffect(focusInsightId) {
+  SideEffect(focusInsightId) {
     viewModel.setFocusInsightId(focusInsightId)
   }
 
   val activeSnackbar = uiState.snackbarQueue.firstOrNull()
-  LaunchedEffect(activeSnackbar?.id) {
-    val event = activeSnackbar ?: return@LaunchedEffect
-    when (event) {
-      is CleanupSnackbarEvent.Message -> {
-        snackbarHostState.showSnackbar(message = event.text, duration = SnackbarDuration.Short)
-      }
-      is CleanupSnackbarEvent.UndoTrash -> {
-        val label = formatTrashUndoMessage(
-          count = event.trashedItems.size,
-          singleItemName = event.trashedItems.firstOrNull()?.second,
-          pluralNoun = "files",
-        )
-        val result = snackbarHostState.showSnackbar(
-          message = label,
-          actionLabel = "Undo",
-          duration = SnackbarDuration.Long,
-        )
-        if (result == SnackbarResult.ActionPerformed) {
-          viewModel.undoTrash(event.trashedItems, event.resolvedInsightIds)
+  if (activeSnackbar != null) {
+    LaunchedEffect(activeSnackbar.id) {
+      when (activeSnackbar) {
+        is CleanupSnackbarEvent.Message -> {
+          snackbarHostState.showSnackbar(message = activeSnackbar.text, duration = SnackbarDuration.Short)
+        }
+        is CleanupSnackbarEvent.UndoTrash -> {
+          val label = formatTrashUndoMessage(
+            count = activeSnackbar.trashedItems.size,
+            singleItemName = activeSnackbar.trashedItems.firstOrNull()?.second,
+            pluralNoun = "files",
+          )
+          val result = snackbarHostState.showSnackbar(
+            message = label,
+            actionLabel = "Undo",
+            duration = SnackbarDuration.Long,
+          )
+          if (result == SnackbarResult.ActionPerformed) {
+            viewModel.undoTrash(activeSnackbar.trashedItems, activeSnackbar.resolvedInsightIds)
+          }
         }
       }
+      viewModel.consumeSnackbar(activeSnackbar.id)
     }
-    viewModel.consumeSnackbar(event.id)
   }
 
   CleanupScreenContent(
@@ -159,7 +161,7 @@ internal fun CleanupScreenContent(
   var scrolledFocusId by rememberSaveable { mutableStateOf<String?>(null) }
 
   if (uiState.focusInsightId == null && scrolledFocusId != null) {
-    SideEffect { scrolledFocusId = null }
+    SideEffect(Unit) { scrolledFocusId = null }
   }
   val pendingFocusId = uiState.focusInsightId?.takeIf { it != scrolledFocusId }
   val pendingFocusIndex = if (uiState.loaded && pendingFocusId != null) {
@@ -196,9 +198,11 @@ internal fun CleanupScreenContent(
     },
     bottomBar = {
       val lastNonZeroLargeTrash = remember { LargeTrashSnapshot() }
-      if (uiState.selectedLargeCount > 0) {
-        lastNonZeroLargeTrash.count = uiState.selectedLargeCount
-        lastNonZeroLargeTrash.bytes = uiState.selectedLargeBytes
+      SideEffect(uiState.selectedLargeCount, uiState.selectedLargeBytes) {
+        if (uiState.selectedLargeCount > 0) {
+          lastNonZeroLargeTrash.count = uiState.selectedLargeCount
+          lastNonZeroLargeTrash.bytes = uiState.selectedLargeBytes
+        }
       }
       val displayCount = if (uiState.selectedLargeCount > 0) {
         uiState.selectedLargeCount
@@ -292,24 +296,25 @@ internal fun CleanupScreenContent(
         if (uiState.showFilterChips) {
           item(key = "filter_chips", contentType = "filter_chips") {
             SfmChipRow(
-              contentPadding = PaddingValues(horizontal = 0.dp),
-              modifier = Modifier.padding(bottom = 12.dp),
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 12.dp),
+              contentPadding = PaddingValues(0.dp),
             ) {
-              items(
-                items = uiState.availableFilters,
-                key = { it.name },
-                contentType = { "filter_chip" },
-              ) { filter ->
-                val chipLabel = if (filter == CleanupFilter.All) {
-                  filter.label
-                } else {
-                  "${filter.label} (${uiState.filterCount(filter)})"
+              uiState.availableFilters.forEach { filter ->
+                key(filter.name) {
+                  val chipLabel = if (filter == CleanupFilter.All) {
+                    filter.label
+                  } else {
+                    "${filter.label} (${uiState.filterCount(filter)})"
+                  }
+                  val selected = uiState.activeFilter == filter
+                  SfmFilterChip(
+                    selected = selected,
+                    onClick = { onSelectFilter(filter) },
+                    label = { SfmFilterChipDefaults.Label(chipLabel, selected) },
+                  )
                 }
-                SfmFilterChip(
-                  selected = uiState.activeFilter == filter,
-                  onClick = { onSelectFilter(filter) },
-                  label = { SfmFilterChipDefaults.Label(chipLabel, uiState.activeFilter == filter) },
-                )
               }
             }
           }

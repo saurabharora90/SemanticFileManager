@@ -62,6 +62,7 @@ import dev.bongballe.features.settings.SettingsScreen
 import dev.bongballe.libs.base.openAddToCalendar
 import dev.bongballe.libs.design.SfmModalBottomSheet
 import dev.bongballe.libs.model.DocumentId
+import dev.bongballe.libs.model.IndexProgress
 import dev.bongballe.libs.model.InsightId
 import dev.bongballe.libs.theme.SemanticFileManagerTheme
 import dev.bongballe.semanticfilemanager.bugreport.BugReportHost
@@ -139,10 +140,6 @@ class MainActivity(
       var hasAllFilesAccess by remember { mutableStateOf(Environment.isExternalStorageManager()) }
       var hasNotificationPermission by remember { mutableStateOf(hasNotificationRuntimePermission(context)) }
       var notificationsEnabled by remember { mutableStateOf(areNotificationsEnabled(context)) }
-      var showCommandSheet by remember { mutableStateOf(false) }
-      var commandSheetContext by remember { mutableStateOf<String?>(null) }
-      var shareCleanTarget by remember { mutableStateOf<DocumentId?>(null) }
-      var suppressBottomChrome by remember { mutableStateOf(false) }
       var resumeTick by remember { mutableIntStateOf(0) }
       val currentRouteRef = remember { AtomicReference<String?>(null) }
       val currentRouteProvider = remember(currentRouteRef) { { currentRouteRef.get() } }
@@ -211,13 +208,12 @@ class MainActivity(
         }
       }
 
-      LaunchedEffect(hasAllFilesAccess, resumeTick) {
-        if (!hasAllFilesAccess) return@LaunchedEffect
-        documentIndexer.progress.collectLatest { progress ->
-          if (progress is dev.bongballe.libs.model.IndexProgress.Idle ||
-            progress is dev.bongballe.libs.model.IndexProgress.Completed
-          ) {
-            dossierLabelEnricher.enrichAutoDossiers()
+      if (hasAllFilesAccess) {
+        LaunchedEffect(resumeTick) {
+          documentIndexer.progress.collectLatest { progress ->
+            if (progress is IndexProgress.Idle || progress is IndexProgress.Completed) {
+              dossierLabelEnricher.enrichAutoDossiers()
+            }
           }
         }
       }
@@ -273,6 +269,10 @@ class MainActivity(
               }
               AppEntryDestination.AppShell -> {
                 val navigationState = rememberAppNavigationState()
+                var showCommandSheet by remember { mutableStateOf(false) }
+                var commandSheetContext by remember { mutableStateOf<String?>(null) }
+                var shareCleanTarget by remember { mutableStateOf<DocumentId?>(null) }
+                var suppressBottomChrome by remember { mutableStateOf(false) }
                 var filesReselectTick by remember { mutableIntStateOf(0) }
                 var pendingFilesNavigation by remember { mutableStateOf<PendingFilesNavigation?>(null) }
                 var nowFocusRequest by remember { mutableStateOf<NowFocusRequest?>(null) }
@@ -293,50 +293,53 @@ class MainActivity(
                   }
                 }
 
-                LaunchedEffect(pendingDeepLink) {
-                  val deepLink = pendingDeepLink ?: return@LaunchedEffect
-                  showCommandSheet = false
-                  commandSheetContext = null
-                  shareCleanTarget = null
-                  deepLink.notificationId?.let(insightNotificationPublisher::cancelNotification)
-                  when (deepLink.target) {
-                    InsightDeepLinkTarget.NOW -> {
-                      nowFocusRequest = NowFocusRequest(
-                        id = nextNowFocusRequestId++,
-                        insightId = deepLink.insightId,
-                      )
-                      navigationState.openNowRoot()
-                    }
-                    InsightDeepLinkTarget.CLEANUP -> {
-                      nowFocusRequest = NowFocusRequest(
-                        id = nextNowFocusRequestId++,
-                        insightId = null,
-                      )
-                      navigationState.openCleanup(deepLink.insightId)
-                    }
-                    InsightDeepLinkTarget.ADD_DEADLINE_TO_CALENDAR -> {
-                      nowFocusRequest = NowFocusRequest(
-                        id = nextNowFocusRequestId++,
-                        insightId = deepLink.insightId,
-                      )
-                      navigationState.openNowRoot()
-                      val title = deepLink.calendarTitle
-                      val dueDateIso = deepLink.calendarDueDateIso
-                      if (title != null && dueDateIso != null) {
-                        val opened = openAddToCalendar(
-                          context = context,
-                          title = title,
-                          dueDateIso = dueDateIso,
-                          description = deepLink.calendarDescription,
+                val currentDeepLink = pendingDeepLink
+                if (currentDeepLink != null) {
+                  LaunchedEffect(currentDeepLink) {
+                    val deepLink = currentDeepLink
+                    showCommandSheet = false
+                    commandSheetContext = null
+                    shareCleanTarget = null
+                    deepLink.notificationId?.let(insightNotificationPublisher::cancelNotification)
+                    when (deepLink.target) {
+                      InsightDeepLinkTarget.NOW -> {
+                        nowFocusRequest = NowFocusRequest(
+                          id = nextNowFocusRequestId++,
+                          insightId = deepLink.insightId,
                         )
-                        if (opened && deepLink.insightId != null) {
-                          insightDismissHandler.markDone(InsightId(deepLink.insightId))
+                        navigationState.openNowRoot()
+                      }
+                      InsightDeepLinkTarget.CLEANUP -> {
+                        nowFocusRequest = NowFocusRequest(
+                          id = nextNowFocusRequestId++,
+                          insightId = null,
+                        )
+                        navigationState.openCleanup(deepLink.insightId)
+                      }
+                      InsightDeepLinkTarget.ADD_DEADLINE_TO_CALENDAR -> {
+                        nowFocusRequest = NowFocusRequest(
+                          id = nextNowFocusRequestId++,
+                          insightId = deepLink.insightId,
+                        )
+                        navigationState.openNowRoot()
+                        val title = deepLink.calendarTitle
+                        val dueDateIso = deepLink.calendarDueDateIso
+                        if (title != null && dueDateIso != null) {
+                          val opened = openAddToCalendar(
+                            context = context,
+                            title = title,
+                            dueDateIso = dueDateIso,
+                            description = deepLink.calendarDescription,
+                          )
+                          if (opened && deepLink.insightId != null) {
+                            insightDismissHandler.markDone(InsightId(deepLink.insightId))
+                          }
                         }
                       }
                     }
+                    InsightDeepLinkCodec.clearExtras(intent)
+                    pendingDeepLink = null
                   }
-                  pendingDeepLink = null
-                  InsightDeepLinkCodec.clearExtras(intent)
                 }
 
                 AppShell(

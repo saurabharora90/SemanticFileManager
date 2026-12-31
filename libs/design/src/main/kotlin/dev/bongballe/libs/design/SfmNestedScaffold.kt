@@ -20,7 +20,7 @@ import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.contentColorFor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -33,6 +33,8 @@ import androidx.compose.ui.unit.dp
 
 @Suppress("CompositionLocalAllowlist")
 private val LocalScaffoldContentPadding = staticCompositionLocalOf { PaddingValues(0.dp) }
+
+private class InsetsKeyHolder(var contentWindowInsets: WindowInsets, var upstreamContentPadding: PaddingValues)
 
 /**
  * Material 3 [Scaffold] variant that supports nesting by compounding upstream scaffold padding with
@@ -61,9 +63,16 @@ fun SfmNestedScaffold(
       contentWindowInsets.add(PaddingValuesInsets(upstreamContentPadding)),
     )
   }
+  val keyHolder = remember { InsetsKeyHolder(contentWindowInsets, upstreamContentPadding) }
 
-  LaunchedEffect(contentWindowInsets, upstreamContentPadding, layoutDirection) {
-    insets.insets = contentWindowInsets.add(PaddingValuesInsets(upstreamContentPadding))
+  SideEffect(contentWindowInsets, upstreamContentPadding) {
+    if (keyHolder.contentWindowInsets != contentWindowInsets ||
+      keyHolder.upstreamContentPadding != upstreamContentPadding
+    ) {
+      keyHolder.contentWindowInsets = contentWindowInsets
+      keyHolder.upstreamContentPadding = upstreamContentPadding
+      insets.insets = contentWindowInsets.add(PaddingValuesInsets(upstreamContentPadding))
+    }
   }
 
   Scaffold(

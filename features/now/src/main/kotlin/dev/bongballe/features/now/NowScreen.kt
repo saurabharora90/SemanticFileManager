@@ -14,6 +14,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,16 +68,19 @@ fun NowScreen(
     viewModel.refreshCurrentDate()
   }
 
-  LaunchedEffect(focusRequest?.id) {
-    val request = focusRequest ?: return@LaunchedEffect
-    viewModel.setFocusInsightId(request.insightId)
-    latestOnConsumeFocusRequest()
+  if (focusRequest != null) {
+    SideEffect(focusRequest.id) {
+      viewModel.setFocusInsightId(focusRequest.insightId)
+      latestOnConsumeFocusRequest()
+    }
   }
 
-  LaunchedEffect(uiState.snackbarEvent) {
-    val event = uiState.snackbarEvent ?: return@LaunchedEffect
-    snackbarHostState.showSnackbar(message = event.text, duration = SnackbarDuration.Short)
-    viewModel.consumeSnackbar(event.id)
+  val snackbarEvent = uiState.snackbarEvent
+  if (snackbarEvent != null) {
+    LaunchedEffect(snackbarEvent.id) {
+      snackbarHostState.showSnackbar(message = snackbarEvent.text, duration = SnackbarDuration.Short)
+      viewModel.consumeSnackbar(snackbarEvent.id)
+    }
   }
 
   NowScreenContent(
@@ -171,7 +175,7 @@ internal fun NowScreenContent(
       ),
       verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-      item(key = "now_header") {
+      item(key = "now_header", contentType = "header") {
         SfmTopBar(
           title = { SfmTopBarDefaults.Title("Now") },
           actions = {
@@ -183,7 +187,7 @@ internal fun NowScreenContent(
       }
 
       if (uiState.showIndexStatusCard) {
-        item(key = "index_status") {
+        item(key = "index_status", contentType = "index_status") {
           NowIndexStatusCard(
             indexProgress = uiState.indexProgress,
             onScanPhotosNow = onScanPhotosNow,
@@ -191,7 +195,11 @@ internal fun NowScreenContent(
         }
       }
 
-      items(uiState.deadlines, key = { "deadline:${it.insightId.value}" }) { deadline ->
+      items(
+        items = uiState.deadlines,
+        key = { "deadline:${it.insightId.value}" },
+        contentType = { "deadline_card" },
+      ) { deadline ->
         NowDeadlineHeroCard(
           deadline = deadline,
           onAddToCalendar = { onAddDeadlineToCalendar(deadline) },
@@ -201,7 +209,7 @@ internal fun NowScreenContent(
       }
 
       uiState.storageSavings?.let { savings ->
-        item(key = "storage_savings") {
+        item(key = "storage_savings", contentType = "storage_savings") {
           NowStorageSavingsHeroCard(
             savings = savings,
             onReviewCleanup = onReviewCleanup,
@@ -210,7 +218,7 @@ internal fun NowScreenContent(
       }
 
       if (uiState.dossiers.isNotEmpty()) {
-        item(key = "dossiers_strip") {
+        item(key = "dossiers_strip", contentType = "dossiers_strip") {
           NowDossiersStrip(
             dossiers = uiState.dossiers,
             hasPinnedDossiers = uiState.hasPinnedDossiers,
@@ -221,7 +229,7 @@ internal fun NowScreenContent(
       }
 
       if (uiState.showIndexingEmptyState) {
-        item(key = "now_indexing_empty") {
+        item(key = "now_indexing_empty", contentType = "indexing_empty_state") {
           NowIndexingEmptyStateCard(
             notificationsEnabled = notificationsEnabled,
             onEnableNotifications = onEnableNotifications,
@@ -231,7 +239,7 @@ internal fun NowScreenContent(
       }
 
       if (uiState.showEmptyState) {
-        item(key = "now_empty") {
+        item(key = "now_empty", contentType = "empty_state") {
           SfmEmptyStateCard(
             icon = {
               Icon(

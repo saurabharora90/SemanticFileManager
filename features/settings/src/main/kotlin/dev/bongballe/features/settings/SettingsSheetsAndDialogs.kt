@@ -26,10 +26,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import dev.bongballe.data.embedding.EmbedderStatus
 import dev.bongballe.libs.design.SfmBadgeTone
@@ -265,6 +267,8 @@ internal fun ExcludedFoldersSheetContent(
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
   val motion = MaterialTheme.motionScheme
+  val fadeSpec = remember(motion) { motion.defaultEffectsSpec<Float>() }
+  val placementSpec = remember(motion) { motion.defaultSpatialSpec<IntOffset>() }
 
   Column(
     modifier = modifier
@@ -307,12 +311,16 @@ internal fun ExcludedFoldersSheetContent(
               .fillMaxWidth()
               .heightIn(max = 280.dp),
           ) {
-            itemsIndexed(targetDirs, key = { _, dir -> dir }) { index, dir ->
+            itemsIndexed(
+              targetDirs,
+              key = { _, dir -> dir },
+              contentType = { _, _ -> "excluded_folder_row" },
+            ) { index, dir ->
               Column(
                 modifier = Modifier.animateItem(
-                  fadeInSpec = motion.defaultEffectsSpec(),
-                  placementSpec = motion.defaultSpatialSpec(),
-                  fadeOutSpec = motion.defaultEffectsSpec(),
+                  fadeInSpec = fadeSpec,
+                  placementSpec = placementSpec,
+                  fadeOutSpec = fadeSpec,
                 ),
               ) {
                 if (index > 0) {
@@ -357,15 +365,22 @@ internal fun ExcludeFolderPickerSheetContent(
   onDismiss: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  val filesByPath = picker.subdirectories.associateBy { it.absolutePath }
-  val folderItems = picker.subdirectories.map { dir ->
-    SfmFolderPickerItem(key = dir.absolutePath, name = dir.name)
+  val filesByPath = remember(picker.subdirectories) {
+    picker.subdirectories.associateBy { it.absolutePath }
+  }
+  val folderItems = remember(picker.subdirectories) {
+    picker.subdirectories.map { dir ->
+      SfmFolderPickerItem(key = dir.absolutePath, name = dir.name)
+    }
+  }
+  val breadcrumbText = remember(picker.breadcrumbs) {
+    picker.breadcrumbs.joinToString(" / ") { it.label }
   }
   val confirmLabel = if (picker.alreadyExcluded) "Already excluded" else "Exclude folder"
 
   SfmFolderPickerContent(
     title = { SfmFolderPickerDefaults.Title("Exclude folder") },
-    breadcrumbText = picker.breadcrumbs.joinToString(" / ") { it.label },
+    breadcrumbText = breadcrumbText,
     canNavigateUp = picker.breadcrumbs.size > 1,
     onNavigateUp = onNavigateUp,
     folders = folderItems,

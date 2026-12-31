@@ -96,16 +96,17 @@ internal fun SfmFileTypeIconBadgeContent(
   modifier: Modifier = Modifier,
 ) {
   val colors = MaterialTheme.colorScheme
-  val (containerColor, iconTint) = when (visualKind) {
-    FileVisualKind.PDF -> colors.tertiaryContainer to colors.onTertiaryContainer
-    FileVisualKind.IMAGE -> colors.secondaryContainer to colors.onSecondaryContainer
-    FileVisualKind.DOCX -> colors.primaryContainer to colors.onPrimaryContainer
-    FileVisualKind.HTML -> colors.tertiaryContainer to colors.onTertiaryContainer
-    FileVisualKind.TEXT -> colors.surfaceContainerHigh to colors.onSurfaceVariant
-    FileVisualKind.AUDIO -> colors.secondaryContainer to colors.onSecondaryContainer
-    FileVisualKind.VIDEO -> colors.primaryContainer to colors.onPrimaryContainer
-    FileVisualKind.ARCHIVE -> colors.surfaceContainerHigh to colors.onSurfaceVariant
-    FileVisualKind.OTHER -> colors.surfaceContainerHigh to colors.onSurfaceVariant
+  val containerColor = when (visualKind) {
+    FileVisualKind.PDF, FileVisualKind.HTML -> colors.tertiaryContainer
+    FileVisualKind.IMAGE, FileVisualKind.AUDIO -> colors.secondaryContainer
+    FileVisualKind.DOCX, FileVisualKind.VIDEO -> colors.primaryContainer
+    FileVisualKind.TEXT, FileVisualKind.ARCHIVE, FileVisualKind.OTHER -> colors.surfaceContainerHigh
+  }
+  val iconTint = when (visualKind) {
+    FileVisualKind.PDF, FileVisualKind.HTML -> colors.onTertiaryContainer
+    FileVisualKind.IMAGE, FileVisualKind.AUDIO -> colors.onSecondaryContainer
+    FileVisualKind.DOCX, FileVisualKind.VIDEO -> colors.onPrimaryContainer
+    FileVisualKind.TEXT, FileVisualKind.ARCHIVE, FileVisualKind.OTHER -> colors.onSurfaceVariant
   }
   Box(
     modifier = modifier
@@ -143,9 +144,9 @@ fun SfmFileThumbnail(
     FileVisualKind.resolve(displayName, documentType)
   }
   val showAsyncPreview = !isPreview && file != null && visualKind.supportsThumbnailPreview
-  val tracksLoadedState = visualKind.isDocumentPaperPreview || visualKind == FileVisualKind.VIDEO
+  val tracksLoadedState = showAsyncPreview && (visualKind.isDocumentPaperPreview || visualKind == FileVisualKind.VIDEO)
   val loadedState = if (tracksLoadedState) {
-    remember(file?.path, visualKind, lastModifiedEpochMillis, sizeBytes, cacheTier) {
+    remember(file.path, visualKind, lastModifiedEpochMillis, sizeBytes, cacheTier) {
       mutableStateOf(false)
     }
   } else {

@@ -1,7 +1,6 @@
 package dev.bongballe.libs.design
 
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.lazy.items
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.unit.dp
@@ -31,7 +30,7 @@ class SfmChipsTest {
     val chips = listOf("Folders", "Collections", "Types", "Trash")
     composeTestRule.setContentWithTheme {
       SfmChipRow(contentPadding = PaddingValues(16.dp)) {
-        items(chips) { label ->
+        chips.forEach { label ->
           val selected = label == "Folders"
           SfmFilterChip(selected = selected, onClick = {}) {
             SfmFilterChipDefaults.Label(text = label, selected = selected)
