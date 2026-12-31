@@ -4,6 +4,7 @@ import dev.bongballe.libs.base.deriveSourceLabel
 import dev.bongballe.libs.base.formatByteSize
 import dev.bongballe.libs.base.formatDuplicateLocationLabels
 import dev.bongballe.libs.base.formatRelativeDuePhrase
+import dev.bongballe.libs.base.parseDeadlineDateOrNull
 import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.Insight
 import dev.bongballe.libs.model.InsightId
@@ -12,7 +13,6 @@ import dev.bongballe.libs.model.UserPreferences
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
-import java.time.format.DateTimeParseException
 import java.time.temporal.ChronoUnit
 import java.util.concurrent.TimeUnit
 
@@ -123,7 +123,7 @@ internal object InsightNotificationPlanner {
       .filterIsInstance<Insight.Deadline>()
       .filter { it.status == InsightStatus.NEW && it.notifiedAtEpochMillis == null }
       .mapNotNull { deadline ->
-        val dueDate = parseIsoDateOrNull(deadline.dueDateIso) ?: return@mapNotNull null
+        val dueDate = parseDeadlineDateOrNull(deadline.dueDateIso) ?: return@mapNotNull null
         val daysUntil = ChronoUnit.DAYS.between(today, dueDate)
         if (daysUntil in 0L..DEADLINE_WINDOW_DAYS) dueDate to deadline else null
       }
@@ -268,11 +268,5 @@ internal object InsightNotificationPlanner {
       title = title,
       body = bodyParts.joinToString(" · "),
     )
-  }
-
-  private fun parseIsoDateOrNull(isoDate: String): LocalDate? = try {
-    LocalDate.parse(isoDate)
-  } catch (_: DateTimeParseException) {
-    null
   }
 }

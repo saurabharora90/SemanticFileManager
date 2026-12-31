@@ -396,6 +396,101 @@ class NowViewModelTest {
     assertThat(vm.uiState.value.storageSavings?.topDuplicateLocations).isEqualTo("3 copies in Documents")
   }
 
+  @Test
+  fun deadlines_filterPastAndFarFutureAndUpdateOnRefreshCurrentDate() {
+    val today = LocalDate.of(2026, 11, 1)
+    var currentMillis = today.atStartOfDay(ZoneId.of("UTC")).toInstant().toEpochMilli()
+    val pastDoc = metadata("Documents/old.pdf", "old.pdf", 1_000L, DocumentType.PDF)
+    val todayDoc = metadata("Documents/today.pdf", "today.pdf", 1_000L, DocumentType.PDF)
+    val edgeDoc = metadata("Documents/edge.pdf", "edge.pdf", 1_000L, DocumentType.PDF)
+    val farDoc = metadata("Documents/far.pdf", "far.pdf", 1_000L, DocumentType.PDF)
+    fakeCatalog.recentFlow.value = listOf(pastDoc, todayDoc, edgeDoc, farDoc)
+    fakeDossiers.dossiersFlow.value = listOf(
+      Dossier(id = "dos-past", name = "Old Bills", documentIds = listOf(pastDoc.id), isPinned = false),
+      Dossier(id = "dos-today", name = "Due Today", documentIds = listOf(todayDoc.id), isPinned = false),
+      Dossier(id = "dos-far", name = "Next Year", documentIds = listOf(farDoc.id), isPinned = false),
+    )
+    fakeInsights.insightsFlow.value = listOf(
+      Insight.Deadline(
+        id = InsightId("deadline:old"),
+        status = InsightStatus.NEW,
+        documentIds = listOf(pastDoc.id),
+        createdAtEpochMillis = 1_000L,
+        title = "Old electric bill · Payment due",
+        dueDateIso = today.minusYears(2).toString(),
+        contextSnippet = "Payment due 2024-11-01",
+      ),
+      Insight.Deadline(
+        id = InsightId("deadline:yesterday"),
+        status = InsightStatus.NEW,
+        documentIds = listOf(pastDoc.id),
+        createdAtEpochMillis = 2_000L,
+        title = "Yesterday bill",
+        dueDateIso = today.minusDays(1).toString(),
+        contextSnippet = "Payment due 2026-10-31",
+      ),
+      Insight.Deadline(
+        id = InsightId("deadline:today"),
+        status = InsightStatus.NEW,
+        documentIds = listOf(todayDoc.id),
+        createdAtEpochMillis = 3_000L,
+        title = "Rent · Payment due",
+        dueDateIso = today.toString(),
+        contextSnippet = "Monthly rent due today",
+      ),
+      Insight.Deadline(
+        id = InsightId("deadline:edge60"),
+        status = InsightStatus.NEW,
+        documentIds = listOf(edgeDoc.id),
+        createdAtEpochMillis = 4_000L,
+        title = "Annual policy renews",
+        dueDateIso = today.plusDays(60).toString(),
+        contextSnippet = "Renews in 60 days",
+      ),
+      Insight.Deadline(
+        id = InsightId("deadline:far61"),
+        status = InsightStatus.NEW,
+        documentIds = listOf(farDoc.id),
+        createdAtEpochMillis = 5_000L,
+        title = "Far future filing",
+        dueDateIso = today.plusDays(61).toString(),
+        contextSnippet = "Due in 61 days",
+      ),
+    )
+
+    val vm = NowViewModel(
+      documentIndexer = fakeIndexer,
+      insightRepository = fakeInsights,
+      dossierRepository = fakeDossiers,
+      documentCatalogRepository = fakeCatalog,
+      fileStorage = FakeFileStorageRepository(),
+      indexSyncTrigger = fakeTrigger,
+      appScope = appScope,
+      clockMillis = { currentMillis },
+      autoLoad = true,
+      zoneIdProvider = { ZoneId.of("UTC") },
+    )
+
+    assertThat(vm.uiState.value.deadlines.map { it.insightId.value })
+      .containsExactly("deadline:today", "deadline:edge60")
+      .inOrder()
+    val alertByDossier = vm.uiState.value.dossiers.associate { it.id to it.hasActiveAlert }
+    assertThat(alertByDossier["dos-past"]).isFalse()
+    assertThat(alertByDossier["dos-today"]).isTrue()
+    assertThat(alertByDossier["dos-far"]).isFalse()
+
+    // Advance past midnight so deadline:today expires and deadline:far61 enters the 60-day window.
+    currentMillis = today.plusDays(1).atStartOfDay(ZoneId.of("UTC")).toInstant().toEpochMilli()
+    vm.refreshCurrentDate()
+
+    assertThat(vm.uiState.value.deadlines.map { it.insightId.value })
+      .containsExactly("deadline:edge60", "deadline:far61")
+      .inOrder()
+    val updatedAlerts = vm.uiState.value.dossiers.associate { it.id to it.hasActiveAlert }
+    assertThat(updatedAlerts["dos-today"]).isFalse()
+    assertThat(updatedAlerts["dos-far"]).isTrue()
+  }
+
   private fun metadata(
     path: String,
     name: String,

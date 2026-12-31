@@ -51,7 +51,7 @@ class NowScreenScreenshotTest {
           documentId = DocumentId("Documents/Lease_2027_Renewal.pdf"),
           sourceFileName = "Lease_2027_Renewal.pdf",
           sourceType = DocumentType.PDF,
-          contextSnippet = "Sign before Nov 15",
+          contextSnippet = "Renewal signature requested before Nov 15.",
           isHighlighted = false,
         ),
       ),

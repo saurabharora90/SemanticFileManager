@@ -2,6 +2,7 @@ package dev.bongballe.features.files
 
 import dev.bongballe.data.files.DocumentTypeResolver
 import dev.bongballe.data.files.FileStorageRepository
+import dev.bongballe.libs.base.parseDeadlineDateOrNull
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.DocumentType
@@ -529,10 +530,23 @@ internal object FilesStateProjector {
     ) {
       return prev
     }
-    val deadlinesByDoc = sources.semantic.insights
+    val activeDeadlines = sources.semantic.insights
       .filterIsInstance<Insight.Deadline>()
-      .flatMap { dl -> dl.documentIds.map { it to dl } }
-      .toMap()
+      .filter { it.status != InsightStatus.DISMISSED && it.status != InsightStatus.DONE }
+      .mapNotNull { dl ->
+        val badge = formatDeadlineBadgeForDate(dl.dueDateIso, today) ?: return@mapNotNull null
+        Triple(dl, parseDeadlineDateOrNull(dl.dueDateIso) ?: LocalDate.MAX, badge)
+      }
+      .sortedWith(
+        compareBy<Triple<Insight.Deadline, LocalDate, String>> { it.second }
+          .thenBy { it.first.createdAtEpochMillis },
+      )
+    val deadlinesByDoc = HashMap<DocumentId, Pair<Insight.Deadline, String>>()
+    for ((dl, _, badge) in activeDeadlines) {
+      for (docId in dl.documentIds) {
+        deadlinesByDoc.putIfAbsent(docId, dl to badge)
+      }
+    }
     val cards = sources.semantic.dossiers
       .mapNotNull { dossier ->
         val visibleIds = dossier.documentIds.filterNot { docId ->
@@ -547,13 +561,20 @@ internal object FilesStateProjector {
             ?: buildFallbackDossierItem(docId, fileResolver, semantics.badges, semantics.dossierNames)
         }
         val folders = entries.map { it.parentLabel }.filter { it.isNotBlank() }.distinct()
-        val deadline = visibleIds.firstNotNullOfOrNull { docId ->
-          deadlinesByDoc[docId]?.let { dl ->
-            formatDeadlineBadgeForDate(dl.dueDateIso, today)?.let { badge ->
-              DossierDeadlineUi(title = dl.title, dueDateIso = dl.dueDateIso, badgeLabel = badge)
-            }
+        val deadline = visibleIds
+          .mapNotNull { docId -> deadlinesByDoc[docId] }
+          .minWithOrNull(
+            compareBy<Pair<Insight.Deadline, String>> { parseDeadlineDateOrNull(it.first.dueDateIso) ?: LocalDate.MAX }
+              .thenBy { it.first.createdAtEpochMillis },
+          )
+          ?.let { (dl, badge) ->
+            DossierDeadlineUi(
+              title = dl.title,
+              dueDateIso = dl.dueDateIso,
+              badgeLabel = badge,
+              contextSnippet = dl.contextSnippet,
+            )
           }
-        }
         DossierCardUiModel(
           id = dossier.id,
           name = dossier.name,
@@ -705,26 +726,31 @@ internal object FilesStateProjector {
 
   private fun buildBadgesMap(insights: List<Insight>, today: LocalDate): Map<DocumentId, FileBadge> {
     val result = HashMap<DocumentId, FileBadge>()
-    for (insight in insights.filter { it.status != InsightStatus.DISMISSED && it.status != InsightStatus.DONE }) {
-      when (insight) {
-        is Insight.Deadline -> {
-          val label = formatDeadlineBadgeForDate(insight.dueDateIso, today) ?: continue
-          for (docId in insight.documentIds) {
-            result[docId] = FileBadge(insightId = insight.id, label = label, kind = FileBadgeKind.DEADLINE)
-          }
+    val activeInsights = insights.filter { it.status != InsightStatus.DISMISSED && it.status != InsightStatus.DONE }
+    val sortedDeadlines = activeInsights
+      .filterIsInstance<Insight.Deadline>()
+      .sortedWith(
+        compareBy<Insight.Deadline> { parseDeadlineDateOrNull(it.dueDateIso) ?: LocalDate.MAX }
+          .thenBy { it.createdAtEpochMillis },
+      )
+    for (insight in sortedDeadlines) {
+      val label = formatDeadlineBadgeForDate(insight.dueDateIso, today) ?: continue
+      for (docId in insight.documentIds) {
+        result.putIfAbsent(
+          docId,
+          FileBadge(insightId = insight.id, label = label, kind = FileBadgeKind.DEADLINE),
+        )
+      }
+    }
+    for (insight in activeInsights.filterIsInstance<Insight.Duplicate>()) {
+      for (member in insight.group.members) {
+        if (member.id != insight.group.suggestedKeepId && member.id !in result) {
+          result[member.id] = FileBadge(
+            insightId = insight.id,
+            label = "Duplicate",
+            kind = FileBadgeKind.DUPLICATE,
+          )
         }
-        is Insight.Duplicate -> {
-          for (member in insight.group.members) {
-            if (member.id != insight.group.suggestedKeepId && member.id !in result) {
-              result[member.id] = FileBadge(
-                insightId = insight.id,
-                label = "Duplicate",
-                kind = FileBadgeKind.DUPLICATE,
-              )
-            }
-          }
-        }
-        else -> Unit
       }
     }
     return result

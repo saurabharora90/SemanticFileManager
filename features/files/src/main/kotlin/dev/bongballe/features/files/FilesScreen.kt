@@ -224,7 +224,7 @@ fun FilesScreen(
     onDossierRenameClick = { uiState.activeDossier?.let(viewModel::openRenameDossierDialog) },
     onDossierFilterSelect = viewModel::selectDossierFilter,
     onDossierAddToCalendar = { deadline ->
-      if (!openAddToCalendar(context, deadline.title, deadline.dueDateIso)) {
+      if (!openAddToCalendar(context, deadline.title, deadline.dueDateIso, description = deadline.contextSnippet)) {
         viewModel.showMessage("No calendar app available")
       }
     },
@@ -263,7 +263,7 @@ fun FilesScreen(
       }
     },
     onInsightAddToCalendar = { sheet ->
-      val opened = openAddToCalendar(context, sheet.title, sheet.dueDateIso)
+      val opened = openAddToCalendar(context, sheet.title, sheet.dueDateIso, description = sheet.contextSnippet)
       if (opened) {
         viewModel.markDeadlineAddedToCalendar(sheet.insightId, onResolveInsights)
       } else {

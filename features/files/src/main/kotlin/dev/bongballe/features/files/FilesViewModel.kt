@@ -19,6 +19,7 @@ import dev.bongballe.libs.base.formatDuplicateGroupRationale
 import dev.bongballe.libs.base.formatDuplicateGroupTitle
 import dev.bongballe.libs.base.formatDuplicateLocationLabels
 import dev.bongballe.libs.base.formatRelativeDuePhrase
+import dev.bongballe.libs.base.isUpcomingDeadline
 import dev.bongballe.libs.base.qualifier.WithDispatcherType
 import dev.bongballe.libs.base.qualifier.WithScope
 import dev.bongballe.libs.model.DocumentId
@@ -39,6 +40,8 @@ import dev.zacsweers.metrox.viewmodel.ViewModelKey
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import java.time.Instant
+import java.time.ZoneId
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -872,6 +875,12 @@ class FilesViewModel internal constructor(
     val sheet = when (insight) {
       is Insight.Deadline -> {
         val now = clockMillis()
+        val zoneId = ZoneId.systemDefault()
+        val today = Instant.ofEpochMilli(now).atZone(zoneId).toLocalDate()
+        if (!isUpcomingDeadline(insight.dueDateIso, today)) {
+          showMessage("Insight is no longer active")
+          return
+        }
         val monthDay = formatDueDateMonthDay(insight.dueDateIso) ?: ("DUE" to "?")
         ActiveFileInsightSheet.Deadline(
           insightId = insight.id,
@@ -879,7 +888,7 @@ class FilesViewModel internal constructor(
           dueDateIso = insight.dueDateIso,
           monthShort = monthDay.first,
           dayOfMonth = monthDay.second,
-          relativeDuePhrase = formatRelativeDuePhrase(insight.dueDateIso, now) ?: insight.dueDateIso,
+          relativeDuePhrase = formatRelativeDuePhrase(insight.dueDateIso, now, zoneId) ?: insight.dueDateIso,
           documentId = item.documentId ?: insight.documentIds.first(),
           sourceFileName = item.name,
           sourceType = item.documentType,

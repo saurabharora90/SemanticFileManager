@@ -134,7 +134,12 @@ data class FileEntryItem(
   val dossierName: String? = null,
 )
 
-data class DossierDeadlineUi(val title: String, val dueDateIso: String, val badgeLabel: String)
+data class DossierDeadlineUi(
+  val title: String,
+  val dueDateIso: String,
+  val badgeLabel: String,
+  val contextSnippet: String = "",
+)
 
 data class DossierCardUiModel(
   val id: String,

@@ -14,6 +14,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import dev.bongballe.libs.base.isRedundantDeadlineSubtitle
 import dev.bongballe.libs.design.SfmDeadlineCard
 import dev.bongballe.libs.design.SfmDeadlineCardDefaults
 import dev.bongballe.libs.design.SfmDuplicateGroupCard
@@ -49,7 +50,9 @@ internal fun FileDeadlineInsightSheetContent(
       title = {
         SfmDeadlineCardDefaults.Title(sheet.title)
       },
-      subtitle = if (sheet.contextSnippet.isNotBlank()) {
+      subtitle = if (sheet.contextSnippet.isNotBlank() &&
+        !isRedundantDeadlineSubtitle(sheet.title, sheet.contextSnippet)
+      ) {
         { SfmDeadlineCardDefaults.Subtitle(sheet.contextSnippet) }
       } else {
         null
