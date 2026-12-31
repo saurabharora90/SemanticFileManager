@@ -2,10 +2,14 @@ package dev.bongballe.semanticfilemanager.bugreport
 
 import android.content.ActivityNotFoundException
 import android.content.Context
+import android.os.Handler
+import android.os.HandlerThread
+import android.view.Window
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -27,6 +31,7 @@ import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -63,6 +68,7 @@ internal constructor(
   )
 
   private val inMemoryLogger = InMemoryLogcatLogger()
+  private val frameMetricsTracker = FrameMetricsTracker()
   private val loggerRegistered = AtomicBoolean(false)
 
   override fun installOnAppStartup() {
@@ -99,10 +105,15 @@ internal constructor(
   @Composable
   override fun Overlay(
     activity: ComponentActivity,
-    indexProgress: IndexProgress,
+    indexProgressProvider: () -> IndexProgress,
     modifier: Modifier,
+    currentRouteProvider: () -> String?,
   ) {
-    val latestProgress by rememberUpdatedState(indexProgress)
+    val latestProgressProvider by rememberUpdatedState(indexProgressProvider)
+    val routeProviderRef = remember { AtomicReference(currentRouteProvider) }
+    SideEffect {
+      routeProviderRef.set(currentRouteProvider)
+    }
     var sheetState by remember { mutableStateOf<BugReportUiState?>(null) }
     var isCapturingWindow by remember { mutableStateOf(false) }
     val latestSheetState by rememberUpdatedState(sheetState)
@@ -110,6 +121,16 @@ internal constructor(
     val scope = rememberCoroutineScope()
 
     DisposableEffect(activity) {
+      val frameMetricsThread = HandlerThread("sfm-frame-metrics").apply { start() }
+      val frameMetricsHandler = Handler(frameMetricsThread.looper)
+      var frameMetricsAttached = false
+      val frameMetricsListener = Window.OnFrameMetricsAvailableListener { _, frameMetrics, droppedFrames ->
+        frameMetricsTracker.recordFrameMetrics(
+          frameMetrics = frameMetrics,
+          droppedFrames = droppedFrames,
+          route = routeProviderRef.get().invoke(),
+        )
+      }
       val shakeListener = ShakeSensorListener(
         context = activity,
         onShake = {
@@ -124,9 +145,10 @@ internal constructor(
                 context = context,
                 appConfig = appConfig,
                 inMemoryLogger = inMemoryLogger,
-                indexProgress = latestProgress,
+                indexProgress = latestProgressProvider(),
                 screenshot = screenshot,
                 ioContext = ioContext,
+                performanceSummary = frameMetricsTracker.formatSummary(),
               )
               if (sheetState != null) {
                 sheetState = BugReportUiState.Ready(draft = draft)
@@ -137,20 +159,35 @@ internal constructor(
           }
         },
       )
+      fun startMonitoring() {
+        shakeListener.start()
+        if (!frameMetricsAttached) {
+          activity.window.addOnFrameMetricsAvailableListener(frameMetricsListener, frameMetricsHandler)
+          frameMetricsAttached = true
+        }
+      }
+      fun stopMonitoring() {
+        shakeListener.stop()
+        if (frameMetricsAttached) {
+          activity.window.removeOnFrameMetricsAvailableListener(frameMetricsListener)
+          frameMetricsAttached = false
+        }
+      }
       val observer = LifecycleEventObserver { _, event ->
         when (event) {
-          Lifecycle.Event.ON_RESUME -> shakeListener.start()
-          Lifecycle.Event.ON_PAUSE -> shakeListener.stop()
+          Lifecycle.Event.ON_RESUME -> startMonitoring()
+          Lifecycle.Event.ON_PAUSE -> stopMonitoring()
           else -> Unit
         }
       }
       activity.lifecycle.addObserver(observer)
       if (activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-        shakeListener.start()
+        startMonitoring()
       }
       onDispose {
         activity.lifecycle.removeObserver(observer)
-        shakeListener.stop()
+        stopMonitoring()
+        frameMetricsThread.quitSafely()
       }
     }
 

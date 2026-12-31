@@ -11,7 +11,8 @@ interface BugReportHost {
   @Composable
   fun Overlay(
     activity: ComponentActivity,
-    indexProgress: IndexProgress,
+    indexProgressProvider: () -> IndexProgress,
     modifier: Modifier = Modifier,
+    currentRouteProvider: () -> String? = { null },
   )
 }

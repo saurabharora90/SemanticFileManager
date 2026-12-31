@@ -183,6 +183,14 @@ fun FilesScreen(
 
   BackHandler(enabled = uiState.canHandleBack) { viewModel.navigateUp() }
 
+  val openFileEntry: (FileEntryItem) -> Unit = { file ->
+    actionScope.launch {
+      if (!openFileNatively(context, file.file, viewModel.ioContext)) {
+        viewModel.showMessage("No app installed to open ${file.name}")
+      }
+    }
+  }
+
   FilesContent(
     state = uiState,
     contentPadding = contentPadding,
@@ -204,13 +212,10 @@ fun FilesScreen(
       if (viewModel.uiState.value.isSelectionMode) {
         viewModel.toggleSelection(file)
       } else {
-        actionScope.launch {
-          if (!openFileNatively(context, file.file, viewModel.ioContext)) {
-            viewModel.showMessage("No app installed to open ${file.name}")
-          }
-        }
+        openFileEntry(file)
       }
     },
+    onOpenFile = openFileEntry,
     onItemLongClick = { item ->
       if (viewModel.uiState.value.isSelectionMode) {
         viewModel.toggleSelection(item)
@@ -372,6 +377,7 @@ internal fun FilesContent(
   onEmptyTrashConfirm: () -> Unit,
   onEmptyTrashDismiss: () -> Unit,
   modifier: Modifier = Modifier,
+  onOpenFile: (FileEntryItem) -> Unit = {},
   onBadgeClick: (FileEntryItem) -> Unit = {},
   onSheetInsightClick: (FileEntryItem) -> Unit = {},
   onDismissInsightSheet: () -> Unit = {},
@@ -439,6 +445,7 @@ internal fun FilesContent(
               onFilterSelect = onDossierFilterSelect,
               onAddToCalendar = onDossierAddToCalendar,
               onFileClick = onFileClick,
+              onOpenFile = onOpenFile,
               onFileLongClick = onItemLongClick,
               onMoreClick = onMoreClick,
               onBadgeClick = onBadgeClick,
@@ -469,6 +476,7 @@ internal fun FilesContent(
             onNavigateUp = onNavigateUp,
             onFolderClick = onFolderClick,
             onFileClick = onFileClick,
+            onOpenFile = onOpenFile,
             onItemLongClick = onItemLongClick,
             onMoreClick = onMoreClick,
             onBadgeClick = onBadgeClick,
@@ -652,6 +660,7 @@ private fun FilesMainColumn(
   onNavigateUp: () -> Unit,
   onFolderClick: (FileEntryItem) -> Unit,
   onFileClick: (FileEntryItem) -> Unit,
+  onOpenFile: (FileEntryItem) -> Unit,
   onItemLongClick: (FileEntryItem) -> Unit,
   onMoreClick: (FileEntryItem) -> Unit,
   onClearSelection: () -> Unit,
@@ -871,6 +880,7 @@ private fun FilesMainColumn(
                 showSortSelector = !state.isSubfolderFocus,
                 onFolderClick = onFolderClick,
                 onFileClick = onFileClick,
+                onOpenFile = onOpenFile,
                 onItemLongClick = onItemLongClick,
                 onMoreClick = onMoreClick,
                 onBadgeClick = onBadgeClick,
@@ -906,6 +916,7 @@ private fun FilesMainColumn(
             filesGridState = typeFilesGridState,
             onTypeSelect = onTypeSelect,
             onFileClick = onFileClick,
+            onOpenFile = onOpenFile,
             onItemLongClick = onItemLongClick,
             onMoreClick = onMoreClick,
             onBadgeClick = onBadgeClick,
@@ -1248,6 +1259,7 @@ private fun TypesLensSection(
   contentPadding: PaddingValues,
   onTypeSelect: (FileTypeCategory?) -> Unit,
   onFileClick: (FileEntryItem) -> Unit,
+  onOpenFile: (FileEntryItem) -> Unit,
   onItemLongClick: (FileEntryItem) -> Unit,
   onMoreClick: (FileEntryItem) -> Unit,
   onSortSelect: (FilesSortOrder) -> Unit,
@@ -1320,6 +1332,7 @@ private fun TypesLensSection(
           bottomContentPadding = contentPadding,
           onFolderClick = {},
           onFileClick = onFileClick,
+          onOpenFile = onOpenFile,
           onItemLongClick = onItemLongClick,
           onMoreClick = onMoreClick,
           onBadgeClick = onBadgeClick,

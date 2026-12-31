@@ -1,5 +1,6 @@
 package dev.bongballe.features.cleanup
 
+import dev.bongballe.libs.base.formatByteSize
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentType
 import dev.bongballe.libs.model.DuplicateKind
@@ -32,6 +33,7 @@ data class CleanupMemberUiModel(
   val isSuggestedKeep: Boolean,
   val file: File? = null,
   val lastModifiedEpochMillis: Long = 0L,
+  val metaText: String = "${formatByteSize(sizeBytes)} · $sourceLabel",
 )
 
 data class CleanupDuplicateGroupUiModel(
@@ -43,17 +45,21 @@ data class CleanupDuplicateGroupUiModel(
   val isHighlighted: Boolean = false,
   val isBusy: Boolean = false,
 ) {
-  val selectedCount: Int
-    get() = members.count { it.isSelectedForTrash }
+  val selectedCount: Int = members.count { it.isSelectedForTrash }
 
-  val selectedBytes: Long
-    get() = members.filter { it.isSelectedForTrash }.sumOf { it.sizeBytes }
+  val selectedBytes: Long = members.sumOf { if (it.isSelectedForTrash) it.sizeBytes else 0L }
 
-  val reclaimableBytes: Long
-    get() = members.filterNot { it.isSuggestedKeep }.sumOf { it.sizeBytes }
+  val reclaimableBytes: Long = members.sumOf { if (!it.isSuggestedKeep) it.sizeBytes else 0L }
 
-  val allSelectedForTrash: Boolean
-    get() = members.isNotEmpty() && members.all { it.isSelectedForTrash }
+  val allSelectedForTrash: Boolean = members.isNotEmpty() && selectedCount == members.size
+
+  val ctaLabel: String = when {
+    selectedCount == 0 -> "Select copies to move to Trash"
+    allSelectedForTrash ->
+      "Move all $selectedCount copies to Trash (${formatByteSize(selectedBytes)})"
+    selectedCount == 1 -> "Move 1 copy to Trash (${formatByteSize(selectedBytes)})"
+    else -> "Move $selectedCount copies to Trash (${formatByteSize(selectedBytes)})"
+  }
 }
 
 internal fun computeAvailableCleanupFilters(
@@ -61,9 +67,20 @@ internal fun computeAvailableCleanupFilters(
   largeFiles: List<CleanupLargeFileUiModel>,
 ): List<CleanupFilter> = buildList {
   add(CleanupFilter.All)
-  if (duplicateGroups.any { it.kind == DuplicateKind.EXACT }) add(CleanupFilter.Exact)
-  if (duplicateGroups.any { it.kind == DuplicateKind.NEAR }) add(CleanupFilter.Similar)
-  if (duplicateGroups.any { it.kind == DuplicateKind.VERSION_CHAIN }) add(CleanupFilter.Versions)
+  var hasExact = false
+  var hasSimilar = false
+  var hasVersions = false
+  for (group in duplicateGroups) {
+    when (group.kind) {
+      DuplicateKind.EXACT -> hasExact = true
+      DuplicateKind.NEAR -> hasSimilar = true
+      DuplicateKind.VERSION_CHAIN -> hasVersions = true
+    }
+    if (hasExact && hasSimilar && hasVersions) break
+  }
+  if (hasExact) add(CleanupFilter.Exact)
+  if (hasSimilar) add(CleanupFilter.Similar)
+  if (hasVersions) add(CleanupFilter.Versions)
   if (largeFiles.isNotEmpty()) add(CleanupFilter.LargeAndOld)
 }
 
@@ -76,6 +93,7 @@ data class CleanupLargeFileUiModel(
   val sourceLabel: String,
   val isSelectedForTrash: Boolean,
   val file: File? = null,
+  val subtitleText: String? = null,
 )
 
 sealed interface CleanupSnackbarEvent {
@@ -100,43 +118,52 @@ data class CleanupUiState(
   val nowEpochMillis: Long = System.currentTimeMillis(),
   val snackbarQueue: List<CleanupSnackbarEvent> = emptyList(),
 ) {
-  val availableFilters: List<CleanupFilter>
-    get() = computeAvailableCleanupFilters(duplicateGroups, largeFiles)
+  val availableFilters: List<CleanupFilter> = computeAvailableCleanupFilters(duplicateGroups, largeFiles)
 
-  val showFilterChips: Boolean
-    get() = availableFilters.size > 2
+  val showFilterChips: Boolean = availableFilters.size > 2
 
-  fun filterCount(filter: CleanupFilter): Int = when (filter) {
-    CleanupFilter.All -> duplicateGroups.size + largeFiles.size
-    CleanupFilter.Exact -> duplicateGroups.count { it.kind == DuplicateKind.EXACT }
-    CleanupFilter.Similar -> duplicateGroups.count { it.kind == DuplicateKind.NEAR }
-    CleanupFilter.Versions -> duplicateGroups.count { it.kind == DuplicateKind.VERSION_CHAIN }
-    CleanupFilter.LargeAndOld -> largeFiles.size
+  private val filterCounts: Map<CleanupFilter, Int> = buildMap {
+    var exact = 0
+    var similar = 0
+    var versions = 0
+    for (group in duplicateGroups) {
+      when (group.kind) {
+        DuplicateKind.EXACT -> exact++
+        DuplicateKind.NEAR -> similar++
+        DuplicateKind.VERSION_CHAIN -> versions++
+      }
+    }
+    put(CleanupFilter.All, duplicateGroups.size + largeFiles.size)
+    put(CleanupFilter.Exact, exact)
+    put(CleanupFilter.Similar, similar)
+    put(CleanupFilter.Versions, versions)
+    put(CleanupFilter.LargeAndOld, largeFiles.size)
   }
 
-  val visibleDuplicateGroups: List<CleanupDuplicateGroupUiModel>
-    get() = duplicateGroups.filter { it.kind.matchesCleanupFilter(activeFilter) }
+  fun filterCount(filter: CleanupFilter): Int = filterCounts[filter] ?: 0
 
-  val visibleLargeFiles: List<CleanupLargeFileUiModel>
-    get() = if (activeFilter == CleanupFilter.All || activeFilter == CleanupFilter.LargeAndOld) {
+  val visibleDuplicateGroups: List<CleanupDuplicateGroupUiModel> = when (activeFilter) {
+    CleanupFilter.All -> duplicateGroups
+    CleanupFilter.LargeAndOld -> emptyList()
+    else -> duplicateGroups.filter { it.kind.matchesCleanupFilter(activeFilter) }
+  }
+
+  val visibleLargeFiles: List<CleanupLargeFileUiModel> =
+    if (activeFilter == CleanupFilter.All || activeFilter == CleanupFilter.LargeAndOld) {
       largeFiles
     } else {
       emptyList()
     }
 
-  val visibleReclaimableBytes: Long
-    get() = if (visibleDuplicateGroups.isNotEmpty()) {
-      visibleDuplicateGroups.sumOf { it.reclaimableBytes }
-    } else {
-      visibleLargeFiles.sumOf { it.sizeBytes }
-    }
+  val visibleReclaimableBytes: Long = if (visibleDuplicateGroups.isNotEmpty()) {
+    visibleDuplicateGroups.sumOf { it.reclaimableBytes }
+  } else {
+    visibleLargeFiles.sumOf { it.sizeBytes }
+  }
 
-  val selectedLargeCount: Int
-    get() = visibleLargeFiles.count { it.isSelectedForTrash }
+  val selectedLargeCount: Int = visibleLargeFiles.count { it.isSelectedForTrash }
 
-  val selectedLargeBytes: Long
-    get() = visibleLargeFiles.filter { it.isSelectedForTrash }.sumOf { it.sizeBytes }
+  val selectedLargeBytes: Long = visibleLargeFiles.sumOf { if (it.isSelectedForTrash) it.sizeBytes else 0L }
 
-  val isEmpty: Boolean
-    get() = loaded && duplicateGroups.isEmpty() && largeFiles.isEmpty()
+  val isEmpty: Boolean = loaded && duplicateGroups.isEmpty() && largeFiles.isEmpty()
 }

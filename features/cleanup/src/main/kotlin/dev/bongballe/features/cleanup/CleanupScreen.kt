@@ -26,6 +26,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,8 +35,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.bongballe.libs.base.formatByteSize
@@ -145,21 +149,29 @@ internal fun CleanupScreenContent(
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
   val motion = MaterialTheme.motionScheme
+  val context = LocalContext.current
+  val isPreview = LocalInspectionMode.current
+  val density = LocalDensity.current
+  val thumbnailSizePx = remember(density) { with(density) { 40.dp.roundToPx() } }
+  val fadeSpec = remember(motion) { motion.defaultEffectsSpec<Float>() }
+  val placementSpec = remember(motion) { motion.defaultSpatialSpec<IntOffset>() }
   val listState = rememberLazyListState()
   var scrolledFocusId by rememberSaveable { mutableStateOf<String?>(null) }
 
-  LaunchedEffect(uiState.loaded, uiState.focusInsightId, uiState.visibleDuplicateGroups) {
-    if (!uiState.loaded) return@LaunchedEffect
-    val target = uiState.focusInsightId ?: run {
-      scrolledFocusId = null
-      return@LaunchedEffect
-    }
-    if (target == scrolledFocusId) return@LaunchedEffect
-    val idx = uiState.visibleDuplicateGroups.indexOfFirst { it.insightId.value == target }
-    if (idx >= 0) {
-      val headerCount = if (uiState.showFilterChips) 2 else 1
-      listState.animateScrollToItem(headerCount + idx)
-      scrolledFocusId = target
+  if (uiState.focusInsightId == null && scrolledFocusId != null) {
+    SideEffect { scrolledFocusId = null }
+  }
+  val pendingFocusId = uiState.focusInsightId?.takeIf { it != scrolledFocusId }
+  val pendingFocusIndex = if (uiState.loaded && pendingFocusId != null) {
+    uiState.visibleDuplicateGroups.indexOfFirst { it.insightId.value == pendingFocusId }
+  } else {
+    -1
+  }
+  if (pendingFocusId != null && pendingFocusIndex >= 0) {
+    val headerCount = if (uiState.showFilterChips) 2 else 1
+    LaunchedEffect(pendingFocusId) {
+      listState.animateScrollToItem(headerCount + pendingFocusIndex)
+      scrolledFocusId = pendingFocusId
     }
   }
 
@@ -244,7 +256,7 @@ internal fun CleanupScreenContent(
       if (!uiState.loaded) {
         // Wait for initial repository loads before rendering hero or empty state.
       } else if (uiState.isEmpty) {
-        item(key = "cleanup_empty") {
+        item(key = "cleanup_empty", contentType = "empty_state") {
           SfmEmptyStateCard(
             icon = {
               Icon(
@@ -268,7 +280,7 @@ internal fun CleanupScreenContent(
           )
         }
       } else {
-        item(key = "summary_hero") {
+        item(key = "summary_hero", contentType = "summary_hero") {
           CleanupSummaryHeroCard(
             reclaimableBytes = uiState.visibleReclaimableBytes,
             duplicateGroupCount = uiState.visibleDuplicateGroups.size,
@@ -278,12 +290,16 @@ internal fun CleanupScreenContent(
         }
 
         if (uiState.showFilterChips) {
-          item(key = "filter_chips") {
+          item(key = "filter_chips", contentType = "filter_chips") {
             SfmChipRow(
               contentPadding = PaddingValues(horizontal = 0.dp),
               modifier = Modifier.padding(bottom = 12.dp),
             ) {
-              items(uiState.availableFilters, key = { it.name }) { filter ->
+              items(
+                items = uiState.availableFilters,
+                key = { it.name },
+                contentType = { "filter_chip" },
+              ) { filter ->
                 val chipLabel = if (filter == CleanupFilter.All) {
                   filter.label
                 } else {
@@ -299,39 +315,47 @@ internal fun CleanupScreenContent(
           }
         }
 
-        items(uiState.visibleDuplicateGroups, key = { "dup:${it.insightId.value}" }) { group ->
+        items(
+          items = uiState.visibleDuplicateGroups,
+          key = { "dup:${it.insightId.value}" },
+          contentType = { "dup_group_${it.members.size.coerceAtMost(4)}" },
+        ) { group ->
           CleanupDuplicateGroupCard(
             group = group,
             onToggleMember = { member -> onToggleDuplicateMember(group.insightId, member.documentId) },
             onOpenMember = { member -> onOpenDocument(member.documentId) },
             onIgnoreGroup = { onIgnoreDuplicateGroup(group.insightId) },
             onTrashGroup = { onTrashDuplicateGroup(group.insightId) },
+            context = context,
+            isPreview = isPreview,
+            thumbnailSizePx = thumbnailSizePx,
             modifier = Modifier
               .padding(bottom = 12.dp)
               .animateItem(
-                fadeInSpec = motion.defaultEffectsSpec(),
-                placementSpec = motion.defaultSpatialSpec(),
-                fadeOutSpec = motion.defaultEffectsSpec(),
+                fadeInSpec = fadeSpec,
+                placementSpec = placementSpec,
+                fadeOutSpec = fadeSpec,
               ),
           )
         }
 
         if (uiState.visibleLargeFiles.isNotEmpty()) {
-          item(key = "large_header") {
+          item(key = "large_header", contentType = "section_header") {
             SfmSectionHeader(
               title = { SfmSectionHeaderDefaults.Title("Large & untouched (90+ days)") },
               modifier = Modifier
                 .padding(top = 4.dp, bottom = 6.dp)
                 .animateItem(
-                  fadeInSpec = motion.defaultEffectsSpec(),
-                  placementSpec = motion.defaultSpatialSpec(),
-                  fadeOutSpec = motion.defaultEffectsSpec(),
+                  fadeInSpec = fadeSpec,
+                  placementSpec = placementSpec,
+                  fadeOutSpec = fadeSpec,
                 ),
             )
           }
           itemsIndexed(
-            uiState.visibleLargeFiles,
+            items = uiState.visibleLargeFiles,
             key = { _, item -> "large:${item.documentId.relativePath}" },
+            contentType = { _, _ -> "large_file_row" },
           ) { index, item ->
             val bottomGap = if (index < uiState.visibleLargeFiles.lastIndex) 2.dp else 0.dp
             CleanupLargeFileRow(
@@ -341,12 +365,15 @@ internal fun CleanupScreenContent(
               onToggle = { onToggleLargeFile(item.documentId) },
               onOpen = { onOpenDocument(item.documentId) },
               enabled = !uiState.isBusyLargeTrash,
+              context = context,
+              isPreview = isPreview,
+              thumbnailSizePx = thumbnailSizePx,
               modifier = Modifier
                 .padding(bottom = bottomGap)
                 .animateItem(
-                  fadeInSpec = motion.defaultEffectsSpec(),
-                  placementSpec = motion.defaultSpatialSpec(),
-                  fadeOutSpec = motion.defaultEffectsSpec(),
+                  fadeInSpec = fadeSpec,
+                  placementSpec = placementSpec,
+                  fadeOutSpec = fadeSpec,
                 ),
             )
           }

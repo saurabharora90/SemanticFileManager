@@ -18,7 +18,8 @@ class NoOpBugReportHost : BugReportHost {
   @Composable
   override fun Overlay(
     activity: ComponentActivity,
-    indexProgress: IndexProgress,
+    indexProgressProvider: () -> IndexProgress,
     modifier: Modifier,
+    currentRouteProvider: () -> String?,
   ) = Unit
 }

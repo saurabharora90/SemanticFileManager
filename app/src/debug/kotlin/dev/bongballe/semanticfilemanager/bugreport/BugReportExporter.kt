@@ -94,6 +94,7 @@ internal class BugReportExporter(
         note = note,
         appLogs = draft.appLogLines,
         systemLogcat = draft.systemLogcat,
+        performanceSummary = draft.performanceSummary,
       ).toByteArray(Charsets.UTF_8)
       downloadsDestination.writeFile(
         fileName = draft.logFileName,
@@ -133,6 +134,7 @@ internal class BugReportExporter(
           note = note,
           appLogs = draft.appLogLines,
           systemLogcat = draft.systemLogcat,
+          performanceSummary = draft.performanceSummary,
         )
         val logFile = File(reportDir, draft.logFileName)
         logFile.writeText(logText, Charsets.UTF_8)

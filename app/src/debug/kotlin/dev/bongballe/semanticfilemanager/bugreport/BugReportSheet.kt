@@ -396,6 +396,7 @@ private fun LogsAttachmentCard(
       note = "",
       appLogs = draft.appLogLines,
       systemLogcat = draft.systemLogcat,
+      performanceSummary = draft.performanceSummary,
     ).toByteArray(Charsets.UTF_8).size.toLong()
   }
   val noteExtraBytes = remember(note) {

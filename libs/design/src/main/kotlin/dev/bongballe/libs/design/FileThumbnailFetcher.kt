@@ -34,6 +34,7 @@ import java.util.zip.ZipFile
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.coroutineContext
 import kotlin.math.roundToInt
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -103,10 +104,12 @@ class FileThumbnailFetcher(
       }
     }
 
+    var renderMs = 0L
     val bitmap = withContext(renderContext) {
       coroutineContext.ensureActive()
       if (!request.file.isFile) return@withContext null
-      when (request.kind) {
+      val renderStart = TimeSource.Monotonic.markNow()
+      val rendered = when (request.kind) {
         FileVisualKind.IMAGE -> FilePreviewRenderer.renderImageThumbnail(request.file, targetPx)
         FileVisualKind.PDF -> FilePreviewRenderer.renderPdfThumbnail(request.file, targetPx)
         FileVisualKind.VIDEO -> FilePreviewRenderer.renderVideoThumbnail(request.file, targetPx)
@@ -118,11 +121,23 @@ class FileThumbnailFetcher(
         FileVisualKind.OTHER,
         -> null
       }
+      renderMs = renderStart.elapsedNow().inWholeMilliseconds
+      rendered
     } ?: return null
 
+    var diskWriteMs = 0L
     if (options.diskCachePolicy.writeEnabled && diskCache != null) {
-      withContext(diskIoContext) {
+      diskWriteMs = withContext(diskIoContext) {
+        val writeStart = TimeSource.Monotonic.markNow()
         writeBitmapToDiskCache(diskCache, diskKey, bitmap)
+        writeStart.elapsedNow().inWholeMilliseconds
+      }
+    }
+
+    if (renderMs >= SLOW_RENDER_LOG_THRESHOLD_MS) {
+      logcat(LogPriority.DEBUG) {
+        "Slow thumbnail render: kind=${request.kind.name}, targetPx=$targetPx, " +
+          "renderMs=$renderMs, diskWriteMs=$diskWriteMs, sizeBytes=${request.sizeBytes}"
       }
     }
 
@@ -171,13 +186,6 @@ class FileThumbnailFetcher(
     }
   }
 
-  private fun resolveTargetSizePx(options: Options): Int {
-    val width = (options.size.width as? Dimension.Pixels)?.px ?: DEFAULT_THUMBNAIL_PX
-    val height = (options.size.height as? Dimension.Pixels)?.px ?: DEFAULT_THUMBNAIL_PX
-    val requested = maxOf(width, height)
-    return if (requested <= DEFAULT_THUMBNAIL_PX) DEFAULT_THUMBNAIL_PX else MAX_THUMBNAIL_PX
-  }
-
   class Factory(private val ioDispatcher: CoroutineDispatcher) : Fetcher.Factory<FilePreviewRequest> {
     private val generalRenderContext: CoroutineContext =
       ioDispatcher.limitedParallelism(MAX_CONCURRENT_GENERAL_RENDERS)
@@ -201,13 +209,26 @@ class FileThumbnailFetcher(
     }
   }
 
-  private companion object {
-    const val DEFAULT_THUMBNAIL_PX = 256
-    const val MAX_THUMBNAIL_PX = 512
-    const val MAX_CONCURRENT_GENERAL_RENDERS = 4
-    const val MAX_CONCURRENT_VIDEO_RENDERS = 2
-    const val THUMBNAIL_WEBP_QUALITY = 80
-    const val MIME_WEBP = "image/webp"
+  internal companion object {
+    internal const val COMPACT_THUMBNAIL_PX = 160
+    internal const val DEFAULT_THUMBNAIL_PX = 256
+    internal const val MAX_THUMBNAIL_PX = 512
+    private const val MAX_CONCURRENT_GENERAL_RENDERS = 4
+    private const val MAX_CONCURRENT_VIDEO_RENDERS = 2
+    private const val SLOW_RENDER_LOG_THRESHOLD_MS = 50L
+    private const val THUMBNAIL_WEBP_QUALITY = 80
+    private const val MIME_WEBP = "image/webp"
+
+    internal fun resolveTargetSizePx(options: Options): Int {
+      val width = (options.size.width as? Dimension.Pixels)?.px ?: DEFAULT_THUMBNAIL_PX
+      val height = (options.size.height as? Dimension.Pixels)?.px ?: DEFAULT_THUMBNAIL_PX
+      val requested = maxOf(width, height)
+      return when {
+        requested <= COMPACT_THUMBNAIL_PX -> COMPACT_THUMBNAIL_PX
+        requested <= DEFAULT_THUMBNAIL_PX -> DEFAULT_THUMBNAIL_PX
+        else -> MAX_THUMBNAIL_PX
+      }
+    }
   }
 }
 

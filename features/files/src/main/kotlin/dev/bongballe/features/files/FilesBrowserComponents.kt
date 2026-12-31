@@ -80,6 +80,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -350,6 +351,7 @@ internal fun FoldersLensList(
   onMoreClick: (FileEntryItem) -> Unit,
   onSortSelect: (FilesSortOrder) -> Unit,
   modifier: Modifier = Modifier,
+  onOpenFile: (FileEntryItem) -> Unit = {},
   onBadgeClick: (FileEntryItem) -> Unit = {},
   storageSummary: StorageSummary? = null,
   showSortSelector: Boolean = true,
@@ -373,9 +375,11 @@ internal fun FoldersLensList(
       showSortSelector = showSortSelector,
       listState = listState,
       isLoading = isLoading,
+      context = context,
       isPreview = isPreview,
       onFolderClick = onFolderClick,
       onFileClick = onFileClick,
+      onOpenFile = onOpenFile,
       onItemLongClick = onItemLongClick,
       onMoreClick = onMoreClick,
       onSortSelect = onSortSelect,
@@ -418,9 +422,11 @@ private fun FoldersListLayout(
   showSortSelector: Boolean,
   listState: LazyListState,
   isLoading: Boolean,
+  context: Context,
   isPreview: Boolean,
   onFolderClick: (FileEntryItem) -> Unit,
   onFileClick: (FileEntryItem) -> Unit,
+  onOpenFile: (FileEntryItem) -> Unit,
   onItemLongClick: (FileEntryItem) -> Unit,
   onMoreClick: (FileEntryItem) -> Unit,
   onSortSelect: (FilesSortOrder) -> Unit,
@@ -428,6 +434,8 @@ private fun FoldersListLayout(
   modifier: Modifier = Modifier,
 ) {
   val motion = MaterialTheme.motionScheme
+  val density = LocalDensity.current
+  val thumbnailSizePx = remember(density) { with(density) { 40.dp.roundToPx() } }
 
   LazyColumn(
     state = listState,
@@ -535,9 +543,12 @@ private fun FoldersListLayout(
           isSelected = file.relativePath in selectedPaths,
           shape = SfmGroupedCardDefaults.itemShape(index, files.size),
           onClick = { onFileClick(file) },
+          onOpenClick = { onOpenFile(file) },
           onLongClick = { onItemLongClick(file) },
           onMoreClick = { onMoreClick(file) },
           onBadgeClick = { onBadgeClick(file) },
+          context = context,
+          thumbnailSizePx = thumbnailSizePx,
           isPreview = isPreview,
           modifier = Modifier.animateItem(
             fadeInSpec = motion.defaultEffectsSpec(),
@@ -1195,9 +1206,12 @@ internal fun FileListRow(
   shape: Shape = MaterialTheme.shapes.large,
   isSelectionMode: Boolean = false,
   isSelected: Boolean = false,
+  onOpenClick: (() -> Unit)? = null,
   onLongClick: () -> Unit = {},
   onBadgeClick: (() -> Unit)? = null,
   showParentPill: Boolean = false,
+  context: Context = LocalContext.current,
+  thumbnailSizePx: Int? = null,
   isPreview: Boolean = LocalInspectionMode.current,
 ) {
   val colors = MaterialTheme.colorScheme
@@ -1252,6 +1266,9 @@ internal fun FileListRow(
           lastModifiedEpochMillis = item.lastModifiedEpochMillis,
           sizeBytes = item.sizeBytes ?: 0L,
           isPreview = isPreview,
+          context = context,
+          targetSizePx = thumbnailSizePx,
+          onClick = if (isSelectionMode) onOpenClick else null,
           modifier = Modifier.size(40.dp),
         )
       }
