@@ -19,4 +19,5 @@ interface UserPreferencesRepository {
   suspend fun setDuplicateAlertsEnabled(enabled: Boolean)
   suspend fun setWeeklyStorageDigestEnabled(enabled: Boolean)
   suspend fun setOnboardingCompleted(completed: Boolean)
+  suspend fun setLastStorageDigestNotifiedEpochMillis(epochMillis: Long)
 }

@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStoreFile
 import dev.bongballe.libs.base.DispatcherType
@@ -121,6 +122,13 @@ internal constructor(
     }
   }
 
+  override suspend fun setLastStorageDigestNotifiedEpochMillis(epochMillis: Long) {
+    withContext(ioContext) {
+      dataStore.edit { it[KEY_LAST_STORAGE_DIGEST_NOTIFIED_MS] = epochMillis }
+      logcat(LogPriority.INFO) { "Updated preference lastStorageDigestNotifiedEpochMillis=$epochMillis" }
+    }
+  }
+
   private fun Preferences.toUserPreferences(): UserPreferences = UserPreferences(
     excludedRelativeDirs = this[KEY_EXCLUDED_DIRS].orEmpty(),
     ocrEnabled = this[KEY_OCR_ENABLED] ?: true,
@@ -129,6 +137,7 @@ internal constructor(
     duplicateAlertsEnabled = this[KEY_DUPLICATE_ALERTS_ENABLED] ?: true,
     weeklyStorageDigestEnabled = this[KEY_WEEKLY_STORAGE_DIGEST_ENABLED] ?: true,
     onboardingCompleted = this[KEY_ONBOARDING_COMPLETED] ?: false,
+    lastStorageDigestNotifiedEpochMillis = this[KEY_LAST_STORAGE_DIGEST_NOTIFIED_MS],
   )
 
   internal companion object {
@@ -140,6 +149,7 @@ internal constructor(
     val KEY_DUPLICATE_ALERTS_ENABLED = booleanPreferencesKey("duplicate_alerts_enabled")
     val KEY_WEEKLY_STORAGE_DIGEST_ENABLED = booleanPreferencesKey("weekly_storage_digest_enabled")
     val KEY_ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
+    val KEY_LAST_STORAGE_DIGEST_NOTIFIED_MS = longPreferencesKey("last_storage_digest_notified_epoch_millis")
 
     fun normalizeRelativeDir(raw: String): String {
       val cleaned = raw.trim()

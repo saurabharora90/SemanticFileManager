@@ -148,6 +148,8 @@ internal class ObjectBoxIndexStore private constructor(
         metadataJson = metadataJson,
         documentVector = document.documentVector?.copyOf(),
         extractedNumbersJson = numbersJson,
+        lastModifiedEpochMillis = document.metadata.lastModifiedEpochMillis,
+        isTrashed = document.metadata.isTrashed,
       )
       documentBox.put(docEntity)
 
@@ -179,6 +181,8 @@ internal class ObjectBoxIndexStore private constructor(
         ?: return@runInTx
       val decoded = json.decodeFromString<DocumentMetadata>(existing.metadataJson)
       existing.metadataJson = json.encodeToString(decoded.copy(sha256 = sha256))
+      existing.lastModifiedEpochMillis = decoded.lastModifiedEpochMillis
+      existing.isTrashed = decoded.isTrashed
       documentBox.put(existing)
     }
   }
@@ -348,13 +352,22 @@ internal class ObjectBoxIndexStore private constructor(
 
   override fun updateInsightStatus(id: InsightId, status: InsightStatus) {
     boxStore.runInTx {
-      val current = readInsightsFromDb().map { insight ->
-        if (insight.id == id) withStatus(insight, status) else insight
+      var duplicateStatusChanged = false
+      val updated = readInsightsFromDb().map { insight ->
+        if (insight.id == id) {
+          if (insight is Insight.Duplicate && insight.status != status) {
+            duplicateStatusChanged = true
+          }
+          withStatus(insight, status)
+        } else {
+          insight
+        }
       }
+      val next = if (duplicateStatusChanged) recomputeStorageSavings(updated) else updated
       insightBox.removeAll()
-      if (current.isNotEmpty()) {
+      if (next.isNotEmpty()) {
         insightBox.put(
-          current.map { insight ->
+          next.map { insight ->
             InsightEntity(
               insightId = insight.id.value,
               json = json.encodeToString(Insight.serializer(), insight),
@@ -422,6 +435,40 @@ internal class ObjectBoxIndexStore private constructor(
       }
       next
     }
+
+  override fun observeRecentDocuments(limit: Int): Flow<List<DocumentMetadata>> =
+    observeEntity(DocumentEntity::class.java) { readRecentDocumentsFromDb(limit) }
+
+  override fun getDocumentMetadataByIds(ids: Set<DocumentId>): Map<DocumentId, DocumentMetadata> {
+    if (ids.isEmpty()) return emptyMap()
+    val paths = ids.map { it.relativePath }.toTypedArray()
+    return boxStore.callInReadTx {
+      val metadataJsons = documentBox
+        .query(DocumentEntity_.relativePath.oneOf(paths, io.objectbox.query.QueryBuilder.StringOrder.CASE_SENSITIVE))
+        .build()
+        .use { query ->
+          query.property(DocumentEntity_.metadataJson).findStrings()
+        }
+      metadataJsons.asSequence()
+        .map { json.decodeFromString<DocumentMetadata>(it) }
+        .associateBy { it.id }
+    }
+  }
+
+  private fun readRecentDocumentsFromDb(limit: Int): List<DocumentMetadata> {
+    val safeLimit = limit.coerceAtLeast(0)
+    if (safeLimit == 0) return emptyList()
+    return boxStore.callInReadTx {
+      val entities = documentBox
+        .query(DocumentEntity_.isTrashed.equal(false))
+        .orderDesc(DocumentEntity_.lastModifiedEpochMillis)
+        .build()
+        .use { query ->
+          query.find(0L, safeLimit.toLong())
+        }
+      entities.map { json.decodeFromString<DocumentMetadata>(it.metadataJson) }
+    }
+  }
 
   override fun getIndexStats(): IndexStats = boxStore.callInReadTx {
     val metadataJsons = documentBox.query().build().use { query ->
@@ -536,9 +583,60 @@ internal class ObjectBoxIndexStore private constructor(
     is Insight.Bill -> insight.copy(notifiedAtEpochMillis = epochMillis)
   }
 
+  private fun recomputeStorageSavings(insights: List<Insight>): List<Insight> {
+    val existingSavings = insights.firstOrNull {
+      it.id == STORAGE_SAVINGS_INSIGHT_ID && it is Insight.StorageSavings
+    } as? Insight.StorageSavings
+    val allDuplicates = insights.filterIsInstance<Insight.Duplicate>()
+    val activeDuplicates = allDuplicates.filter {
+      it.status != InsightStatus.DISMISSED && it.status != InsightStatus.DONE
+    }
+    val totalReclaimable = activeDuplicates.sumOf { it.group.reclaimableBytes }
+    val staleFileCount = existingSavings?.staleFileCount ?: 0
+    if (totalReclaimable == 0L && staleFileCount == 0) {
+      return if (existingSavings == null) {
+        insights
+      } else {
+        insights.filterNot { it.id == STORAGE_SAVINGS_INSIGHT_ID }
+      }
+    }
+    val activeDupMemberIds = activeDuplicates.flatMap { dup ->
+      dup.group.members.map { it.id }
+    }
+    if (existingSavings == null) {
+      val synthesized = Insight.StorageSavings(
+        id = STORAGE_SAVINGS_INSIGHT_ID,
+        status = InsightStatus.NEW,
+        documentIds = activeDupMemberIds.distinct(),
+        createdAtEpochMillis = activeDuplicates.maxOf { it.createdAtEpochMillis },
+        reclaimableBytes = totalReclaimable,
+        duplicateGroupCount = activeDuplicates.size,
+        staleFileCount = 0,
+      )
+      return insights + synthesized
+    }
+    val allDupMemberIds = allDuplicates.flatMapTo(mutableSetOf()) { dup ->
+      dup.group.members.map { it.id }
+    }
+    val retainedStaleDocIds = if (staleFileCount > 0) {
+      existingSavings.documentIds.filter { it !in allDupMemberIds }
+    } else {
+      emptyList()
+    }
+    val updatedSavings = existingSavings.copy(
+      documentIds = (activeDupMemberIds + retainedStaleDocIds).distinct(),
+      reclaimableBytes = totalReclaimable,
+      duplicateGroupCount = activeDuplicates.size,
+    )
+    return insights.map { insight ->
+      if (insight.id == STORAGE_SAVINGS_INSIGHT_ID) updatedSavings else insight
+    }
+  }
+
   private companion object {
     const val STORE_NAME = "semantic_index_objectbox"
     const val HNSW_VECTOR_DIMENSIONS = 256
     const val LEADING_FILENAME_CHUNK_COUNT = 2L
+    val STORAGE_SAVINGS_INSIGHT_ID = InsightId("savings:global")
   }
 }

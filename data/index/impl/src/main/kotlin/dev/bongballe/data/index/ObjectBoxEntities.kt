@@ -17,6 +17,8 @@ internal class DocumentEntity(
   var metadataJson: String = "",
   var documentVector: FloatArray? = null,
   var extractedNumbersJson: String = "[]",
+  @Index var lastModifiedEpochMillis: Long = 0L,
+  @Index var isTrashed: Boolean = false,
 )
 
 @Entity

@@ -53,7 +53,7 @@
     },
     {
       "id": "2:163024958230875974",
-      "lastPropertyId": "6:5756396114898689917",
+      "lastPropertyId": "8:1778791414059589972",
       "name": "DocumentEntity",
       "properties": [
         {
@@ -83,6 +83,20 @@
           "id": "6:5756396114898689917",
           "name": "extractedNumbersJson",
           "type": 9
+        },
+        {
+          "id": "7:4922651799351862439",
+          "name": "lastModifiedEpochMillis",
+          "indexId": "6:8055428176614651439",
+          "type": 6,
+          "flags": 8
+        },
+        {
+          "id": "8:1778791414059589972",
+          "name": "isTrashed",
+          "indexId": "7:1697026733423788736",
+          "type": 1,
+          "flags": 8
         }
       ],
       "relations": []
@@ -160,7 +174,7 @@
     }
   ],
   "lastEntityId": "5:6756717478925669410",
-  "lastIndexId": "5:6838851667084694617",
+  "lastIndexId": "7:1697026733423788736",
   "lastRelationId": "0:0",
   "lastSequenceId": "0:0",
   "modelVersion": 5,

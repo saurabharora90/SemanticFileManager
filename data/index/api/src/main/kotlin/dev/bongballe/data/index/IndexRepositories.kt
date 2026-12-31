@@ -69,3 +69,12 @@ interface DossierRepository {
   suspend fun applyEnrichedLabel(id: String, suggestedName: String): Boolean
   suspend fun markEnrichmentAttempted(id: String)
 }
+
+interface DocumentCatalogRepository {
+  fun observeRecentDocuments(limit: Int = DEFAULT_RECENT_LIMIT): Flow<List<DocumentMetadata>>
+  suspend fun getMetadataByIds(ids: Set<DocumentId>): Map<DocumentId, DocumentMetadata>
+
+  companion object {
+    const val DEFAULT_RECENT_LIMIT = 12
+  }
+}

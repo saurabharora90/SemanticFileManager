@@ -574,6 +574,9 @@ class AppGraphAndWorkTest {
     override suspend fun setOnboardingCompleted(completed: Boolean) {
       state.value = state.value.copy(onboardingCompleted = completed)
     }
+    override suspend fun setLastStorageDigestNotifiedEpochMillis(epochMillis: Long) {
+      state.value = state.value.copy(lastStorageDigestNotifiedEpochMillis = epochMillis)
+    }
   }
 
   private class FakeDossierRepository(initial: List<Dossier>) : DossierRepository {

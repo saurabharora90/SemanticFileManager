@@ -295,6 +295,11 @@ internal constructor(
   }
 }
 
+internal fun duplicateInsightId(group: DuplicateGroup): InsightId {
+  val sortedPaths = group.members.map { it.id.relativePath }.sorted().joinToString("|")
+  return InsightId("dup:${group.kind.name}:$sortedPaths")
+}
+
 @ContributesBinding(AppScope::class)
 class DefaultCleanupRepository
 internal constructor(
@@ -315,7 +320,16 @@ internal constructor(
 
   override suspend fun findDuplicates(): List<DuplicateGroup> =
     withContext(ioContext) {
+      val hiddenIds = store.getAllInsights()
+        .asSequence()
+        .filter {
+          it is Insight.Duplicate &&
+            (it.status == InsightStatus.DISMISSED || it.status == InsightStatus.DONE)
+        }
+        .map { it.id }
+        .toSet()
       duplicateDetector.detect(store.getAllDocuments())
+        .filter { duplicateInsightId(it) !in hiddenIds }
     }
 
   override suspend fun findLargeAndStaleFiles(
@@ -335,6 +349,31 @@ internal constructor(
 
   override suspend fun totalReclaimableBytes(): Long =
     findDuplicates().sumOf { it.reclaimableBytes }
+}
+
+@ContributesBinding(AppScope::class)
+class DefaultDocumentCatalogRepository
+internal constructor(
+  private val store: IndexStore,
+  private val ioContext: CoroutineContext,
+) : DocumentCatalogRepository {
+
+  @Inject
+  constructor(
+    storeHolder: IndexStoreHolder,
+    @WithDispatcherType(DispatcherType.IO) ioContext: CoroutineContext,
+  ) : this(
+    store = storeHolder.store,
+    ioContext = ioContext,
+  )
+
+  override fun observeRecentDocuments(limit: Int): Flow<List<DocumentMetadata>> =
+    store.observeRecentDocuments(limit)
+
+  override suspend fun getMetadataByIds(ids: Set<DocumentId>): Map<DocumentId, DocumentMetadata> =
+    withContext(ioContext) {
+      store.getDocumentMetadataByIds(ids)
+    }
 }
 
 @ContributesBinding(AppScope::class)

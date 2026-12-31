@@ -1220,4 +1220,182 @@ class DocumentIndexPipelineTest {
       lazyStore.close()
     }
   }
+
+  @Test
+  fun documentCatalog_observesRecentNonTrashedAndFetchesMetadataByIds(): Unit = runBlocking {
+    val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
+    File(docsDir, "older.txt").writeText("Older notes.")
+    File(docsDir, "newer.txt").writeText("Newer notes.")
+    indexer.sync(nowEpochMillis = 1_000L)
+
+    val olderId = DocumentId("Documents/older.txt")
+    val newerId = DocumentId("Documents/newer.txt")
+    val olderMeta = checkNotNull(store.getDocument(olderId)?.metadata)
+    val newerMeta = checkNotNull(store.getDocument(newerId)?.metadata)
+    store.upsertDocument(
+      IndexedDocument(olderMeta.copy(lastModifiedEpochMillis = 1_000L), null),
+      emptyList(),
+    )
+    store.upsertDocument(
+      IndexedDocument(newerMeta.copy(lastModifiedEpochMillis = 5_000L, trashedAtEpochMillis = null), null),
+      emptyList(),
+    )
+
+    val catalogRepo = DefaultDocumentCatalogRepository(store = store, ioContext = Dispatchers.Unconfined)
+    val recent = catalogRepo.observeRecentDocuments(limit = 5).first()
+    assertThat(recent.map { it.id }).containsExactly(newerId, olderId).inOrder()
+    assertThat(catalogRepo.observeRecentDocuments(limit = 1).first().map { it.id }).containsExactly(newerId)
+
+    val byIds = catalogRepo.getMetadataByIds(setOf(olderId, DocumentId("Documents/missing.txt")))
+    assertThat(byIds.keys).containsExactly(olderId)
+
+    // Trashed documents are excluded from recent activity.
+    store.upsertDocument(
+      IndexedDocument(newerMeta.copy(lastModifiedEpochMillis = 6_000L, trashedAtEpochMillis = 6_000L), null),
+      emptyList(),
+    )
+    assertThat(catalogRepo.observeRecentDocuments(limit = 5).first().map { it.id })
+      .containsExactly(olderId)
+  }
+
+  @Test
+  fun dismissedDuplicate_excludedFromCleanupRepositoryAndStorageSavings(): Unit = runBlocking {
+    val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
+    val dlDir = File(storageRoot, "Download").apply { mkdirs() }
+    val payload = "Identical insurance renewal policy text for duplicate detection."
+    File(docsDir, "policy.txt").writeText(payload)
+    File(dlDir, "policy_copy.txt").writeText(payload)
+    indexer.sync(nowEpochMillis = 1_000L)
+
+    val cleanupRepo = DefaultCleanupRepository(
+      store = store,
+      duplicateDetector = DuplicateDetector(),
+      ioContext = Dispatchers.Unconfined,
+    )
+    val initialGroups = cleanupRepo.findDuplicates()
+    assertThat(initialGroups).hasSize(1)
+    val dupId = duplicateInsightId(initialGroups.single())
+
+    store.updateInsightStatus(dupId, dev.bongballe.libs.model.InsightStatus.DISMISSED)
+    assertThat(cleanupRepo.findDuplicates()).isEmpty()
+    assertThat(cleanupRepo.totalReclaimableBytes()).isEqualTo(0L)
+    assertThat(store.getAllInsights().filterIsInstance<Insight.StorageSavings>()).isEmpty()
+
+    // Re-sync preserves DISMISSED status and omits dismissed duplicate from StorageSavings.
+    store.clearIndexForReindex()
+    indexer.sync(nowEpochMillis = 2_000L)
+    val afterSync = store.getAllInsights()
+    val dupInsight = afterSync.filterIsInstance<Insight.Duplicate>().single()
+    assertThat(dupInsight.status).isEqualTo(dev.bongballe.libs.model.InsightStatus.DISMISSED)
+    assertThat(afterSync.filterIsInstance<Insight.StorageSavings>()).isEmpty()
+  }
+
+  @Test
+  fun updateInsightStatus_recomputesStorageSavingsAtomicallyWithActiveDuplicatesAndStaleFiles(): Unit = runBlocking {
+    val a1 = DocumentId("Documents/a1.pdf")
+    val a2 = DocumentId("Download/a2.pdf")
+    val b1 = DocumentId("Documents/b1.pdf")
+    val b2 = DocumentId("Download/b2.pdf")
+    val staleId = DocumentId("Download/old_video.mp4")
+
+    fun member(id: DocumentId, size: Long) = dev.bongballe.libs.model.DocumentMetadata(
+      id = id,
+      displayName = id.relativePath.substringAfterLast('/'),
+      type = dev.bongballe.libs.model.DocumentType.PDF,
+      sizeBytes = size,
+      lastModifiedEpochMillis = 1_000L,
+      extractionStatus = dev.bongballe.libs.model.ExtractionStatus.INDEXED,
+    )
+
+    val dupA = Insight.Duplicate(
+      id = dev.bongballe.libs.model.InsightId("dup:a"),
+      status = dev.bongballe.libs.model.InsightStatus.NEW,
+      createdAtEpochMillis = 1_000L,
+      group = dev.bongballe.libs.model.DuplicateGroup(
+        kind = dev.bongballe.libs.model.DuplicateKind.EXACT,
+        suggestedKeepId = a1,
+        members = listOf(member(a1, 100L), member(a2, 100L)),
+      ),
+    )
+    val dupB = Insight.Duplicate(
+      id = dev.bongballe.libs.model.InsightId("dup:b"),
+      status = dev.bongballe.libs.model.InsightStatus.NEW,
+      createdAtEpochMillis = 1_000L,
+      group = dev.bongballe.libs.model.DuplicateGroup(
+        kind = dev.bongballe.libs.model.DuplicateKind.EXACT,
+        suggestedKeepId = b1,
+        members = listOf(member(b1, 250L), member(b2, 250L)),
+      ),
+    )
+    val savings = Insight.StorageSavings(
+      id = dev.bongballe.libs.model.InsightId("savings:global"),
+      status = dev.bongballe.libs.model.InsightStatus.NEW,
+      documentIds = listOf(a1, a2, b1, b2, staleId),
+      createdAtEpochMillis = 1_000L,
+      reclaimableBytes = 350L,
+      duplicateGroupCount = 2,
+      staleFileCount = 1,
+    )
+    store.replaceInsights(listOf(dupA, dupB, savings))
+
+    store.updateInsightStatus(dupA.id, dev.bongballe.libs.model.InsightStatus.DISMISSED)
+    val afterFirst = store.getAllInsights().filterIsInstance<Insight.StorageSavings>().single()
+    assertThat(afterFirst.reclaimableBytes).isEqualTo(250L)
+    assertThat(afterFirst.duplicateGroupCount).isEqualTo(1)
+    assertThat(afterFirst.staleFileCount).isEqualTo(1)
+    assertThat(afterFirst.documentIds).containsExactly(b1, b2, staleId)
+
+    store.updateInsightStatus(dupB.id, dev.bongballe.libs.model.InsightStatus.DONE)
+    val afterSecond = store.getAllInsights().filterIsInstance<Insight.StorageSavings>().single()
+    assertThat(afterSecond.reclaimableBytes).isEqualTo(0L)
+    assertThat(afterSecond.duplicateGroupCount).isEqualTo(0)
+    assertThat(afterSecond.staleFileCount).isEqualTo(1)
+    assertThat(afterSecond.documentIds).containsExactly(staleId)
+  }
+
+  @Test
+  fun updateInsightStatus_resynthesizesStorageSavingsWhenUndoingSoleDuplicate(): Unit = runBlocking {
+    val keepId = DocumentId("Documents/lease.pdf")
+    val copyId = DocumentId("Download/lease_copy.pdf")
+
+    fun member(id: DocumentId, size: Long) = dev.bongballe.libs.model.DocumentMetadata(
+      id = id,
+      displayName = id.relativePath.substringAfterLast('/'),
+      type = dev.bongballe.libs.model.DocumentType.PDF,
+      sizeBytes = size,
+      lastModifiedEpochMillis = 1_000L,
+      extractionStatus = dev.bongballe.libs.model.ExtractionStatus.INDEXED,
+    )
+
+    val soleDup = Insight.Duplicate(
+      id = dev.bongballe.libs.model.InsightId("dup:sole"),
+      status = dev.bongballe.libs.model.InsightStatus.NEW,
+      createdAtEpochMillis = 2_000L,
+      group = dev.bongballe.libs.model.DuplicateGroup(
+        kind = dev.bongballe.libs.model.DuplicateKind.EXACT,
+        suggestedKeepId = keepId,
+        members = listOf(member(keepId, 500L), member(copyId, 500L)),
+      ),
+    )
+    val savings = Insight.StorageSavings(
+      id = dev.bongballe.libs.model.InsightId("savings:global"),
+      status = dev.bongballe.libs.model.InsightStatus.NEW,
+      documentIds = listOf(keepId, copyId),
+      createdAtEpochMillis = 1_000L,
+      reclaimableBytes = 500L,
+      duplicateGroupCount = 1,
+      staleFileCount = 0,
+    )
+    store.replaceInsights(listOf(soleDup, savings))
+
+    store.updateInsightStatus(soleDup.id, dev.bongballe.libs.model.InsightStatus.DONE)
+    assertThat(store.getAllInsights().filterIsInstance<Insight.StorageSavings>()).isEmpty()
+
+    store.updateInsightStatus(soleDup.id, dev.bongballe.libs.model.InsightStatus.SEEN)
+    val restored = store.getAllInsights().filterIsInstance<Insight.StorageSavings>().single()
+    assertThat(restored.reclaimableBytes).isEqualTo(500L)
+    assertThat(restored.duplicateGroupCount).isEqualTo(1)
+    assertThat(restored.staleFileCount).isEqualTo(0)
+    assertThat(restored.documentIds).containsExactly(keepId, copyId)
+  }
 }
