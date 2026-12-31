@@ -9,7 +9,8 @@ import coil3.disk.DiskCache
 import coil3.disk.directory
 import coil3.memory.MemoryCache
 import coil3.request.crossfade
-import dev.bongballe.features.files.FilePreviewKeyer
+import dev.bongballe.libs.design.FilePreviewKeyer
+import dev.bongballe.libs.design.FileThumbnailFetcher
 import dev.bongballe.semanticfilemanager.di.AppGraph
 import dev.zacsweers.metro.createGraphFactory
 import dev.zacsweers.metrox.android.MetroAppComponentProviders
@@ -50,7 +51,7 @@ class SemanticFileManagerApp :
       }
       .components {
         add(FilePreviewKeyer())
-        add(appGraph.fileThumbnailFetcherFactory)
+        add(FileThumbnailFetcher.Factory(ioDispatcher))
       }
       .crossfade(true)
       .build()

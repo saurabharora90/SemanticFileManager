@@ -906,6 +906,8 @@ class FilesViewModel internal constructor(
             sourceLabel = locationLabels[meta.id.relativePath] ?: deriveSourceLabel(meta.id.relativePath),
             isSelectedForTrash = meta.id != effectiveKeepId,
             isSuggestedKeep = meta.id == effectiveKeepId,
+            file = fileStorage.resolveFile(meta.id),
+            lastModifiedEpochMillis = meta.lastModifiedEpochMillis,
           )
         }
         ActiveFileInsightSheet.Duplicate(

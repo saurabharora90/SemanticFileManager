@@ -94,7 +94,7 @@ class NowScreenScreenshotTest {
           type = DocumentType.IMAGE,
           sizeBytes = 620L * 1_024L,
           lastModifiedEpochMillis = nowEpochMillis,
-          sourceLabel = "WhatsApp",
+          sourceLabel = "Media",
         ),
         NowRecentFileUiModel(
           documentId = DocumentId("Download/StateFarm_Policy_2026.pdf"),
@@ -102,7 +102,7 @@ class NowScreenScreenshotTest {
           type = DocumentType.PDF,
           sizeBytes = 3_800_000L,
           lastModifiedEpochMillis = nowEpochMillis - 86_400_000L,
-          sourceLabel = "Downloads",
+          sourceLabel = "Download",
         ),
       ),
       nowEpochMillis = nowEpochMillis,

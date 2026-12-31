@@ -44,6 +44,7 @@ data class NowRecentFileUiModel(
   val sizeBytes: Long,
   val lastModifiedEpochMillis: Long,
   val sourceLabel: String,
+  val file: java.io.File? = null,
 )
 
 data class NowSnackbarEvent(val id: Long, val text: String)

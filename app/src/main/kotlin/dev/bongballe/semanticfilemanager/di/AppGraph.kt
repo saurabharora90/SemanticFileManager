@@ -2,7 +2,6 @@ package dev.bongballe.semanticfilemanager.di
 
 import android.app.Application
 import android.content.Context
-import dev.bongballe.features.files.FileThumbnailFetcher
 import dev.bongballe.libs.base.DispatcherType
 import dev.bongballe.libs.base.qualifier.WithDispatcherType
 import dev.bongballe.libs.base.qualifier.WithScope
@@ -31,7 +30,6 @@ interface AppGraph :
   val bugReportHost: BugReportHost
   val insightDismissHandler: InsightDismissHandler
   val workerFactory: SemanticFileManagerWorkerFactory
-  val fileThumbnailFetcherFactory: FileThumbnailFetcher.Factory
 
   @WithDispatcherType(DispatcherType.IO)
   fun ioDispatcher(): CoroutineDispatcher

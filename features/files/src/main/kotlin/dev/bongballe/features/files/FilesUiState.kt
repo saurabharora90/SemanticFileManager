@@ -81,6 +81,8 @@ data class DuplicateSheetMember(
   val sourceLabel: String,
   val isSelectedForTrash: Boolean,
   val isSuggestedKeep: Boolean,
+  val file: File? = null,
+  val lastModifiedEpochMillis: Long = 0L,
 )
 
 sealed interface ActiveFileInsightSheet {

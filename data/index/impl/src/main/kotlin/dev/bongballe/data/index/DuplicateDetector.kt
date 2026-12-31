@@ -2,7 +2,6 @@ package dev.bongballe.data.index
 
 import dev.bongballe.data.embedding.VectorMath
 import dev.bongballe.data.files.DHashCalculator
-import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.DocumentType
 import dev.bongballe.libs.model.DuplicateGroup
@@ -16,103 +15,136 @@ import java.util.Locale
 internal class DuplicateDetector {
 
   fun detect(documents: List<IndexedDocument>): List<DuplicateGroup> {
-    val active = documents.filter { !it.metadata.isTrashed }
+    val active = documents.filter { !it.metadata.isTrashed }.distinctBy { it.metadata.id }
     if (active.size < 2) return emptyList()
 
+    val buckets = buildExactBuckets(active)
     val groups = mutableListOf<DuplicateGroup>()
-    val assigned = mutableSetOf<DocumentId>()
+    val emitted = mutableSetOf<Int>()
 
-    detectExactSha256(active, assigned, groups)
-    detectPerceptualImageDuplicates(active, assigned, groups)
-    detectVersionChains(active, assigned, groups)
-    detectSemanticNearDuplicates(active, assigned, groups)
+    detectPerceptualImageClusters(buckets, emitted, groups)
+    detectVersionChainClusters(buckets, emitted, groups)
+    detectSemanticNearDuplicateClusters(buckets, emitted, groups)
+    emitRemainingExactBuckets(buckets, emitted, groups)
 
-    return groups.sortedByDescending { it.reclaimableBytes }
+    return groups.sortedWith(
+      compareByDescending<DuplicateGroup> { it.reclaimableBytes }
+        .thenBy { it.suggestedKeepId.relativePath },
+    )
   }
 
-  private fun detectExactSha256(
-    active: List<IndexedDocument>,
-    assigned: MutableSet<DocumentId>,
-    groups: MutableList<DuplicateGroup>,
-  ) {
-    val byHash = active.filter { !it.metadata.sha256.isNullOrBlank() }.groupBy { it.metadata.sha256 }
-    for ((_, members) in byHash) {
-      if (members.size >= 2) {
-        val metas = members.map { it.metadata }
-        val keep = pickPreferredKeep(metas)
-        groups.add(DuplicateGroup(DuplicateKind.EXACT, keep.id, metas, similarity = 1.0f))
-        metas.forEach { assigned.add(it.id) }
+  private fun buildExactBuckets(active: List<IndexedDocument>): List<ExactBucket> {
+    val grouped = mutableListOf<List<IndexedDocument>>()
+    val byHash = LinkedHashMap<String, MutableList<IndexedDocument>>()
+    for (doc in active) {
+      val sha = doc.metadata.sha256
+      if (sha.isNullOrBlank()) {
+        grouped.add(listOf(doc))
+      } else {
+        byHash.getOrPut(sha) { mutableListOf() }.add(doc)
       }
     }
+    grouped.addAll(byHash.values)
+    return grouped.mapIndexed { index, members ->
+      val isImage = members.any { it.metadata.type == DocumentType.IMAGE }
+      val representativeMeta = if (isImage) {
+        pickPreferredImageKeep(members.map { it.metadata })
+      } else {
+        pickPreferredKeep(members.map { it.metadata })
+      }
+      val representative = members.first { it.metadata.id == representativeMeta.id }
+      ExactBucket(
+        index = index,
+        members = members,
+        isImage = isImage,
+        representative = representative,
+        dHash = members.firstNotNullOfOrNull { it.metadata.dHash },
+        documentVector = members.firstNotNullOfOrNull { it.documentVector },
+        extractedNumbers = members.flatMapTo(LinkedHashSet()) { it.extractedNumbers },
+      )
+    }
   }
 
-  private fun detectPerceptualImageDuplicates(
-    active: List<IndexedDocument>,
-    assigned: MutableSet<DocumentId>,
+  private fun detectPerceptualImageClusters(
+    buckets: List<ExactBucket>,
+    emitted: MutableSet<Int>,
     groups: MutableList<DuplicateGroup>,
   ) {
-    val images = active.filter {
-      it.metadata.id !in assigned &&
-        it.metadata.type == DocumentType.IMAGE &&
-        it.metadata.dHash != null
-    }
-    val visited = mutableSetOf<DocumentId>()
-    for (i in images.indices) {
-      val seed = images[i]
-      val seedHash = seed.metadata.dHash
-      if (seed.metadata.id !in visited && seedHash != null) {
-        val cluster = mutableListOf(seed.metadata)
-        visited.add(seed.metadata.id)
+    val candidates = buckets
+      .filter { it.index !in emitted && it.isImage && it.dHash != null }
+      .sortedWith(
+        compareByDescending<ExactBucket> { it.representative.metadata.pixelCount ?: 0L }
+          .thenByDescending { it.representative.metadata.sizeBytes }
+          .thenBy { pathPriority(it.representative.metadata.id.relativePath) }
+          .thenByDescending { it.representative.metadata.lastModifiedEpochMillis }
+          .thenBy { it.representative.metadata.id.relativePath },
+      )
+    val visited = mutableSetOf<Int>()
+    for (i in candidates.indices) {
+      val seed = candidates[i]
+      val seedHash = seed.dHash
+      if (seed.index !in visited && seedHash != null) {
+        val cluster = mutableListOf(seed)
+        visited.add(seed.index)
         var maxDistance = 0
-        for (j in i + 1 until images.size) {
-          val other = images[j]
-          val otherHash = other.metadata.dHash
-          if (other.metadata.id !in visited && otherHash != null) {
+        for (j in i + 1 until candidates.size) {
+          val other = candidates[j]
+          val otherHash = other.dHash
+          if (other.index !in visited && otherHash != null) {
             val dist = DHashCalculator.hammingDistance(seedHash, otherHash)
             if (dist <= MAX_DHASH_DISTANCE) {
-              cluster.add(other.metadata)
-              visited.add(other.metadata.id)
+              cluster.add(other)
+              visited.add(other.index)
               maxDistance = maxOf(maxDistance, dist)
             }
           }
         }
         if (cluster.size >= 2) {
-          val keep = pickPreferredImageKeep(cluster)
+          val allMetas = cluster.flatMap { bucket -> bucket.members.map { it.metadata } }
+          val keep = pickPreferredImageKeep(allMetas)
           val sim = (1f - maxDistance / 64f).coerceIn(0f, 1f)
-          groups.add(DuplicateGroup(DuplicateKind.NEAR, keep.id, cluster, similarity = sim))
-          cluster.forEach { assigned.add(it.id) }
+          groups.add(DuplicateGroup(DuplicateKind.NEAR, keep.id, allMetas, similarity = sim))
+          cluster.forEach { emitted.add(it.index) }
         }
       }
     }
   }
 
-  private fun detectVersionChains(
-    active: List<IndexedDocument>,
-    assigned: MutableSet<DocumentId>,
+  private fun detectVersionChainClusters(
+    buckets: List<ExactBucket>,
+    emitted: MutableSet<Int>,
     groups: MutableList<DuplicateGroup>,
   ) {
-    val remaining = active.filter { it.metadata.id !in assigned }
-    val byBaseName = remaining.groupBy { normalizeVersionBaseName(it.metadata.displayName) }
+    val remaining = buckets.filter { it.index !in emitted }
+    val byBaseName = remaining.groupBy { normalizeVersionBaseName(it.representative.metadata.displayName) }
     for ((base, candidates) in byBaseName) {
       if (base.length >= MIN_VERSION_BASE_LEN && candidates.size >= 2) {
         // Verify candidates share real content similarity when vectors exist, or share the same
         // parent folder when vectors are absent (keyword-only mode or metadata-only files).
-        for (verified in groupContentRelated(candidates)) {
+        for (verified in groupContentRelatedBuckets(candidates)) {
           if (verified.size >= 2) {
-            val metas = verified.map { it.metadata }
-            val keep = metas.maxBy { it.lastModifiedEpochMillis }
-            groups.add(DuplicateGroup(DuplicateKind.VERSION_CHAIN, keep.id, metas, similarity = 0.9f))
-            metas.forEach { assigned.add(it.id) }
+            val allMetas = verified.flatMap { bucket -> bucket.members.map { it.metadata } }
+            val keep = allMetas.sortedWith(
+              compareByDescending<DocumentMetadata> { it.lastModifiedEpochMillis }
+                .thenBy { pathPriority(it.id.relativePath) }
+                .thenBy { it.id.relativePath },
+            ).first()
+            groups.add(DuplicateGroup(DuplicateKind.VERSION_CHAIN, keep.id, allMetas, similarity = 0.9f))
+            verified.forEach { emitted.add(it.index) }
           }
         }
       }
     }
   }
 
-  private fun groupContentRelated(candidates: List<IndexedDocument>): List<List<IndexedDocument>> {
+  private fun groupContentRelatedBuckets(candidates: List<ExactBucket>): List<List<ExactBucket>> {
     val withVec = candidates.filter { it.documentVector != null }
     if (withVec.size >= 2) {
-      val seed = withVec.maxBy { it.metadata.lastModifiedEpochMillis }
+      val seed = withVec.sortedWith(
+        compareByDescending<ExactBucket> { bucket -> bucket.members.maxOf { it.metadata.lastModifiedEpochMillis } }
+          .thenBy { pathPriority(it.representative.metadata.id.relativePath) }
+          .thenBy { it.representative.metadata.id.relativePath },
+      ).first()
       val seedVec = requireNotNull(seed.documentVector)
       val matched = withVec.filter { candidate ->
         candidate === seed ||
@@ -121,48 +153,67 @@ internal class DuplicateDetector {
       return if (matched.size >= 2) listOf(matched) else emptyList()
     }
     return candidates
-      .groupBy { it.metadata.parentFolder }
+      .groupBy { it.representative.metadata.parentFolder }
       .values
       .filter { it.size >= 2 }
   }
 
-  private fun detectSemanticNearDuplicates(
-    active: List<IndexedDocument>,
-    assigned: MutableSet<DocumentId>,
+  private fun detectSemanticNearDuplicateClusters(
+    buckets: List<ExactBucket>,
+    emitted: MutableSet<Int>,
     groups: MutableList<DuplicateGroup>,
   ) {
-    val candidates = active.filter {
-      it.metadata.id !in assigned &&
-        it.documentVector != null &&
-        it.metadata.type != DocumentType.IMAGE
-    }
-    val visited = mutableSetOf<DocumentId>()
+    val candidates = buckets
+      .filter { it.index !in emitted && !it.isImage && it.documentVector != null }
+      .sortedWith(
+        compareBy<ExactBucket> { pathPriority(it.representative.metadata.id.relativePath) }
+          .thenByDescending { it.representative.metadata.lastModifiedEpochMillis }
+          .thenByDescending { it.representative.metadata.sizeBytes }
+          .thenBy { it.representative.metadata.id.relativePath },
+      )
+    val visited = mutableSetOf<Int>()
     for (i in candidates.indices) {
       val seed = candidates[i]
       val seedVec = seed.documentVector
-      if (seed.metadata.id !in visited && seedVec != null) {
-        val cluster = mutableListOf(seed.metadata)
-        visited.add(seed.metadata.id)
+      if (seed.index !in visited && seedVec != null) {
+        val cluster = mutableListOf(seed)
+        visited.add(seed.index)
         var minSim = 1.0f
         for (j in i + 1 until candidates.size) {
           val other = candidates[j]
           val otherVec = other.documentVector
-          if (other.metadata.id !in visited && otherVec != null) {
+          if (other.index !in visited && otherVec != null) {
             val sim = VectorMath.cosineSimilarity(seedVec, otherVec)
             if (sim >= NEAR_DUPLICATE_COSINE_THRESHOLD &&
               numbersAndMonthsMatch(seed.extractedNumbers, other.extractedNumbers)
             ) {
-              cluster.add(other.metadata)
-              visited.add(other.metadata.id)
+              cluster.add(other)
+              visited.add(other.index)
               minSim = minOf(minSim, sim)
             }
           }
         }
         if (cluster.size >= 2) {
-          val keep = pickPreferredKeep(cluster)
-          groups.add(DuplicateGroup(DuplicateKind.NEAR, keep.id, cluster, similarity = minSim.coerceIn(0f, 1f)))
-          cluster.forEach { assigned.add(it.id) }
+          val allMetas = cluster.flatMap { bucket -> bucket.members.map { it.metadata } }
+          val keep = pickPreferredKeep(allMetas)
+          groups.add(DuplicateGroup(DuplicateKind.NEAR, keep.id, allMetas, similarity = minSim.coerceIn(0f, 1f)))
+          cluster.forEach { emitted.add(it.index) }
         }
+      }
+    }
+  }
+
+  private fun emitRemainingExactBuckets(
+    buckets: List<ExactBucket>,
+    emitted: MutableSet<Int>,
+    groups: MutableList<DuplicateGroup>,
+  ) {
+    for (bucket in buckets) {
+      if (bucket.index !in emitted && bucket.members.size >= 2) {
+        val metas = bucket.members.map { it.metadata }
+        val keep = pickPreferredKeep(metas)
+        groups.add(DuplicateGroup(DuplicateKind.EXACT, keep.id, metas, similarity = 1.0f))
+        emitted.add(bucket.index)
       }
     }
   }
@@ -171,7 +222,8 @@ internal class DuplicateDetector {
     members.sortedWith(
       compareBy<DocumentMetadata> { pathPriority(it.id.relativePath) }
         .thenByDescending { it.lastModifiedEpochMillis }
-        .thenByDescending { it.sizeBytes },
+        .thenByDescending { it.sizeBytes }
+        .thenBy { it.id.relativePath },
     ).first()
 
   private fun pickPreferredImageKeep(members: List<DocumentMetadata>): DocumentMetadata =
@@ -179,7 +231,8 @@ internal class DuplicateDetector {
       compareByDescending<DocumentMetadata> { it.pixelCount ?: 0L }
         .thenByDescending { it.sizeBytes }
         .thenBy { pathPriority(it.id.relativePath) }
-        .thenByDescending { it.lastModifiedEpochMillis },
+        .thenByDescending { it.lastModifiedEpochMillis }
+        .thenBy { it.id.relativePath },
     ).first()
 
   private fun pathPriority(relativePath: String): Int {
@@ -191,6 +244,16 @@ internal class DuplicateDetector {
       else -> 0
     }
   }
+
+  private class ExactBucket(
+    val index: Int,
+    val members: List<IndexedDocument>,
+    val isImage: Boolean,
+    val representative: IndexedDocument,
+    val dHash: Long?,
+    val documentVector: FloatArray?,
+    val extractedNumbers: Set<String>,
+  )
 
   internal companion object {
     const val MAX_DHASH_DISTANCE = 8

@@ -1647,7 +1647,7 @@ class FilesViewModelTest {
   }
 
   @Test
-  fun dossierParentLabels_mapWhatsAppSentAndPrivateToWhatsApp() {
+  fun dossierParentLabels_useGenericImmediateParentFolderName() {
     val sentImgPath = "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images/Sent/IMG-001.jpg"
     val privateDocPath = "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents/Private/DOC-002.pdf"
     File(storageRoot, sentImgPath).apply {
@@ -1659,8 +1659,8 @@ class FilesViewModelTest {
       writeText("pdf")
     }
 
-    assertThat(resolveDisplayParentLabel(sentImgPath, "WhatsApp")).isEqualTo("WhatsApp")
-    assertThat(resolveDisplayParentLabel(privateDocPath, "WhatsApp")).isEqualTo("WhatsApp")
+    assertThat(resolveDisplayParentLabel(sentImgPath, "Sent")).isEqualTo("Sent")
+    assertThat(resolveDisplayParentLabel(privateDocPath, "Private")).isEqualTo("Private")
     assertThat(resolveDisplayParentLabel("Download/Tax Returns/w2.pdf", "Download")).isEqualTo("Tax Returns")
 
     fakeDossiers.dossiersFlow.value = listOf(
@@ -1674,8 +1674,8 @@ class FilesViewModelTest {
     settle()
 
     val dossier = vm.uiState.value.dossiers.single { it.id == "dos-wa" }
-    assertThat(dossier.files.map { it.parentLabel }).containsExactly("WhatsApp", "WhatsApp")
-    assertThat(dossier.sourceLabels).containsExactly("WhatsApp")
+    assertThat(dossier.files.map { it.parentLabel }).containsExactly("Sent", "Private")
+    assertThat(dossier.sourceLabels).containsExactly("Private", "Sent")
   }
 
   @Test

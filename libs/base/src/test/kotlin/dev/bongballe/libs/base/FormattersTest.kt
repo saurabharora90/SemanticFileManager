@@ -43,39 +43,19 @@ class FormattersTest {
   }
 
   @Test
-  fun deriveSourceLabel_mapsKnownPathsAndFallbacks() {
-    assertThat(deriveSourceLabel("Android/media/com.whatsapp/WhatsApp/Media/Doc.pdf")).isEqualTo("WhatsApp")
+  fun deriveSourceLabel_returnsGenericLeafParentFolderOrStorage() {
+    assertThat(deriveSourceLabel("Android/media/com.whatsapp/WhatsApp/Media/Doc.pdf")).isEqualTo("Media")
     assertThat(deriveSourceLabel("Download/Telegram/statement.pdf")).isEqualTo("Telegram")
     assertThat(deriveSourceLabel("Android/media/org.thoughtcrime.securesms/Signal/id.jpg")).isEqualTo("Signal")
     assertThat(deriveSourceLabel("DCIM/Screenshots/receipt.png")).isEqualTo("Screenshots")
     assertThat(deriveSourceLabel("DCIM/Camera/IMG_001.jpg")).isEqualTo("Camera")
-    assertThat(deriveSourceLabel("Download/lease.pdf")).isEqualTo("Downloads")
-    assertThat(deriveSourceLabel("Documents/Taxes/2026.pdf")).isEqualTo("Documents")
+    assertThat(deriveSourceLabel("Download/lease.pdf")).isEqualTo("Download")
+    assertThat(deriveSourceLabel("Documents/Taxes/2026.pdf")).isEqualTo("Taxes")
     assertThat(deriveSourceLabel("notes.txt")).isEqualTo("Storage")
   }
 
   @Test
-  fun formatReadableParentFolder_formatsRootsDownloadsAndWhatsAppSubfolders() {
-    assertThat(formatReadableParentFolder("notes.txt")).isEqualTo("Storage")
-    assertThat(formatReadableParentFolder("Download/lease.pdf")).isEqualTo("Downloads")
-    assertThat(formatReadableParentFolder("Download/Tax/w2.pdf")).isEqualTo("Downloads/Tax")
-    assertThat(formatReadableParentFolder("Documents/2025/policy.pdf")).isEqualTo("Documents/2025")
-    assertThat(
-      formatReadableParentFolder("Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents/a.pdf"),
-    ).isEqualTo("WhatsApp Documents")
-    assertThat(
-      formatReadableParentFolder("Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents/Sent/a.pdf"),
-    ).isEqualTo("WhatsApp Documents/Sent")
-    assertThat(
-      formatReadableParentFolder("Android/media/com.whatsapp/WhatsApp/Media/Custom/a.pdf"),
-    ).isEqualTo("WhatsApp/Custom")
-    assertThat(
-      formatReadableParentFolder("Android/media/com.whatsapp/WhatsApp/Media/a.pdf"),
-    ).isEqualTo("WhatsApp")
-  }
-
-  @Test
-  fun formatDuplicateLocationLabels_disambiguatesOnlyWhenTopLevelRootsCollide() {
+  fun formatDuplicateLocationLabels_disambiguatesGenericallyWithoutCollisions() {
     val distinctRoots = listOf(
       "Documents/a.pdf",
       "Download/a.pdf",
@@ -84,8 +64,8 @@ class FormattersTest {
     assertThat(formatDuplicateLocationLabels(distinctRoots)).containsExactlyEntriesIn(
       mapOf(
         "Documents/a.pdf" to "Documents",
-        "Download/a.pdf" to "Downloads",
-        "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents/a.pdf" to "WhatsApp",
+        "Download/a.pdf" to "Download",
+        "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents/a.pdf" to "WhatsApp Documents",
       ),
     )
 
@@ -105,30 +85,59 @@ class FormattersTest {
       ),
     )
 
-    val downloadSubfolders = listOf("Download/Tax/a.pdf", "Download/a.pdf")
-    assertThat(formatDuplicateLocationLabels(downloadSubfolders)).containsExactlyEntriesIn(
+    val downloadAndDownloads = listOf("Download/a.pdf", "Downloads/a.pdf")
+    assertThat(formatDuplicateLocationLabels(downloadAndDownloads)).containsExactlyEntriesIn(
       mapOf(
-        "Download/Tax/a.pdf" to "Downloads/Tax",
-        "Download/a.pdf" to "Downloads",
+        "Download/a.pdf" to "Download",
+        "Downloads/a.pdf" to "Downloads",
       ),
     )
 
-    val whatsappSubfolders = listOf(
+    val deepSharedAncestor = listOf(
       "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents/a.pdf",
       "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents/Sent/a.pdf",
     )
-    assertThat(formatDuplicateLocationLabels(whatsappSubfolders)).containsExactlyEntriesIn(
+    assertThat(formatDuplicateLocationLabels(deepSharedAncestor)).containsExactlyEntriesIn(
       mapOf(
         "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents/a.pdf" to "WhatsApp Documents",
         "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents/Sent/a.pdf" to "WhatsApp Documents/Sent",
       ),
     )
 
+    val collidingDeepSuffixes = listOf(
+      "WhatsApp/Media/WhatsApp Images/IMG-20250830-WA0001.jpg",
+      "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images/IMG-20250830-WA0001.jpg",
+    )
+    assertThat(formatDuplicateLocationLabels(collidingDeepSuffixes)).containsExactlyEntriesIn(
+      mapOf(
+        "WhatsApp/Media/WhatsApp Images/IMG-20250830-WA0001.jpg" to "WhatsApp/Media/WhatsApp Images",
+        "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images/IMG-20250830-WA0001.jpg" to
+          "com.whatsapp/…/WhatsApp Images",
+      ),
+    )
+
     val sameFolder = listOf("Download/a.pdf", "Download/a (1).pdf")
     assertThat(formatDuplicateLocationLabels(sameFolder)).containsExactlyEntriesIn(
       mapOf(
-        "Download/a.pdf" to "Downloads",
-        "Download/a (1).pdf" to "Downloads",
+        "Download/a.pdf" to "Download",
+        "Download/a (1).pdf" to "Download",
+      ),
+    )
+
+    val rootAndSubfolder = listOf("notes.txt", "Documents/notes.txt")
+    assertThat(formatDuplicateLocationLabels(rootAndSubfolder)).containsExactlyEntriesIn(
+      mapOf(
+        "notes.txt" to "Storage",
+        "Documents/notes.txt" to "Documents",
+      ),
+    )
+
+    val compactionCollision = listOf("A/X/Y/Leaf/f.jpg", "A/Z/W/Leaf/f.jpg")
+    val compactionLabels = formatDuplicateLocationLabels(compactionCollision)
+    assertThat(compactionLabels).containsExactlyEntriesIn(
+      mapOf(
+        "A/X/Y/Leaf/f.jpg" to "A/X/Y/Leaf",
+        "A/Z/W/Leaf/f.jpg" to "A/Z/W/Leaf",
       ),
     )
   }

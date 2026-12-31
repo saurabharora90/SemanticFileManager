@@ -13,7 +13,6 @@ import java.io.File
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
-import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.ensureActive
@@ -868,19 +867,10 @@ internal fun resolveDisplayParentLabel(
   relativePath: String,
   sourceLabel: String,
 ): String {
-  val normalized = relativePath.replace('\\', '/')
-  val lower = normalized.lowercase(Locale.ROOT)
-  if (lower.startsWith("android/media/") || lower.startsWith("whatsapp/") || "/whatsapp" in lower) {
-    return if ("whatsapp" in lower) "WhatsApp" else sourceLabel
-  }
+  val normalized = relativePath.replace('\\', '/').trim('/')
   val leafParent = normalized.substringBeforeLast('/', missingDelimiterValue = "")
     .substringAfterLast('/')
-  if (leafParent.isBlank()) return sourceLabel
-  val lowerLeaf = leafParent.lowercase(Locale.ROOT)
-  if (lowerLeaf == "sent" || lowerLeaf == "private") {
-    return sourceLabel.ifBlank { leafParent }
-  }
-  return leafParent
+  return leafParent.ifBlank { sourceLabel.ifBlank { "Storage" } }
 }
 
 internal fun computeFolderSizes(documents: List<DocumentMetadata>): Map<String, Long> {

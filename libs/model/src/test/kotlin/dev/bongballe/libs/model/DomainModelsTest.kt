@@ -148,18 +148,23 @@ class DomainModelsTest {
     )
 
     assertThat(base.dossierVersion).isEqualTo(1)
+    assertThat(base.insightVersion).isEqualTo(1)
     assertThat(base.requiresReindexComparedTo(base)).isFalse()
     assertThat(base.requiresReindexComparedTo(base.copy(indexVersion = 2))).isTrue()
     assertThat(base.requiresReindexComparedTo(base.copy(embedderSignature = "embedding_gemma_v3"))).isTrue()
     assertThat(base.requiresReindexComparedTo(base.copy(embeddingDimension = 512))).isTrue()
     assertThat(base.requiresReindexComparedTo(base.copy(dossierVersion = 2))).isFalse()
+    assertThat(base.requiresReindexComparedTo(base.copy(insightVersion = 2))).isFalse()
     assertThat(base.requiresDossierRefreshComparedTo(base)).isFalse()
     assertThat(base.requiresDossierRefreshComparedTo(base.copy(dossierVersion = 2))).isTrue()
+    assertThat(base.requiresInsightRefreshComparedTo(base)).isFalse()
+    assertThat(base.requiresInsightRefreshComparedTo(base.copy(insightVersion = 2))).isTrue()
 
     val keywordOnly = IndexFingerprint(indexVersion = 1)
     assertThat(keywordOnly.embedderSignature).isNull()
     assertThat(keywordOnly.embeddingDimension).isEqualTo(0)
     assertThat(keywordOnly.dossierVersion).isEqualTo(1)
+    assertThat(keywordOnly.insightVersion).isEqualTo(1)
     assertThat(keywordOnly.requiresReindexComparedTo(base)).isTrue()
 
     assertThrows(IllegalArgumentException::class.java) {
@@ -170,6 +175,9 @@ class DomainModelsTest {
     }
     assertThrows(IllegalArgumentException::class.java) {
       IndexFingerprint(indexVersion = 1, dossierVersion = 0)
+    }
+    assertThrows(IllegalArgumentException::class.java) {
+      IndexFingerprint(indexVersion = 1, insightVersion = 0)
     }
   }
 
@@ -182,13 +190,13 @@ class DomainModelsTest {
     assertThat(lowRes.parentFolder).isEqualTo("Pictures/Screenshots")
     assertThat(lowRes.sourceLabel).isEqualTo("Screenshots")
     assertThat(sampleDoc("Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents/a.pdf", 10L).sourceLabel)
-      .isEqualTo("WhatsApp")
+      .isEqualTo("WhatsApp Documents")
     assertThat(sampleDoc("android/media/com.whatsapp/Media/file.pdf", 10L).sourceLabel)
-      .isEqualTo("WhatsApp")
+      .isEqualTo("Media")
     assertThat(sampleDoc("Android/media/org.telegram.messenger/Telegram/a.pdf", 10L).sourceLabel)
       .isEqualTo("Telegram")
     assertThat(sampleDoc("Android/media/org.thoughtcrime.securesms/a.pdf", 10L).sourceLabel)
-      .isEqualTo("Securesms")
+      .isEqualTo("org.thoughtcrime.securesms")
     assertThat(sampleDoc("Taxes/2026.pdf", 10L).sourceLabel).isEqualTo("Taxes")
     assertThat(sampleDoc("root.txt", 10L).sourceLabel).isEqualTo("Storage")
     assertThat(sampleDoc("root.txt", 10L).parentFolder).isEmpty()

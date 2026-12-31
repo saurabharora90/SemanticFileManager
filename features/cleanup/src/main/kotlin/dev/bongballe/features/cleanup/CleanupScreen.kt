@@ -1,5 +1,10 @@
 package dev.bongballe.features.cleanup
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -10,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -39,6 +45,7 @@ import dev.bongballe.libs.design.SfmChipRow
 import dev.bongballe.libs.design.SfmEmptyStateCard
 import dev.bongballe.libs.design.SfmFilterChip
 import dev.bongballe.libs.design.SfmFilterChipDefaults
+import dev.bongballe.libs.design.SfmGroupedCardDefaults
 import dev.bongballe.libs.design.SfmNestedScaffold
 import dev.bongballe.libs.design.SfmSectionHeader
 import dev.bongballe.libs.design.SfmSectionHeaderDefaults
@@ -112,9 +119,10 @@ fun CleanupScreen(
     onIgnoreDuplicateGroup = { insightId ->
       viewModel.ignoreDuplicateGroup(insightId, onResolveInsights)
     },
-    onMoveSelectedToTrash = {
-      viewModel.moveSelectedToTrash(onResolveInsights)
+    onTrashDuplicateGroup = { insightId ->
+      viewModel.trashDuplicateGroup(insightId, onResolveInsights)
     },
+    onMoveSelectedLargeFilesToTrash = viewModel::moveSelectedLargeFilesToTrash,
     modifier = modifier,
   )
 }
@@ -128,12 +136,14 @@ internal fun CleanupScreenContent(
   onToggleLargeFile: (DocumentId) -> Unit,
   onOpenDocument: (DocumentId) -> Unit,
   onIgnoreDuplicateGroup: (InsightId) -> Unit,
-  onMoveSelectedToTrash: () -> Unit,
+  onTrashDuplicateGroup: (InsightId) -> Unit,
+  onMoveSelectedLargeFilesToTrash: () -> Unit,
   modifier: Modifier = Modifier,
   snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
+  val motion = MaterialTheme.motionScheme
   val listState = rememberLazyListState()
   var scrolledFocusId by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -172,20 +182,27 @@ internal fun CleanupScreenContent(
       }
     },
     bottomBar = {
-      if (!uiState.isEmpty && uiState.loaded) {
+      AnimatedVisibility(
+        visible = uiState.loaded && !uiState.isEmpty && uiState.selectedLargeCount > 0,
+        enter = slideInVertically(motion.defaultSpatialSpec()) { it } + fadeIn(motion.fastEffectsSpec()),
+        exit = slideOutVertically(motion.defaultSpatialSpec()) { it } + fadeOut(motion.fastEffectsSpec()),
+        label = "largeFilesTrashBar",
+      ) {
         Surface(
           modifier = Modifier.fillMaxWidth(),
           color = colors.surface,
           shadowElevation = 6.dp,
         ) {
-          val ctaLabel = when (uiState.selectedCount) {
-            0 -> "Move to Trash"
-            1 -> "Move 1 file to Trash (${formatByteSize(uiState.selectedBytes)})"
-            else -> "Move ${uiState.selectedCount} files to Trash (${formatByteSize(uiState.selectedBytes)})"
+          val ctaLabel = when (uiState.selectedLargeCount) {
+            1 -> "Move 1 large file to Trash (${formatByteSize(uiState.selectedLargeBytes)})"
+            else ->
+              "Move ${uiState.selectedLargeCount} large files to Trash (${
+                formatByteSize(uiState.selectedLargeBytes)
+              })"
           }
           SfmTonalButton(
-            onClick = onMoveSelectedToTrash,
-            enabled = uiState.selectedCount > 0 && !uiState.isBusy,
+            onClick = onMoveSelectedLargeFilesToTrash,
+            enabled = !uiState.isBusyLargeTrash,
             containerColor = colors.tertiary,
             contentColor = colors.onTertiary,
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
@@ -209,7 +226,7 @@ internal fun CleanupScreenContent(
         top = innerPadding.calculateTopPadding() + 4.dp,
         bottom = innerPadding.calculateBottomPadding() + 16.dp,
       ),
-      verticalArrangement = Arrangement.spacedBy(12.dp),
+      verticalArrangement = Arrangement.spacedBy(0.dp),
     ) {
       if (!uiState.loaded) {
         // Wait for initial repository loads before rendering hero or empty state.
@@ -240,19 +257,30 @@ internal fun CleanupScreenContent(
       } else {
         item(key = "summary_hero") {
           CleanupSummaryHeroCard(
-            selectedBytes = uiState.selectedBytes,
-            selectedCount = uiState.selectedCount,
+            reclaimableBytes = uiState.visibleReclaimableBytes,
+            duplicateGroupCount = uiState.visibleDuplicateGroups.size,
+            largeFileCount = uiState.visibleLargeFiles.size,
+            activeFilter = uiState.activeFilter,
+            modifier = Modifier.padding(bottom = 12.dp),
           )
         }
 
         if (uiState.showFilterChips) {
           item(key = "filter_chips") {
-            SfmChipRow(contentPadding = PaddingValues(horizontal = 0.dp)) {
-              items(CleanupFilter.entries, key = { it.name }) { filter ->
+            SfmChipRow(
+              contentPadding = PaddingValues(horizontal = 0.dp),
+              modifier = Modifier.padding(bottom = 12.dp),
+            ) {
+              items(uiState.availableFilters, key = { it.name }) { filter ->
+                val chipLabel = if (filter == CleanupFilter.All) {
+                  filter.label
+                } else {
+                  "${filter.label} (${uiState.filterCount(filter)})"
+                }
                 SfmFilterChip(
                   selected = uiState.activeFilter == filter,
                   onClick = { onSelectFilter(filter) },
-                  label = { SfmFilterChipDefaults.Label(filter.label, uiState.activeFilter == filter) },
+                  label = { SfmFilterChipDefaults.Label(chipLabel, uiState.activeFilter == filter) },
                 )
               }
             }
@@ -265,6 +293,14 @@ internal fun CleanupScreenContent(
             onToggleMember = { member -> onToggleDuplicateMember(group.insightId, member.documentId) },
             onOpenMember = { member -> onOpenDocument(member.documentId) },
             onIgnoreGroup = { onIgnoreDuplicateGroup(group.insightId) },
+            onTrashGroup = { onTrashDuplicateGroup(group.insightId) },
+            modifier = Modifier
+              .padding(bottom = 12.dp)
+              .animateItem(
+                fadeInSpec = motion.defaultEffectsSpec(),
+                placementSpec = motion.defaultSpatialSpec(),
+                fadeOutSpec = motion.defaultEffectsSpec(),
+              ),
           )
         }
 
@@ -272,15 +308,33 @@ internal fun CleanupScreenContent(
           item(key = "large_header") {
             SfmSectionHeader(
               title = { SfmSectionHeaderDefaults.Title("Large & untouched (90+ days)") },
-              modifier = Modifier.padding(top = 4.dp),
+              modifier = Modifier
+                .padding(top = 4.dp, bottom = 6.dp)
+                .animateItem(
+                  fadeInSpec = motion.defaultEffectsSpec(),
+                  placementSpec = motion.defaultSpatialSpec(),
+                  fadeOutSpec = motion.defaultEffectsSpec(),
+                ),
             )
           }
-          items(uiState.visibleLargeFiles, key = { "large:${it.documentId.relativePath}" }) { item ->
+          itemsIndexed(
+            uiState.visibleLargeFiles,
+            key = { _, item -> "large:${item.documentId.relativePath}" },
+          ) { index, item ->
+            val bottomGap = if (index < uiState.visibleLargeFiles.lastIndex) 2.dp else 0.dp
             CleanupLargeFileRow(
               item = item,
               nowEpochMillis = uiState.nowEpochMillis,
+              shape = SfmGroupedCardDefaults.itemShape(index, uiState.visibleLargeFiles.size),
               onToggle = { onToggleLargeFile(item.documentId) },
               onOpen = { onOpenDocument(item.documentId) },
+              modifier = Modifier
+                .padding(bottom = bottomGap)
+                .animateItem(
+                  fadeInSpec = motion.defaultEffectsSpec(),
+                  placementSpec = motion.defaultSpatialSpec(),
+                  fadeOutSpec = motion.defaultEffectsSpec(),
+                ),
             )
           }
         }

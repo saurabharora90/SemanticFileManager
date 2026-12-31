@@ -145,6 +145,126 @@ class DeadlineAndDuplicateTest {
     assertThat(groups[0].suggestedKeepId).isEqualTo(sameB.metadata.id)
   }
 
+  @Test
+  fun duplicateDetector_mergesExactImagePairsWithMatchingDHashIntoOneNearGroup() {
+    val pairA1 = IndexedDocument(
+      metadata = imageMeta(
+        relativePath = "WhatsApp/Media/WhatsApp Images/IMG-20250830-WA0001.jpg",
+        sha256 = "sha_1000kb",
+        sizeBytes = 1_000_000L,
+        dHash = 0b1010_1100L,
+        widthPx = 1280,
+        heightPx = 960,
+      ),
+      documentVector = null,
+    )
+    val pairA2 = IndexedDocument(
+      metadata = imageMeta(
+        relativePath = "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images/IMG-20250830-WA0001.jpg",
+        sha256 = "sha_1000kb",
+        sizeBytes = 1_000_000L,
+        dHash = 0b1010_1100L,
+        widthPx = 1280,
+        heightPx = 960,
+      ),
+      documentVector = null,
+    )
+    val pairB1 = IndexedDocument(
+      metadata = imageMeta(
+        relativePath = "WhatsApp/Media/WhatsApp Images/IMG-20250830-WA0002.jpg",
+        sha256 = "sha_982kb",
+        sizeBytes = 982_000L,
+        dHash = 0b1010_1110L, // hamming distance 1
+        widthPx = 1280,
+        heightPx = 960,
+      ),
+      documentVector = null,
+    )
+    val pairB2 = IndexedDocument(
+      metadata = imageMeta(
+        relativePath = "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images/IMG-20250830-WA0002.jpg",
+        sha256 = "sha_982kb",
+        sizeBytes = 982_000L,
+        dHash = 0b1010_1110L,
+        widthPx = 1280,
+        heightPx = 960,
+      ),
+      documentVector = null,
+    )
+
+    val groups = duplicateDetector.detect(listOf(pairA1, pairA2, pairB1, pairB2))
+    assertThat(groups).hasSize(1)
+    assertThat(groups.single().kind).isEqualTo(DuplicateKind.NEAR)
+    assertThat(groups.single().members.map { it.id.relativePath }).containsExactly(
+      pairA1.metadata.id.relativePath,
+      pairA2.metadata.id.relativePath,
+      pairB1.metadata.id.relativePath,
+      pairB2.metadata.id.relativePath,
+    )
+    assertThat(groups.single().suggestedKeepId).isEqualTo(pairA1.metadata.id)
+  }
+
+  @Test
+  fun duplicateDetector_mergesExactPairWithSingleNearMatchAndKeepsStandaloneExactPair() {
+    val pairA1 = IndexedDocument(
+      metadata = imageMeta("DCIM/photo1.jpg", "sha_a", 2_000_000L, dHash = 0xFF00L, widthPx = 2000, heightPx = 1500),
+      documentVector = null,
+    )
+    val pairA2 = IndexedDocument(
+      metadata = imageMeta("Download/photo1.jpg", "sha_a", 2_000_000L, dHash = null, widthPx = 2000, heightPx = 1500),
+      documentVector = null,
+    )
+    val reencoded = IndexedDocument(
+      metadata = imageMeta(
+        "Pictures/photo1_wa.jpg",
+        "sha_b",
+        500_000L,
+        dHash = 0xFF01L,
+        widthPx = 1000,
+        heightPx = 750,
+      ),
+      documentVector = null,
+    )
+    val soloExact1 = IndexedDocument(
+      metadata = imageMeta("DCIM/unique.jpg", "sha_u", 800_000L, dHash = 0x0000_0000_FFFF_FFFFL, 1000, 1000),
+      documentVector = null,
+    )
+    val soloExact2 = IndexedDocument(
+      metadata = imageMeta("Download/unique.jpg", "sha_u", 800_000L, dHash = 0x0000_0000_FFFF_FFFFL, 1000, 1000),
+      documentVector = null,
+    )
+
+    val groups = duplicateDetector.detect(listOf(pairA1, pairA2, reencoded, soloExact1, soloExact2))
+    assertThat(groups).hasSize(2)
+    val nearGroup = groups.single { it.kind == DuplicateKind.NEAR }
+    assertThat(nearGroup.members.map { it.id.relativePath })
+      .containsExactly("DCIM/photo1.jpg", "Download/photo1.jpg", "Pictures/photo1_wa.jpg")
+    assertThat(nearGroup.suggestedKeepId).isEqualTo(pairA1.metadata.id)
+
+    val exactGroup = groups.single { it.kind == DuplicateKind.EXACT }
+    assertThat(exactGroup.members.map { it.id.relativePath })
+      .containsExactly("DCIM/unique.jpg", "Download/unique.jpg")
+  }
+
+  @Test
+  fun duplicateDetector_mergesExactDocumentPairWithNewerVersionChainCopy() {
+    val vec = VectorMath.l2Normalize(FloatArray(256) { if (it == 0) 1f else 0f })
+    val exact1 =
+      IndexedDocument(meta("Documents/lease.pdf", sha256 = "sha_v1", modified = 1_000L), documentVector = vec)
+    val exact2 = IndexedDocument(meta("Download/lease.pdf", sha256 = "sha_v1", modified = 1_000L), documentVector = vec)
+    val newerVersion = IndexedDocument(
+      meta("Documents/lease_final.pdf", sha256 = "sha_v2", modified = 2_000L),
+      documentVector = vec,
+    )
+
+    val groups = duplicateDetector.detect(listOf(exact1, exact2, newerVersion))
+    assertThat(groups).hasSize(1)
+    assertThat(groups.single().kind).isEqualTo(DuplicateKind.VERSION_CHAIN)
+    assertThat(groups.single().members.map { it.id.relativePath })
+      .containsExactly("Documents/lease.pdf", "Download/lease.pdf", "Documents/lease_final.pdf")
+    assertThat(groups.single().suggestedKeepId).isEqualTo(newerVersion.metadata.id)
+  }
+
   private fun meta(
     relativePath: String,
     sha256: String,
@@ -156,5 +276,25 @@ class DeadlineAndDuplicateTest {
     sizeBytes = 1024L,
     lastModifiedEpochMillis = modified,
     sha256 = sha256,
+  )
+
+  private fun imageMeta(
+    relativePath: String,
+    sha256: String,
+    sizeBytes: Long,
+    dHash: Long?,
+    widthPx: Int,
+    heightPx: Int,
+    modified: Long = 1_000L,
+  ) = DocumentMetadata(
+    id = DocumentId(relativePath),
+    displayName = relativePath.substringAfterLast('/'),
+    type = DocumentType.IMAGE,
+    sizeBytes = sizeBytes,
+    lastModifiedEpochMillis = modified,
+    sha256 = sha256,
+    dHash = dHash,
+    imageWidthPx = widthPx,
+    imageHeightPx = heightPx,
   )
 }

@@ -1,4 +1,4 @@
-package dev.bongballe.features.files
+package dev.bongballe.libs.design
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -27,11 +27,6 @@ import coil3.fetch.SourceFetchResult
 import coil3.key.Keyer
 import coil3.request.Options
 import coil3.size.Dimension
-import dev.bongballe.libs.base.DispatcherType
-import dev.bongballe.libs.base.qualifier.WithDispatcherType
-import dev.zacsweers.metro.AppScope
-import dev.zacsweers.metro.Inject
-import dev.zacsweers.metro.SingleIn
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
@@ -183,10 +178,7 @@ class FileThumbnailFetcher(
     return if (requested <= DEFAULT_THUMBNAIL_PX) DEFAULT_THUMBNAIL_PX else MAX_THUMBNAIL_PX
   }
 
-  @SingleIn(AppScope::class)
-  @Inject
-  class Factory(@WithDispatcherType(DispatcherType.IO) private val ioDispatcher: CoroutineDispatcher) :
-    Fetcher.Factory<FilePreviewRequest> {
+  class Factory(private val ioDispatcher: CoroutineDispatcher) : Fetcher.Factory<FilePreviewRequest> {
     private val generalRenderContext: CoroutineContext =
       ioDispatcher.limitedParallelism(MAX_CONCURRENT_GENERAL_RENDERS)
     private val videoRenderContext: CoroutineContext =

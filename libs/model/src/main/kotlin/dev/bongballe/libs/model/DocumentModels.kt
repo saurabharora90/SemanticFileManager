@@ -1,6 +1,5 @@
 package dev.bongballe.libs.model
 
-import java.util.Locale
 import kotlinx.serialization.Serializable
 
 /**
@@ -74,23 +73,7 @@ data class DocumentMetadata(
     get() = id.relativePath.substringBeforeLast('/', missingDelimiterValue = "")
 
   val sourceLabel: String
-    get() {
-      val path = id.relativePath
-      val lower = path.lowercase(Locale.ROOT)
-      if (lower.startsWith("android/media/")) {
-        val pkg = path.drop("android/media/".length).substringBefore('/')
-        val lowerPkg = pkg.lowercase(Locale.ROOT)
-        return when {
-          "whatsapp" in lowerPkg -> "WhatsApp"
-          "telegram" in lowerPkg -> "Telegram"
-          pkg.isNotBlank() -> pkg.substringAfterLast('.').replaceFirstChar { it.titlecase(Locale.ROOT) }
-          else -> "Media"
-        }
-      }
-      if ("/screenshots/" in lower) return "Screenshots"
-      val topLevel = path.substringBefore('/', missingDelimiterValue = "")
-      return topLevel.ifBlank { "Storage" }
-    }
+    get() = parentFolder.substringAfterLast('/').ifBlank { "Storage" }
 
   val pixelCount: Long?
     get() = if (imageWidthPx != null && imageHeightPx != null) {

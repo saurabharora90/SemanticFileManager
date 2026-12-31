@@ -4,9 +4,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -16,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.google.common.truth.Truth.assertThat
+import dev.bongballe.libs.model.DocumentType
 import dev.bongballe.libs.screenshot.BongBalleRoborazziRule
 import dev.bongballe.libs.screenshot.setContentWithTheme
 import org.junit.Rule
@@ -36,10 +42,11 @@ class SfmDuplicateGroupCardTest {
   val roborazziRule = BongBalleRoborazziRule()
 
   @Test
-  fun duplicateGroupCard_invokesIgnoreToggleAndOpenCallbacks() {
+  fun duplicateGroupCard_invokesIgnoreToggleAndOpenCallbacksAndTransitionsKeepState() {
     var ignoreClicks = 0
     var toggled = 0
     var opened = 0
+    var selectedForTrash by mutableStateOf(false)
 
     composeTestRule.setContentWithTheme {
       SfmDuplicateGroupCard(
@@ -48,19 +55,34 @@ class SfmDuplicateGroupCardTest {
         headerAction = { SfmDuplicateGroupCardDefaults.IgnoreAction(onClick = { ignoreClicks++ }) },
       ) {
         SfmDuplicateGroupCardDefaults.MemberRow(
-          displayName = "Policy_2026.pdf",
-          metaText = "3.8 MB · Documents",
-          iconRes = R.drawable.ic_design_pdf,
-          isSelectedForTrash = false,
-          onToggle = { toggled++ },
+          displayName = "IMG-20250830-WA0001.jpg",
+          metaText = "1000 KB · WhatsApp/Media/WhatsApp Images",
+          isSelectedForTrash = selectedForTrash,
+          onToggle = {
+            toggled++
+            selectedForTrash = !selectedForTrash
+          },
           onOpen = { opened++ },
+          leadingContent = {
+            SfmFileThumbnail(
+              file = null,
+              displayName = "IMG-20250830-WA0001.jpg",
+              documentType = DocumentType.IMAGE,
+              lastModifiedEpochMillis = 0L,
+              sizeBytes = 1_000_000L,
+              modifier = Modifier.size(40.dp),
+            )
+          },
         )
       }
     }
 
+    composeTestRule.onNodeWithText("Keep").assertIsDisplayed()
     composeTestRule.onNodeWithText("Ignore").performClick()
-    composeTestRule.onNodeWithText("Policy_2026.pdf").performClick()
-    composeTestRule.onNodeWithContentDescription("Open Policy_2026.pdf").performClick()
+    composeTestRule.onNodeWithText("IMG-20250830-WA0001.jpg").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("Keep").assertDoesNotExist()
+    composeTestRule.onNodeWithContentDescription("Open IMG-20250830-WA0001.jpg").performClick()
 
     assertThat(ignoreClicks).isEqualTo(1)
     assertThat(toggled).isEqualTo(1)
@@ -82,20 +104,32 @@ class SfmDuplicateGroupCardTest {
           headerAction = { SfmDuplicateGroupCardDefaults.IgnoreAction(onClick = {}) },
         ) {
           SfmDuplicateGroupCardDefaults.MemberRow(
-            displayName = "StateFarm_Policy_2026.pdf",
-            metaText = "3.8 MB · Documents/2026",
-            iconRes = R.drawable.ic_design_pdf,
+            displayName = "IMG-20250830-WA0001.jpg",
+            metaText = "1000 KB · WhatsApp/Media/WhatsApp Images",
             isSelectedForTrash = false,
             onToggle = {},
             onOpen = {},
+            leadingContent = {
+              SfmFileTypeIconBadge(
+                type = DocumentType.IMAGE,
+                fileName = "IMG-20250830-WA0001.jpg",
+                modifier = Modifier.size(40.dp),
+              )
+            },
           )
           SfmDuplicateGroupCardDefaults.MemberRow(
-            displayName = "StateFarm_Policy_2026.pdf",
-            metaText = "3.8 MB · Documents/2025",
-            iconRes = R.drawable.ic_design_pdf,
+            displayName = "IMG-20250830-WA0002.jpg",
+            metaText = "1000 KB · com.whatsapp/…/WhatsApp Images",
             isSelectedForTrash = true,
             onToggle = {},
             onOpen = {},
+            leadingContent = {
+              SfmFileTypeIconBadge(
+                type = DocumentType.IMAGE,
+                fileName = "IMG-20250830-WA0002.jpg",
+                modifier = Modifier.size(40.dp),
+              )
+            },
           )
         }
         SfmDuplicateGroupCard(
@@ -115,20 +149,32 @@ class SfmDuplicateGroupCardTest {
           },
         ) {
           SfmDuplicateGroupCardDefaults.MemberRow(
-            displayName = "Receipt.pdf",
-            metaText = "3.8 MB · WhatsApp",
-            iconRes = R.drawable.ic_design_pdf,
+            displayName = "StateFarm_Policy_2026.pdf",
+            metaText = "3.8 MB · Documents/2026",
             isSelectedForTrash = true,
             onToggle = {},
             onOpen = {},
+            leadingContent = {
+              SfmFileTypeIconBadge(
+                type = DocumentType.PDF,
+                fileName = "StateFarm_Policy_2026.pdf",
+                modifier = Modifier.size(40.dp),
+              )
+            },
           )
           SfmDuplicateGroupCardDefaults.MemberRow(
-            displayName = "Receipt.pdf",
-            metaText = "3.8 MB · Downloads",
-            iconRes = R.drawable.ic_design_pdf,
+            displayName = "StateFarm_Policy_2026.pdf",
+            metaText = "3.8 MB · Documents/2025",
             isSelectedForTrash = true,
             onToggle = {},
             onOpen = {},
+            leadingContent = {
+              SfmFileTypeIconBadge(
+                type = DocumentType.PDF,
+                fileName = "StateFarm_Policy_2025.pdf",
+                modifier = Modifier.size(40.dp),
+              )
+            },
           )
         }
       }
