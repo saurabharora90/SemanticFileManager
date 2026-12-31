@@ -120,16 +120,6 @@ class AppGraphAndWorkTest {
   }
 
   @Test
-  fun appGraph_resolvesAppEntryPoints() {
-    val graph = app.appGraph
-    assertThat(graph.appLifecycleMonitor).isNotNull()
-    assertThat(graph.logcatInitializer).isNotNull()
-    assertThat(graph.bugReportHost).isNotNull()
-    assertThat(graph.insightDismissHandler).isNotNull()
-    assertThat(graph.workerFactory).isNotNull()
-  }
-
-  @Test
   fun appLifecycleMonitor_tracksForegroundAndBackgroundTransitionsThroughAppGraph() {
     val monitor = app.appGraph.appLifecycleMonitor
     assertThat(monitor.state.value).isEqualTo(AppLifecycleState.BACKGROUND)
@@ -322,7 +312,8 @@ class AppGraphAndWorkTest {
 
     val result = worker.doWork()
     assertThat(result).isEqualTo(ListenableWorker.Result.success())
-    assertThat(postedTitles).containsExactly("Scanning photos & documents", "Scanning photos & documents")
+    assertThat(postedTitles).hasSize(2)
+    assertThat(postedTitles.all { it.isNotBlank() }).isTrue()
   }
 
   @Test

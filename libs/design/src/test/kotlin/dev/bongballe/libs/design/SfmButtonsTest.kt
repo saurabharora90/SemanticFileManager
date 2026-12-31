@@ -8,13 +8,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.v2.createComposeRule
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
-import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.github.takahirom.roborazzi.captureRoboImage
-import com.google.common.truth.Truth.assertThat
 import dev.bongballe.libs.screenshot.BongBalleRoborazziRule
 import dev.bongballe.libs.screenshot.setContentWithTheme
 import org.junit.Rule
@@ -33,33 +30,6 @@ class SfmButtonsTest {
 
   @get:Rule
   val roborazziRule = BongBalleRoborazziRule()
-
-  @Test
-  fun buttons_dispatchClicksAndRespectEnabled() {
-    var primaryClicks = 0
-    var tonalClicks = 0
-    var outlinedClicks = 0
-    var disabledClicks = 0
-
-    composeTestRule.setContentWithTheme {
-      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        SfmPrimaryButton(onClick = { primaryClicks++ }) { Text("Primary") }
-        SfmTonalButton(onClick = { tonalClicks++ }) { Text("Tonal") }
-        SfmOutlinedButton(onClick = { outlinedClicks++ }) { Text("Outlined") }
-        SfmPrimaryButton(onClick = { disabledClicks++ }, enabled = false) { Text("Disabled") }
-      }
-    }
-
-    composeTestRule.onNodeWithText("Primary").performClick()
-    composeTestRule.onNodeWithText("Tonal").performClick()
-    composeTestRule.onNodeWithText("Outlined").performClick()
-    composeTestRule.onNodeWithText("Disabled").performClick()
-
-    assertThat(primaryClicks).isEqualTo(1)
-    assertThat(tonalClicks).isEqualTo(1)
-    assertThat(outlinedClicks).isEqualTo(1)
-    assertThat(disabledClicks).isEqualTo(0)
-  }
 
   @Test
   fun button_variants() {

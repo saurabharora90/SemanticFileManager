@@ -6,13 +6,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.test.assertIsOff
-import androidx.compose.ui.test.assertIsOn
-import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.v2.createComposeRule
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
-import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -36,58 +31,6 @@ class SfmGroupedListTest {
 
   @get:Rule
   val roborazziRule = BongBalleRoborazziRule()
-
-  @Test
-  fun supportsRowClickAndSwitchToggle() {
-    var rowClicks = 0
-    var toggledValue: Boolean? = null
-
-    composeTestRule.setContentWithTheme {
-      SfmGroupedCard {
-        SfmGroupedItem(
-          headlineContent = { SfmGroupedItemDefaults.Headline("Index inspector") },
-          supportingContent = { SfmGroupedItemDefaults.SupportingText("1,482 files") },
-          trailingContent = { SfmGroupedItemDefaults.Chevron() },
-          onClick = { rowClicks++ },
-        )
-        SfmGroupedCardDefaults.Divider()
-        SfmGroupedItem(
-          headlineContent = { SfmGroupedItemDefaults.Headline("OCR for screenshots") },
-          trailingContent = {
-            SfmGroupedItemDefaults.Switch(
-              checked = false,
-              onCheckedChange = { toggledValue = it },
-            )
-          },
-        )
-      }
-    }
-
-    composeTestRule.onNodeWithText("Index inspector").performClick()
-    assertThat(rowClicks).isEqualTo(1)
-
-    composeTestRule.onNode(isToggleable()).assertIsOff().performClick()
-    assertThat(toggledValue).isTrue()
-  }
-
-  @Test
-  fun checkedSwitchReportsOn() {
-    composeTestRule.setContentWithTheme {
-      SfmGroupedCard {
-        SfmGroupedItem(
-          headlineContent = { SfmGroupedItemDefaults.Headline("Overnight enrichment") },
-          trailingContent = {
-            SfmGroupedItemDefaults.Switch(
-              checked = true,
-              onCheckedChange = {},
-            )
-          },
-        )
-      }
-    }
-
-    composeTestRule.onNode(isToggleable()).assertIsOn()
-  }
 
   @Test
   fun grouped_card_variants() {

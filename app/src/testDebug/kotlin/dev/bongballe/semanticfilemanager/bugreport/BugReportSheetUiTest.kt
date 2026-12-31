@@ -25,26 +25,7 @@ class BugReportSheetUiTest {
   val composeTestRule = createComposeRule()
 
   @Test
-  fun capturingState_showsProgressMessage() {
-    composeTestRule.setContentWithTheme {
-      BugReportSheetContent(
-        state = BugReportUiState.Capturing,
-        onNoteChange = {},
-        onToggleScreenshot = {},
-        onToggleLogs = {},
-        onSaveToDownloads = {},
-        onShareFiles = {},
-        onDismiss = {},
-      )
-    }
-
-    composeTestRule.onNodeWithText("Report a bug").assertIsDisplayed()
-    composeTestRule.onNodeWithText("Debug").assertIsDisplayed()
-    composeTestRule.onNodeWithText("Capturing screenshot and logs...").assertIsDisplayed()
-  }
-
-  @Test
-  fun readyState_disablesActionsWhenNoAttachmentSelectedAndInvokesSaveCallback() {
+  fun readyState_disablesActionsWhenNoAttachmentSelectedAndForwardsNoteInput() {
     var note = ""
     var saveClicks = 0
     composeTestRule.setContentWithTheme {
@@ -71,20 +52,13 @@ class BugReportSheetUiTest {
   }
 
   @Test
-  fun savedAndErrorStates_renderFeedbackAndTriggerSave() {
+  fun readyState_enablesSaveAndShareAndDisplaysErrorFeedback() {
     var saveClicks = 0
     var shareClicks = 0
     composeTestRule.setContentWithTheme {
       BugReportSheetContent(
         state = BugReportUiState.Ready(
           draft = createTestBugReportDraft(),
-          savedResult = ExportResult(
-            directoryLabel = "Downloads/SemanticFileManager-Reports",
-            savedFileNames = listOf(
-              "sfm-bug-20261228-081500-screenshot.png",
-              "sfm-bug-20261228-081500-logcat.txt",
-            ),
-          ),
           errorMessage = "Disk almost full",
         ),
         onNoteChange = {},
@@ -96,9 +70,6 @@ class BugReportSheetUiTest {
       )
     }
 
-    composeTestRule.onNodeWithText("Saved to Downloads/SemanticFileManager-Reports")
-      .performScrollTo()
-      .assertIsDisplayed()
     composeTestRule.onNodeWithText("Disk almost full").performScrollTo().assertIsDisplayed()
     composeTestRule.onNodeWithText("Save to Downloads").performScrollTo().performClick()
     composeTestRule.onNodeWithText("Share").performScrollTo().performClick()

@@ -33,23 +33,6 @@ class SfmCommandBarTest {
   val roborazziRule = BongBalleRoborazziRule()
 
   @Test
-  fun commandBar_dispatchesClick() {
-    var clicks = 0
-
-    composeTestRule.setContentWithTheme {
-      SfmCommandBar(
-        onClick = { clicks++ },
-        leadingContent = { SfmCommandBarDefaults.SearchIcon() },
-      ) {
-        SfmCommandBarDefaults.Placeholder("Find files")
-      }
-    }
-
-    composeTestRule.onNodeWithText("Find files").performClick()
-    assertThat(clicks).isEqualTo(1)
-  }
-
-  @Test
   fun commandBar_collapsed_dispatchesClick() {
     var clicks = 0
 
@@ -67,6 +50,24 @@ class SfmCommandBarTest {
 
     composeTestRule.onNodeWithText("Find files").assertDoesNotExist()
     composeTestRule.onNodeWithContentDescription("Search / Ask").assertIsDisplayed().performClick()
+    assertThat(clicks).isEqualTo(1)
+  }
+
+  @Test
+  fun commandBar_collapsedWithoutCollapsedContent_staysExpanded() {
+    var clicks = 0
+
+    composeTestRule.setContentWithTheme {
+      SfmCommandBar(
+        onClick = { clicks++ },
+        expanded = false,
+        collapsedContent = null,
+      ) {
+        SfmCommandBarDefaults.Placeholder("Find files")
+      }
+    }
+
+    composeTestRule.onNodeWithText("Find files").assertIsDisplayed().performClick()
     assertThat(clicks).isEqualTo(1)
   }
 

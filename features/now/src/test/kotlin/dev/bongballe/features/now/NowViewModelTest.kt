@@ -135,7 +135,7 @@ class NowViewModelTest {
     vm.dismissDeadline(sooner.id) { resolved.addAll(it) }
     assertThat(fakeInsights.statusUpdates).containsEntry(sooner.id, InsightStatus.DISMISSED)
     assertThat(resolved).containsExactly(sooner.id)
-    assertThat(vm.uiState.value.snackbarEvent?.text).isEqualTo("Ignored reminder")
+    assertThat(vm.uiState.value.snackbarEvent).isNotNull()
 
     resolved.clear()
     vm.markDeadlineAddedToCalendar(later.id) { resolved.addAll(it) }

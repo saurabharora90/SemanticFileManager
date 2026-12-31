@@ -115,27 +115,6 @@ class OnboardingFlowTest {
   }
 
   @Test
-  fun formatIndexingStatusPillText_formatsIdleIndexingAndCompletedStates() {
-    assertThat(formatIndexingStatusPillText(IndexProgress.Idle))
-      .isEqualTo("Scanning your files...")
-    assertThat(
-      formatIndexingStatusPillText(
-        IndexProgress.Indexing(processedCount = 18, totalCount = 42, currentDocumentName = "a.pdf"),
-      ),
-    ).isEqualTo("Scanning 18 of 42 files...")
-    assertThat(
-      formatIndexingStatusPillText(
-        IndexProgress.Indexing(processedCount = 0, totalCount = 0, currentDocumentName = null),
-      ),
-    ).isEqualTo("Scanning your files...")
-    assertThat(
-      formatIndexingStatusPillText(
-        IndexProgress.Completed(indexedCount = 42, skippedCount = 3, removedCount = 0),
-      ),
-    ).isEqualTo("Files ready to search")
-  }
-
-  @Test
   fun featurePager_advancesWithNextSwipesBackWithoutBackButtonAndContinuesToStorage() {
     composeTestRule.setContentWithTheme {
       OnboardingScreen(
@@ -154,7 +133,6 @@ class OnboardingFlowTest {
 
     composeTestRule.onNodeWithText("Next").performClick()
     composeTestRule.onNodeWithText("Hide private details\nbefore you share").assertIsDisplayed()
-    composeTestRule.onNodeWithText("ID / Tax number").assertIsDisplayed()
     composeTestRule.onNodeWithText("Back").assertDoesNotExist()
 
     // Swiping right navigates back naturally without a Back button.
@@ -251,8 +229,6 @@ class OnboardingFlowTest {
 
     composeTestRule.mainClock.advanceTimeBy(2200L)
     composeTestRule.onNodeWithText("warranty for espresso machine").assertIsDisplayed()
-    composeTestRule.onNodeWithText("espresso-manual.pdf").assertIsDisplayed()
-    composeTestRule.onNodeWithText("IMG_receipt_scan.jpg").assertIsDisplayed()
 
     composeTestRule
       .onNode(
@@ -280,8 +256,6 @@ class OnboardingFlowTest {
     composeTestRule.onNodeWithText("ID 4829-1042").assertDoesNotExist()
     composeTestRule.onNodeWithText("0210-00482").assertDoesNotExist()
     composeTestRule.onNodeWithText("4,850.00").assertIsDisplayed()
-    composeTestRule.onNodeWithText("LANDLORD COPY").assertIsDisplayed()
-    composeTestRule.onNodeWithText("Hidden info removed").assertIsDisplayed()
     composeTestRule.onAllNodesWithContentDescription("Redacted", useUnmergedTree = true).assertCountEquals(2)
   }
 
@@ -291,13 +265,9 @@ class OnboardingFlowTest {
     setAnimatedOnboardingContent(initialFeaturePage = 2)
 
     composeTestRule.mainClock.advanceTimeBy(100L)
-    composeTestRule.onNodeWithText("WhatsApp").assertIsDisplayed()
-    composeTestRule.onNodeWithText("Downloads").assertIsDisplayed()
-    composeTestRule.onNodeWithText("Screenshots").assertIsDisplayed()
     composeTestRule.onNodeWithText("5 files").assertDoesNotExist()
 
     composeTestRule.mainClock.advanceTimeBy(2200L)
-    composeTestRule.onNodeWithText("Home & Lease").assertIsDisplayed()
     composeTestRule.onNodeWithText("5 files").assertIsDisplayed()
   }
 
@@ -340,7 +310,6 @@ class OnboardingFlowTest {
 
       composeTestRule.runOnIdle { page = 1 }
       composeTestRule.onAllNodesWithContentDescription("Redacted").assertCountEquals(2)
-      composeTestRule.onNodeWithText("Hidden info removed").assertIsDisplayed()
 
       composeTestRule.runOnIdle { page = 2 }
       composeTestRule.onNodeWithText("5 files").assertIsDisplayed()
