@@ -1319,7 +1319,7 @@ class FilesViewModelTest {
         id = dupId,
         status = InsightStatus.NEW,
         createdAtEpochMillis = nowMillis,
-        group = DuplicateGroup(DuplicateKind.EXACT, idA, listOf(metaA, metaB)),
+        group = DuplicateGroup(DuplicateKind.EXACT, idB, listOf(metaA, metaB)),
       ),
     )
 
@@ -1328,6 +1328,7 @@ class FilesViewModelTest {
     settle()
 
     val itemA = vm.uiState.value.files.first { it.name == "A.pdf" }
+    assertThat(itemA.badge).isNotNull()
     // Case 1: insight dismissed before openInsightSheet runs.
     vm.openActionSheet(itemA)
     assertThat(vm.uiState.value.actionSheetItem).isNotNull()
@@ -1338,6 +1339,8 @@ class FilesViewModelTest {
     vm.openInsightSheet(itemA)
     assertThat(vm.uiState.value.actionSheetItem).isNull()
     assertThat(vm.uiState.value.activeInsightSheet).isNull()
+    assertThat((vm.uiState.value.snackbarEvent as FilesSnackbarEvent.Message).text)
+      .isEqualTo("Insight is no longer active")
 
     // Case 2: duplicate has < 2 remaining members because B is already trashed.
     fakeInsights.insightsFlow.value = fakeInsights.insightsFlow.value.map {
@@ -1345,6 +1348,7 @@ class FilesViewModelTest {
     }
     settle()
     val refreshedA = vm.uiState.value.files.first { it.name == "A.pdf" }
+    assertThat(refreshedA.badge).isNotNull()
     vm.navigateToDirectory(fileB.parentFile!!)
     settle()
     vm.trashItem(vm.uiState.value.files.first { it.name == "B.pdf" })
@@ -1354,6 +1358,8 @@ class FilesViewModelTest {
     vm.openInsightSheet(refreshedA)
     assertThat(vm.uiState.value.actionSheetItem).isNull()
     assertThat(vm.uiState.value.activeInsightSheet).isNull()
+    assertThat((vm.uiState.value.snackbarEvent as FilesSnackbarEvent.Message).text)
+      .isEqualTo("Duplicate already resolved")
   }
 
   @Test
@@ -1448,7 +1454,7 @@ class FilesViewModelTest {
         id = InsightId("dup-purged"),
         status = InsightStatus.NEW,
         createdAtEpochMillis = nowMillis,
-        group = DuplicateGroup(DuplicateKind.EXACT, idA, listOf(metaA, metaB)),
+        group = DuplicateGroup(DuplicateKind.EXACT, idB, listOf(metaA, metaB)),
       ),
     )
     vm.requestEmptyTrash()
@@ -1456,8 +1462,12 @@ class FilesViewModelTest {
     settle()
     vm.navigateToDirectory(fileA.parentFile!!)
     settle()
-    vm.openInsightSheet(vm.uiState.value.files.first { it.name == "Policy.pdf" })
+    val policyA = vm.uiState.value.files.first { it.name == "Policy.pdf" }
+    assertThat(policyA.badge).isNotNull()
+    vm.openInsightSheet(policyA)
     assertThat(vm.uiState.value.activeInsightSheet).isNull()
+    assertThat((vm.uiState.value.snackbarEvent as FilesSnackbarEvent.Message).text)
+      .isEqualTo("Duplicate already resolved")
   }
 
   private class FakeInsightRepository : InsightRepository {
