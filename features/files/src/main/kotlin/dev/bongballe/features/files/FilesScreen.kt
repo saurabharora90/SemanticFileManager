@@ -2,8 +2,8 @@ package dev.bongballe.features.files
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.CapturedAnimatedVisibility
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.SizeTransform
@@ -23,6 +23,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,6 +36,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -49,6 +52,7 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -183,10 +187,14 @@ fun FilesScreen(
     onBreadcrumbClick = viewModel::navigateToDirectory,
     onNavigateUp = { viewModel.navigateUp() },
     onFolderClick = { folder ->
-      if (uiState.isSelectionMode) viewModel.toggleSelection(folder) else viewModel.navigateToDirectory(folder.file)
+      if (viewModel.uiState.value.isSelectionMode) {
+        viewModel.toggleSelection(folder)
+      } else {
+        viewModel.navigateToDirectory(folder.file)
+      }
     },
     onFileClick = { file ->
-      if (uiState.isSelectionMode) {
+      if (viewModel.uiState.value.isSelectionMode) {
         viewModel.toggleSelection(file)
       } else {
         actionScope.launch {
@@ -197,14 +205,18 @@ fun FilesScreen(
       }
     },
     onItemLongClick = { item ->
-      if (uiState.isSelectionMode) viewModel.toggleSelection(item) else viewModel.startSelection(item)
+      if (viewModel.uiState.value.isSelectionMode) {
+        viewModel.toggleSelection(item)
+      } else {
+        viewModel.startSelection(item)
+      }
     },
     onMoreClick = viewModel::openActionSheet,
     onBadgeClick = viewModel::openInsightSheet,
     onClearSelection = viewModel::clearSelection,
     onToggleSelectAll = viewModel::selectAllVisible,
     onBatchShare = {
-      val files = uiState.selectedItems.filter { !it.isDirectory }.map { it.file }
+      val files = viewModel.uiState.value.selectedItems.filter { !it.isDirectory }.map { it.file }
       actionScope.launch {
         if (!shareFilesNatively(context, files, viewModel.ioContext)) {
           viewModel.showMessage("Could not share selected files")
@@ -220,15 +232,15 @@ fun FilesScreen(
     onReviewReclaimable = onReviewReclaimable,
     onDossierClick = { dossier -> viewModel.openDossier(dossier.id) },
     onDossierBack = viewModel::closeDossier,
-    onDossierTogglePin = { uiState.activeDossier?.let { viewModel.togglePinDossier(it.id) } },
-    onDossierRenameClick = { uiState.activeDossier?.let(viewModel::openRenameDossierDialog) },
+    onDossierTogglePin = { viewModel.uiState.value.activeDossier?.let { viewModel.togglePinDossier(it.id) } },
+    onDossierRenameClick = { viewModel.uiState.value.activeDossier?.let(viewModel::openRenameDossierDialog) },
     onDossierFilterSelect = viewModel::selectDossierFilter,
     onDossierAddToCalendar = { deadline ->
       if (!openAddToCalendar(context, deadline.title, deadline.dueDateIso)) {
         viewModel.showMessage("No calendar app available")
       }
     },
-    onAskAboutDossier = { uiState.activeDossier?.let { onAskAboutDossier(it.name) } },
+    onAskAboutDossier = { viewModel.uiState.value.activeDossier?.let { onAskAboutDossier(it.name) } },
     onEmptyTrashRequest = viewModel::requestEmptyTrash,
     onRestoreTrash = viewModel::restoreTrashedDocument,
     onDismissActionSheet = viewModel::dismissActionSheet,
@@ -384,43 +396,52 @@ internal fun FilesContent(
   val dossiersListState = rememberLazyListState()
   val typesSummaryListState = rememberLazyListState()
   val typeFilesListState = rememberLazyListState()
+  val typeFilesGridState = rememberLazyGridState()
   val trashListState = rememberLazyListState()
   val folderListStates = remember { mutableMapOf<String, LazyListState>() }
+  val folderGridStates = remember { mutableMapOf<String, LazyGridState>() }
 
   SharedTransitionLayout(modifier = modifier.fillMaxSize()) {
     Box(modifier = Modifier.fillMaxSize()) {
       AnimatedContent(
-        targetState = activeDossier,
-        contentKey = { it?.id },
+        targetState = activeDossier?.id,
         transitionSpec = {
           fadeIn(motion.defaultEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec())
         },
         label = "dossierDetailTransition",
-      ) { targetDossier ->
-        if (targetDossier != null) {
-          DossierDetailContent(
-            dossier = targetDossier,
-            activeFilter = state.activeDossierFilter,
-            selectedPaths = state.selectedPaths,
-            isSelectionMode = state.isSelectionMode,
-            allVisibleSelected = allVisibleSelected,
-            nowEpochMillis = state.nowEpochMillis,
-            contentPadding = contentPadding,
-            onBack = onDossierBack,
-            onTogglePin = onDossierTogglePin,
-            onRenameClick = onDossierRenameClick,
-            onFilterSelect = onDossierFilterSelect,
-            onAddToCalendar = onDossierAddToCalendar,
-            onFileClick = onFileClick,
-            onFileLongClick = onItemLongClick,
-            onMoreClick = onMoreClick,
-            onBadgeClick = onBadgeClick,
-            onClearSelection = onClearSelection,
-            onToggleSelectAll = onToggleSelectAll,
-            onAskAboutDossier = onAskAboutDossier,
-            sharedTransitionScope = this@SharedTransitionLayout,
-            animatedVisibilityScope = this@AnimatedContent,
-          )
+      ) { targetDossierId ->
+        if (targetDossierId != null) {
+          val liveDossier = activeDossier?.takeIf { it.id == targetDossierId }
+          val snapshot = remember(targetDossierId) { DossierSnapshotHolder(liveDossier) }
+          val dossier = liveDossier ?: snapshot.dossier
+          if (liveDossier != null) {
+            SideEffect { snapshot.dossier = liveDossier }
+          }
+          if (dossier != null) {
+            DossierDetailContent(
+              dossier = dossier,
+              activeFilter = state.activeDossierFilter,
+              selectedPaths = state.selectedPaths,
+              isSelectionMode = state.isSelectionMode,
+              allVisibleSelected = allVisibleSelected,
+              nowEpochMillis = state.nowEpochMillis,
+              contentPadding = contentPadding,
+              onBack = onDossierBack,
+              onTogglePin = onDossierTogglePin,
+              onRenameClick = onDossierRenameClick,
+              onFilterSelect = onDossierFilterSelect,
+              onAddToCalendar = onDossierAddToCalendar,
+              onFileClick = onFileClick,
+              onFileLongClick = onItemLongClick,
+              onMoreClick = onMoreClick,
+              onBadgeClick = onBadgeClick,
+              onClearSelection = onClearSelection,
+              onToggleSelectAll = onToggleSelectAll,
+              onAskAboutDossier = onAskAboutDossier,
+              sharedTransitionScope = this@SharedTransitionLayout,
+              animatedVisibilityScope = this@AnimatedContent,
+            )
+          }
         } else {
           FilesMainColumn(
             state = state,
@@ -429,8 +450,10 @@ internal fun FilesContent(
             dossiersListState = dossiersListState,
             typesSummaryListState = typesSummaryListState,
             typeFilesListState = typeFilesListState,
+            typeFilesGridState = typeFilesGridState,
             trashListState = trashListState,
             folderListStateFor = { path -> folderListStates.getOrPut(path) { LazyListState() } },
+            folderGridStateFor = { path -> folderGridStates.getOrPut(path) { LazyGridState() } },
             onOpenSettings = onOpenSettings,
             onLensSelect = onLensSelect,
             onToggleViewMode = onToggleViewMode,
@@ -455,7 +478,7 @@ internal fun FilesContent(
         }
       }
 
-      AnimatedVisibility(
+      CapturedAnimatedVisibility(
         visible = state.isSelectionMode,
         enter = fadeIn(motion.fastEffectsSpec()) +
           slideInVertically(motion.defaultSpatialSpec()) { it } +
@@ -533,12 +556,11 @@ internal fun FilesContent(
   )
 }
 
-private data class FolderPageSnapshot(
-  val path: String,
-  val depth: Int,
-  val folders: List<FileEntryItem>,
-  val files: List<FileEntryItem>,
-)
+private data class FolderPageKey(val path: String, val depth: Int)
+
+private class FolderPageSnapshotHolder(var folders: List<FileEntryItem>, var files: List<FileEntryItem>)
+
+private class DossierSnapshotHolder(var dossier: DossierCardUiModel?)
 
 private enum class FilesTopBarMode {
   TOP_LEVEL,
@@ -611,8 +633,10 @@ private fun FilesMainColumn(
   dossiersListState: LazyListState,
   typesSummaryListState: LazyListState,
   typeFilesListState: LazyListState,
+  typeFilesGridState: LazyGridState,
   trashListState: LazyListState,
   folderListStateFor: (String) -> LazyListState,
+  folderGridStateFor: (String) -> LazyGridState,
   onOpenSettings: () -> Unit,
   onLensSelect: (FilesLens) -> Unit,
   onToggleViewMode: () -> Unit,
@@ -641,18 +665,27 @@ private fun FilesMainColumn(
     contentPadding
   }
   val currentPath = state.currentDirectory?.path.orEmpty()
-  val activeFolderListState = remember(currentPath) { folderListStateFor(currentPath) }
-  val activeListState = when (state.activeLens) {
-    FilesLens.FOLDERS -> activeFolderListState
+  val isGridMode = state.viewMode == FilesViewMode.GRID
+  val activeFolderScrollState: ScrollableState = if (isGridMode) {
+    remember(currentPath) { folderGridStateFor(currentPath) }
+  } else {
+    remember(currentPath) { folderListStateFor(currentPath) }
+  }
+  val activeScrollState: ScrollableState = when (state.activeLens) {
+    FilesLens.FOLDERS -> activeFolderScrollState
     FilesLens.DOSSIERS -> dossiersListState
-    FilesLens.TYPES -> if (state.selectedType == null) typesSummaryListState else typeFilesListState
+    FilesLens.TYPES -> when {
+      state.selectedType == null -> typesSummaryListState
+      isGridMode -> typeFilesGridState
+      else -> typeFilesListState
+    }
     FilesLens.TRASH -> trashListState
   }
-  val latestActiveListState by rememberUpdatedState(activeListState)
+  val latestActiveScrollState by rememberUpdatedState(activeScrollState)
   val latestSelectionMode by rememberUpdatedState(state.isSelectionMode)
   val headerState = rememberCollapsibleHeaderState(
     canCollapse = {
-      !latestSelectionMode && (latestActiveListState.canScrollForward || latestActiveListState.canScrollBackward)
+      !latestSelectionMode && (latestActiveScrollState.canScrollForward || latestActiveScrollState.canScrollBackward)
     },
     snapSpec = motion.fastSpatialSpec(),
   )
@@ -662,7 +695,7 @@ private fun FilesMainColumn(
     else -> FilesTopBarMode.TOP_LEVEL
   }
 
-  LaunchedEffect(state.isSelectionMode, state.activeLens, currentPath, state.selectedType) {
+  LaunchedEffect(state.isSelectionMode, state.activeLens, currentPath, state.selectedType, state.viewMode) {
     headerState.reset()
   }
 
@@ -765,11 +798,9 @@ private fun FilesMainColumn(
     ) { lens ->
       when (lens) {
         FilesLens.FOLDERS -> {
-          val folderPage = FolderPageSnapshot(
-            path = state.currentDirectory?.path.orEmpty(),
+          val folderPage = FolderPageKey(
+            path = currentPath,
             depth = state.breadcrumbs.size,
-            folders = state.folders,
-            files = state.files,
           )
           Column(
             modifier = Modifier.fillMaxSize(),
@@ -806,10 +837,23 @@ private fun FilesMainColumn(
               modifier = Modifier.weight(1f),
               label = "foldersDrilldown",
             ) { page ->
+              val isCurrentPage = page.path == currentPath
+              val snapshot = remember(page.path) {
+                FolderPageSnapshotHolder(folders = state.folders, files = state.files)
+              }
+              val pageFolders = if (isCurrentPage) state.folders else snapshot.folders
+              val pageFiles = if (isCurrentPage) state.files else snapshot.files
+              if (isCurrentPage) {
+                SideEffect {
+                  snapshot.folders = state.folders
+                  snapshot.files = state.files
+                }
+              }
               val listState = remember(page.path) { folderListStateFor(page.path) }
+              val gridState = remember(page.path) { folderGridStateFor(page.path) }
               FoldersLensList(
-                folders = page.folders,
-                files = page.files,
+                folders = pageFolders,
+                files = pageFiles,
                 viewMode = state.viewMode,
                 sortOrder = state.sortOrder,
                 selectedPaths = state.selectedPaths,
@@ -825,6 +869,7 @@ private fun FilesMainColumn(
                 onBadgeClick = onBadgeClick,
                 onSortSelect = onSortSelect,
                 listState = listState,
+                gridState = gridState,
                 isLoading = state.isLoading,
                 modifier = Modifier.fillMaxSize(),
               )
@@ -851,6 +896,7 @@ private fun FilesMainColumn(
             contentPadding = listBottomPadding,
             summaryListState = typesSummaryListState,
             filesListState = typeFilesListState,
+            filesGridState = typeFilesGridState,
             onTypeSelect = onTypeSelect,
             onFileClick = onFileClick,
             onItemLongClick = onItemLongClick,
@@ -1059,7 +1105,7 @@ private fun FilesHeaderRow(
     title = { SfmTopBarDefaults.Title("Files") },
     actions = {
       SfmTopBarDefaults.ActionPill {
-        AnimatedVisibility(
+        CapturedAnimatedVisibility(
           visible = showViewToggle,
           enter = fadeIn(motion.fastEffectsSpec()) + expandHorizontally(motion.fastSpatialSpec()),
           exit = fadeOut(motion.fastEffectsSpec()) + shrinkHorizontally(motion.fastSpatialSpec()),
@@ -1202,6 +1248,7 @@ private fun TypesLensSection(
   onBadgeClick: (FileEntryItem) -> Unit = {},
   summaryListState: LazyListState = rememberLazyListState(),
   filesListState: LazyListState = rememberLazyListState(),
+  filesGridState: LazyGridState = rememberLazyGridState(),
 ) {
   val motion = MaterialTheme.motionScheme
   AnimatedContent(
@@ -1244,7 +1291,7 @@ private fun TypesLensSection(
       )
     } else {
       Column(modifier = Modifier.fillMaxSize()) {
-        AnimatedVisibility(
+        CapturedAnimatedVisibility(
           visible = !state.isSelectionMode,
           enter = fadeIn(motion.fastEffectsSpec()) + expandVertically(motion.defaultSpatialSpec()),
           exit = fadeOut(motion.fastEffectsSpec()) + shrinkVertically(motion.defaultSpatialSpec()),
@@ -1271,6 +1318,7 @@ private fun TypesLensSection(
           onBadgeClick = onBadgeClick,
           onSortSelect = onSortSelect,
           listState = filesListState,
+          gridState = filesGridState,
           isLoading = state.isLoadingTypeFiles,
           modifier = Modifier.weight(1f),
         )

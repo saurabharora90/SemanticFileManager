@@ -1,8 +1,8 @@
 package dev.bongballe.features.files
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.CapturedAnimatedVisibility
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
@@ -635,7 +635,7 @@ internal fun DossierDetailContent(
       }
     }
 
-    AnimatedVisibility(
+    CapturedAnimatedVisibility(
       visible = !isSelectionMode,
       enter = fadeIn(motion.defaultEffectsSpec()) +
         slideInVertically(motion.defaultSpatialSpec()) { it } +

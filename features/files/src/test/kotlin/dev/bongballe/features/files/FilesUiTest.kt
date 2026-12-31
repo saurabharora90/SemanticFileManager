@@ -14,6 +14,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -22,6 +23,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollAction
@@ -30,6 +32,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -46,8 +49,12 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import coil3.annotation.DelicateCoilApi
+import coil3.fetch.Fetcher
+import coil3.request.Options
 import com.google.common.truth.Truth.assertThat
+import com.google.common.truth.Truth.assertWithMessage
 import dev.bongballe.libs.design.FilePreviewKeyer
+import dev.bongballe.libs.design.FilePreviewRequest
 import dev.bongballe.libs.design.FileThumbnailFetcher
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentType
@@ -56,6 +63,8 @@ import dev.bongballe.libs.screenshot.setContentWithTheme
 import dev.bongballe.libs.theme.SemanticFileManagerTheme
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
 import org.junit.Rule
 import org.junit.Test
@@ -812,9 +821,242 @@ class FilesUiTest {
     assertThat(reviewClicks).isEqualTo(1)
   }
 
+  @OptIn(DelicateCoilApi::class)
+  @Test
+  fun filesContent_foldersGridDeletePreservesLoadedImagesWithoutReloadOrAlphaBlink() {
+    val tempDir = Files.createTempDirectory("sfm_grid_delete_flicker").toFile()
+    val fetchCounts = ConcurrentHashMap<String, AtomicInteger>()
+    val imageLoader = createCountingImageLoader(fetchCounts)
+    SingletonImageLoader.setUnsafe(imageLoader)
+    try {
+      val imageItems = (1..6).map { index -> createSolidRedPngItem(tempDir, "Photo_$index.png") }
+      val state = sampleFilesUiState(
+        activeLens = FilesLens.FOLDERS,
+        viewMode = FilesViewMode.GRID,
+      ).copy(
+        folders = emptyList(),
+        files = imageItems,
+      )
+
+      composeTestRule.setContent {
+        SemanticFileManagerTheme(dynamicColor = false) {
+          Surface(color = MaterialTheme.colorScheme.surface) {
+            TestFilesHost(initialState = state, applyTrashToState = true)
+          }
+        }
+      }
+
+      val allNames = imageItems.map { it.name }
+      waitForLoadedImages(allNames, fetchCounts)
+
+      composeTestRule.onNodeWithContentDescription("Photo_1.png").performTouchInput { longClick() }
+      composeTestRule.onNodeWithText("1 selected").assertIsDisplayed()
+
+      val survivors = allNames.drop(1)
+      composeTestRule.mainClock.autoAdvance = false
+      try {
+        composeTestRule.onNodeWithContentDescription("Move selected to Trash").performClick()
+
+        val pixelCheckFrames = setOf(0, 1, 2, 3, 5, 10, 24)
+        for (frame in 0..24) {
+          if (frame > 0) {
+            composeTestRule.mainClock.advanceTimeBy(16L)
+          }
+          for (name in survivors) {
+            composeTestRule.onAllNodesWithText(name).assertCountEquals(0)
+            composeTestRule.onNodeWithContentDescription(name).assertExists()
+          }
+          if (frame in pixelCheckFrames) {
+            assertOpaqueRedLowerCenter("Photo_2.png", frame)
+            assertOpaqueRedLowerCenter("Photo_6.png", frame)
+          }
+        }
+      } finally {
+        composeTestRule.mainClock.autoAdvance = true
+      }
+
+      composeTestRule.waitForIdle()
+      assertThat(
+        composeTestRule.onAllNodesWithContentDescription("Photo_1.png").fetchSemanticsNodes(),
+      ).isEmpty()
+
+      val b2 = composeTestRule.onNodeWithContentDescription("Photo_2.png").getBoundsInRoot()
+      val b3 = composeTestRule.onNodeWithContentDescription("Photo_3.png").getBoundsInRoot()
+      val b4 = composeTestRule.onNodeWithContentDescription("Photo_4.png").getBoundsInRoot()
+      val b5 = composeTestRule.onNodeWithContentDescription("Photo_5.png").getBoundsInRoot()
+      val b6 = composeTestRule.onNodeWithContentDescription("Photo_6.png").getBoundsInRoot()
+      assertThat(b3.top).isEqualTo(b2.top)
+      assertThat(b4.top).isEqualTo(b2.top)
+      assertThat(b3.left.value).isGreaterThan(b2.left.value)
+      assertThat(b4.left.value).isGreaterThan(b3.left.value)
+      assertThat(b6.top).isEqualTo(b5.top)
+      assertThat(b5.top.value).isGreaterThan(b2.top.value)
+      assertThat(b6.left.value).isGreaterThan(b5.left.value)
+
+      for (name in survivors) {
+        assertThat(fetchCounts[name]?.get()).isEqualTo(1)
+      }
+    } finally {
+      SingletonImageLoader.reset()
+      imageLoader.shutdown()
+      tempDir.deleteRecursively()
+    }
+  }
+
+  @OptIn(DelicateCoilApi::class)
+  @Test
+  fun filesContent_typesGridDeletePreservesSurvivingImagesAndHeaderCollapsesOnScroll() {
+    val tempDir = Files.createTempDirectory("sfm_types_grid_delete").toFile()
+    val fetchCounts = ConcurrentHashMap<String, AtomicInteger>()
+    val imageLoader = createCountingImageLoader(fetchCounts)
+    SingletonImageLoader.setUnsafe(imageLoader)
+    try {
+      val imageItems = (1..6).map { index -> createSolidRedPngItem(tempDir, "Photo_$index.png") }
+      val manyDocs = (1..21).map { index ->
+        FileEntryItem(
+          file = File("/storage/emulated/0/Doc_$index.pdf"),
+          documentId = DocumentId("Doc_$index.pdf"),
+          name = "Doc_$index.pdf",
+          isDirectory = false,
+          documentType = DocumentType.PDF,
+          sizeBytes = index * 100_000L,
+          childCount = null,
+          lastModifiedEpochMillis = TEST_NOW_MILLIS,
+          parentLabel = "Internal storage",
+          relativePath = "Doc_$index.pdf",
+        )
+      }
+      val state = sampleFilesUiState(
+        activeLens = FilesLens.TYPES,
+        viewMode = FilesViewMode.GRID,
+        isAtStorageRoot = true,
+      ).copy(
+        folders = emptyList(),
+        files = manyDocs,
+        selectedType = FileTypeCategory.IMAGES,
+        typeFiles = imageItems,
+      )
+
+      composeTestRule.setContent {
+        SemanticFileManagerTheme(dynamicColor = false) {
+          Surface(color = MaterialTheme.colorScheme.surface) {
+            TestFilesHost(initialState = state, applyTrashToState = true)
+          }
+        }
+      }
+
+      val allNames = imageItems.map { it.name }
+      waitForLoadedImages(allNames, fetchCounts)
+
+      composeTestRule.onNodeWithContentDescription("Photo_1.png").performTouchInput { longClick() }
+      composeTestRule.onNodeWithText("1 selected").assertIsDisplayed()
+      composeTestRule.onNodeWithContentDescription("Move selected to Trash").performClick()
+      composeTestRule.waitForIdle()
+
+      assertThat(
+        composeTestRule.onAllNodesWithContentDescription("Photo_1.png").fetchSemanticsNodes(),
+      ).isEmpty()
+      for (name in allNames.drop(1)) {
+        composeTestRule.onAllNodesWithText(name).assertCountEquals(0)
+        composeTestRule.onNodeWithContentDescription(name).assertIsDisplayed()
+        assertThat(fetchCounts[name]?.get()).isEqualTo(1)
+      }
+
+      composeTestRule.onNodeWithText("Folders").performClick()
+      composeTestRule.waitForIdle()
+
+      val homeBefore = composeTestRule.onNodeWithContentDescription("Internal storage root").getBoundsInRoot()
+      composeTestRule.onNode(
+        hasScrollAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange),
+      ).performTouchInput { swipeUp() }
+      composeTestRule.waitForIdle()
+
+      val homeAfter = composeTestRule.onNodeWithContentDescription("Internal storage root").getBoundsInRoot()
+      assertThat(homeAfter.top.value).isLessThan(homeBefore.top.value)
+      composeTestRule.onNodeWithContentDescription("Internal storage root").assertIsDisplayed()
+    } finally {
+      SingletonImageLoader.reset()
+      imageLoader.shutdown()
+      tempDir.deleteRecursively()
+    }
+  }
+
+  private fun createCountingImageLoader(
+    fetchCounts: ConcurrentHashMap<String, AtomicInteger>,
+  ): ImageLoader {
+    val delegate = FileThumbnailFetcher.Factory(Dispatchers.IO)
+    val countingFactory = Fetcher.Factory<FilePreviewRequest> { data, options: Options, loader ->
+      val inner = delegate.create(data, options, loader) ?: return@Factory null
+      Fetcher {
+        fetchCounts.computeIfAbsent(data.file.name) { AtomicInteger(0) }.incrementAndGet()
+        inner.fetch()
+      }
+    }
+    return ImageLoader.Builder(RuntimeEnvironment.getApplication())
+      .diskCache { null }
+      .components {
+        add(FilePreviewKeyer())
+        add(countingFactory)
+      }
+      .build()
+  }
+
+  private fun createSolidRedPngItem(tempDir: File, fileName: String): FileEntryItem {
+    val pngFile = File(tempDir, fileName)
+    val bitmap = createBitmap(64, 64)
+    bitmap.eraseColor(Color.RED)
+    pngFile.outputStream().use { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, out) }
+    bitmap.recycle()
+    return FileEntryItem(
+      file = pngFile,
+      documentId = DocumentId("Download/$fileName"),
+      name = fileName,
+      isDirectory = false,
+      documentType = DocumentType.IMAGE,
+      sizeBytes = pngFile.length(),
+      childCount = null,
+      lastModifiedEpochMillis = TEST_NOW_MILLIS,
+      parentLabel = "Download",
+      relativePath = "Download/$fileName",
+    )
+  }
+
+  private fun waitForLoadedImages(
+    names: List<String>,
+    fetchCounts: ConcurrentHashMap<String, AtomicInteger>,
+  ) {
+    composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+      names.all { name ->
+        composeTestRule.onAllNodesWithContentDescription(name).fetchSemanticsNodes().isNotEmpty()
+      }
+    }
+    for (name in names) {
+      composeTestRule.onAllNodesWithText(name).assertCountEquals(0)
+      assertThat(fetchCounts[name]?.get()).isEqualTo(1)
+    }
+  }
+
+  private fun assertOpaqueRedLowerCenter(contentDescription: String, frame: Int) {
+    val pixelMap = composeTestRule.onNodeWithContentDescription(contentDescription)
+      .captureToImage()
+      .toPixelMap()
+    val x = pixelMap.width / 2
+    val y = (pixelMap.height * 0.7f).toInt().coerceIn(0, pixelMap.height - 1)
+    val pixel = pixelMap[x, y]
+    assertThat(pixel.alpha).isGreaterThan(0.95f)
+    assertThat(pixel.red).isGreaterThan(0.9f)
+    assertWithMessage("$contentDescription green at frame $frame")
+      .that(pixel.green)
+      .isLessThan(0.1f)
+    assertWithMessage("$contentDescription blue at frame $frame")
+      .that(pixel.blue)
+      .isLessThan(0.1f)
+  }
+
   @Composable
   private fun TestFilesHost(
     initialState: FilesUiState = sampleFilesUiState(),
+    applyTrashToState: Boolean = false,
     onNavigateUp: () -> Unit = {},
     onBreadcrumbClick: (File) -> Unit = {},
     onTrash: (FileEntryItem) -> Unit = {},
@@ -881,7 +1123,18 @@ class FilesUiTest {
       onBatchShare = onBatchShare,
       onBatchMove = {},
       onBatchCopy = {},
-      onBatchTrash = onBatchTrash,
+      onBatchTrash = {
+        if (applyTrashToState) {
+          val removed = state.selectedPaths
+          state = state.copy(
+            folders = state.folders.filterNot { it.relativePath in removed },
+            files = state.files.filterNot { it.relativePath in removed },
+            typeFiles = state.typeFiles.filterNot { it.relativePath in removed },
+            selectedPaths = emptySet(),
+          )
+        }
+        onBatchTrash()
+      },
       onTypeSelect = {},
       onReviewReclaimable = onReviewReclaimable,
       onDossierClick = { dossier -> state = state.copy(activeDossierId = dossier.id) },
@@ -904,7 +1157,16 @@ class FilesUiTest {
       onSheetDetails = { item -> state = state.copy(actionSheetItem = null, detailsTarget = item) },
       onSheetTrash = { item ->
         onTrash(item)
-        state = state.copy(actionSheetItem = null)
+        state = if (applyTrashToState) {
+          state.copy(
+            folders = state.folders.filterNot { it.relativePath == item.relativePath },
+            files = state.files.filterNot { it.relativePath == item.relativePath },
+            typeFiles = state.typeFiles.filterNot { it.relativePath == item.relativePath },
+            actionSheetItem = null,
+          )
+        } else {
+          state.copy(actionSheetItem = null)
+        }
       },
       onSheetInsightClick = { item ->
         onSheetInsightClick(item)

@@ -40,7 +40,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -349,22 +354,80 @@ internal fun FoldersLensList(
   storageSummary: StorageSummary? = null,
   showSortSelector: Boolean = true,
   listState: LazyListState = rememberLazyListState(),
+  gridState: LazyGridState = rememberLazyGridState(),
   isLoading: Boolean = false,
 ) {
-  val motion = MaterialTheme.motionScheme
   val context = LocalContext.current
   val isPreview = LocalInspectionMode.current
-  val isListMode = viewMode == FilesViewMode.LIST
-  val folderRows = if (viewMode == FilesViewMode.GRID) {
-    remember(folders) { folders.chunked(GRID_COLUMN_COUNT) }
-  } else {
-    emptyList()
+
+  when (viewMode) {
+    FilesViewMode.LIST -> FoldersListLayout(
+      folders = folders,
+      files = files,
+      sortOrder = sortOrder,
+      selectedPaths = selectedPaths,
+      isSelectionMode = isSelectionMode,
+      nowEpochMillis = nowEpochMillis,
+      bottomContentPadding = bottomContentPadding,
+      storageSummary = storageSummary,
+      showSortSelector = showSortSelector,
+      listState = listState,
+      isLoading = isLoading,
+      isPreview = isPreview,
+      onFolderClick = onFolderClick,
+      onFileClick = onFileClick,
+      onItemLongClick = onItemLongClick,
+      onMoreClick = onMoreClick,
+      onSortSelect = onSortSelect,
+      onBadgeClick = onBadgeClick,
+      modifier = modifier,
+    )
+    FilesViewMode.GRID -> FoldersGridLayout(
+      folders = folders,
+      files = files,
+      sortOrder = sortOrder,
+      selectedPaths = selectedPaths,
+      isSelectionMode = isSelectionMode,
+      bottomContentPadding = bottomContentPadding,
+      storageSummary = storageSummary,
+      showSortSelector = showSortSelector,
+      gridState = gridState,
+      isLoading = isLoading,
+      context = context,
+      isPreview = isPreview,
+      onFolderClick = onFolderClick,
+      onFileClick = onFileClick,
+      onItemLongClick = onItemLongClick,
+      onSortSelect = onSortSelect,
+      onBadgeClick = onBadgeClick,
+      modifier = modifier,
+    )
   }
-  val fileRows = if (viewMode == FilesViewMode.GRID) {
-    remember(files) { files.chunked(GRID_COLUMN_COUNT) }
-  } else {
-    emptyList()
-  }
+}
+
+@Composable
+private fun FoldersListLayout(
+  folders: List<FileEntryItem>,
+  files: List<FileEntryItem>,
+  sortOrder: FilesSortOrder,
+  selectedPaths: Set<String>,
+  isSelectionMode: Boolean,
+  nowEpochMillis: Long,
+  bottomContentPadding: PaddingValues,
+  storageSummary: StorageSummary?,
+  showSortSelector: Boolean,
+  listState: LazyListState,
+  isLoading: Boolean,
+  isPreview: Boolean,
+  onFolderClick: (FileEntryItem) -> Unit,
+  onFileClick: (FileEntryItem) -> Unit,
+  onItemLongClick: (FileEntryItem) -> Unit,
+  onMoreClick: (FileEntryItem) -> Unit,
+  onSortSelect: (FilesSortOrder) -> Unit,
+  onBadgeClick: (FileEntryItem) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val motion = MaterialTheme.motionScheme
 
   LazyColumn(
     state = listState,
@@ -375,7 +438,7 @@ internal fun FoldersLensList(
       top = 4.dp,
       bottom = bottomContentPadding.calculateBottomPadding() + 16.dp,
     ),
-    verticalArrangement = Arrangement.spacedBy(if (isListMode) 2.dp else GRID_TILE_SPACING),
+    verticalArrangement = Arrangement.spacedBy(2.dp),
   ) {
     if (storageSummary != null) {
       item(key = "storage_summary", contentType = "storage_summary") {
@@ -407,7 +470,7 @@ internal fun FoldersLensList(
             null
           },
           modifier = Modifier
-            .padding(bottom = if (isListMode) 4.dp else 0.dp)
+            .padding(bottom = 4.dp)
             .animateItem(
               fadeInSpec = motion.defaultEffectsSpec(),
               placementSpec = motion.defaultSpatialSpec(),
@@ -415,68 +478,30 @@ internal fun FoldersLensList(
             ),
         )
       }
-      if (isListMode) {
-        itemsIndexed(
-          items = folders,
-          key = { _, folder -> "dir:${folder.relativePath}" },
-          contentType = { _, _ -> "folder_row" },
-        ) { index, folder ->
-          FolderListRow(
-            item = folder,
-            nowEpochMillis = nowEpochMillis,
-            isSelectionMode = isSelectionMode,
-            isSelected = folder.relativePath in selectedPaths,
-            shape = SfmGroupedCardDefaults.itemShape(index, folders.size),
-            onClick = { onFolderClick(folder) },
-            onLongClick = { onItemLongClick(folder) },
-            onMoreClick = { onMoreClick(folder) },
-            modifier = Modifier.animateItem(
-              fadeInSpec = motion.defaultEffectsSpec(),
-              placementSpec = motion.defaultSpatialSpec(),
-              fadeOutSpec = motion.defaultEffectsSpec(),
-            ),
-          )
-        }
-      } else {
-        items(
-          items = folderRows,
-          key = { row -> "dir-grid:${row.joinToString("|") { it.relativePath }}" },
-          contentType = { "folder_grid_row" },
-        ) { row ->
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .animateItem(
-                fadeInSpec = motion.defaultEffectsSpec(),
-                placementSpec = motion.defaultSpatialSpec(),
-                fadeOutSpec = motion.defaultEffectsSpec(),
-              ),
-            horizontalArrangement = Arrangement.spacedBy(GRID_TILE_SPACING),
-          ) {
-            row.forEach { folder ->
-              FolderGridCard(
-                item = folder,
-                onClick = { onFolderClick(folder) },
-                isSelectionMode = isSelectionMode,
-                isSelected = folder.relativePath in selectedPaths,
-                onLongClick = { onItemLongClick(folder) },
-                modifier = Modifier.weight(1f),
-              )
-            }
-            repeat(GRID_COLUMN_COUNT - row.size) {
-              Spacer(modifier = Modifier.weight(1f))
-            }
-          }
-        }
+      itemsIndexed(
+        items = folders,
+        key = { _, folder -> "dir:${folder.relativePath}" },
+        contentType = { _, _ -> "folder_row" },
+      ) { index, folder ->
+        FolderListRow(
+          item = folder,
+          nowEpochMillis = nowEpochMillis,
+          isSelectionMode = isSelectionMode,
+          isSelected = folder.relativePath in selectedPaths,
+          shape = SfmGroupedCardDefaults.itemShape(index, folders.size),
+          onClick = { onFolderClick(folder) },
+          onLongClick = { onItemLongClick(folder) },
+          onMoreClick = { onMoreClick(folder) },
+          modifier = Modifier.animateItem(
+            fadeInSpec = motion.defaultEffectsSpec(),
+            placementSpec = motion.defaultSpatialSpec(),
+            fadeOutSpec = motion.defaultEffectsSpec(),
+          ),
+        )
       }
     }
     if (files.isNotEmpty()) {
       item(key = "header_files", contentType = "section_header") {
-        val topSpacing = when {
-          folders.isEmpty() -> 0.dp
-          isListMode -> 12.dp
-          else -> 8.dp
-        }
         SectionHeaderRow(
           title = "Files",
           trailingContent = if (showSortSelector && folders.isEmpty()) {
@@ -490,7 +515,7 @@ internal fun FoldersLensList(
             null
           },
           modifier = Modifier
-            .padding(top = topSpacing, bottom = if (isListMode) 4.dp else 0.dp)
+            .padding(top = if (folders.isEmpty()) 0.dp else 12.dp, bottom = 4.dp)
             .animateItem(
               fadeInSpec = motion.defaultEffectsSpec(),
               placementSpec = motion.defaultSpatialSpec(),
@@ -498,68 +523,201 @@ internal fun FoldersLensList(
             ),
         )
       }
-      if (isListMode) {
-        itemsIndexed(
-          items = files,
-          key = { _, file -> "file:${file.relativePath}" },
-          contentType = { _, _ -> "file_row" },
-        ) { index, file ->
-          FileListRow(
-            item = file,
-            nowEpochMillis = nowEpochMillis,
-            isSelectionMode = isSelectionMode,
-            isSelected = file.relativePath in selectedPaths,
-            shape = SfmGroupedCardDefaults.itemShape(index, files.size),
-            onClick = { onFileClick(file) },
-            onLongClick = { onItemLongClick(file) },
-            onMoreClick = { onMoreClick(file) },
-            onBadgeClick = { onBadgeClick(file) },
-            isPreview = isPreview,
-            modifier = Modifier.animateItem(
-              fadeInSpec = motion.defaultEffectsSpec(),
-              placementSpec = motion.defaultSpatialSpec(),
-              fadeOutSpec = motion.defaultEffectsSpec(),
-            ),
-          )
-        }
-      } else {
-        items(
-          items = fileRows,
-          key = { row -> "grid:${row.joinToString("|") { it.relativePath }}" },
-          contentType = { "file_grid_row" },
-        ) { row ->
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .animateItem(
-                fadeInSpec = motion.defaultEffectsSpec(),
-                placementSpec = motion.defaultSpatialSpec(),
-                fadeOutSpec = motion.defaultEffectsSpec(),
-              ),
-            horizontalArrangement = Arrangement.spacedBy(GRID_TILE_SPACING),
-          ) {
-            row.forEach { file ->
-              FileGridCard(
-                item = file,
-                isSelectionMode = isSelectionMode,
-                isSelected = file.relativePath in selectedPaths,
-                context = context,
-                isPreview = isPreview,
-                onClick = { onFileClick(file) },
-                onLongClick = { onItemLongClick(file) },
-                onBadgeClick = { onBadgeClick(file) },
-                modifier = Modifier.weight(1f),
-              )
-            }
-            repeat(GRID_COLUMN_COUNT - row.size) {
-              Spacer(modifier = Modifier.weight(1f))
-            }
-          }
-        }
+      itemsIndexed(
+        items = files,
+        key = { _, file -> "file:${file.relativePath}" },
+        contentType = { _, _ -> "file_row" },
+      ) { index, file ->
+        FileListRow(
+          item = file,
+          nowEpochMillis = nowEpochMillis,
+          isSelectionMode = isSelectionMode,
+          isSelected = file.relativePath in selectedPaths,
+          shape = SfmGroupedCardDefaults.itemShape(index, files.size),
+          onClick = { onFileClick(file) },
+          onLongClick = { onItemLongClick(file) },
+          onMoreClick = { onMoreClick(file) },
+          onBadgeClick = { onBadgeClick(file) },
+          isPreview = isPreview,
+          modifier = Modifier.animateItem(
+            fadeInSpec = motion.defaultEffectsSpec(),
+            placementSpec = motion.defaultSpatialSpec(),
+            fadeOutSpec = motion.defaultEffectsSpec(),
+          ),
+        )
       }
     }
     if (!isLoading && folders.isEmpty() && files.isEmpty()) {
       item(key = "empty_folder", contentType = "empty_state") {
+        EmptyStateCard(
+          iconRes = R.drawable.ic_files_folder_outlined,
+          title = "This folder is empty",
+          subtitle = "Documents and screenshots added here will show up automatically.",
+          modifier = Modifier.animateItem(
+            fadeInSpec = motion.defaultEffectsSpec(),
+            placementSpec = motion.defaultSpatialSpec(),
+            fadeOutSpec = motion.defaultEffectsSpec(),
+          ),
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun FoldersGridLayout(
+  folders: List<FileEntryItem>,
+  files: List<FileEntryItem>,
+  sortOrder: FilesSortOrder,
+  selectedPaths: Set<String>,
+  isSelectionMode: Boolean,
+  bottomContentPadding: PaddingValues,
+  storageSummary: StorageSummary?,
+  showSortSelector: Boolean,
+  gridState: LazyGridState,
+  isLoading: Boolean,
+  context: Context,
+  isPreview: Boolean,
+  onFolderClick: (FileEntryItem) -> Unit,
+  onFileClick: (FileEntryItem) -> Unit,
+  onItemLongClick: (FileEntryItem) -> Unit,
+  onSortSelect: (FilesSortOrder) -> Unit,
+  onBadgeClick: (FileEntryItem) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val motion = MaterialTheme.motionScheme
+
+  LazyVerticalGrid(
+    columns = GridCells.Fixed(GRID_COLUMN_COUNT),
+    state = gridState,
+    modifier = modifier.fillMaxSize(),
+    contentPadding = PaddingValues(
+      start = 16.dp,
+      end = 16.dp,
+      top = 4.dp,
+      bottom = bottomContentPadding.calculateBottomPadding() + 16.dp,
+    ),
+    verticalArrangement = Arrangement.spacedBy(GRID_TILE_SPACING),
+    horizontalArrangement = Arrangement.spacedBy(GRID_TILE_SPACING),
+  ) {
+    if (storageSummary != null) {
+      item(
+        key = "storage_summary",
+        span = { GridItemSpan(maxLineSpan) },
+        contentType = "storage_summary",
+      ) {
+        InternalStorageSummaryCard(
+          summary = storageSummary,
+          showPercentFooter = false,
+          modifier = Modifier
+            .padding(bottom = 8.dp)
+            .animateItem(
+              fadeInSpec = motion.defaultEffectsSpec(),
+              placementSpec = motion.defaultSpatialSpec(),
+              fadeOutSpec = motion.defaultEffectsSpec(),
+            ),
+        )
+      }
+    }
+    if (folders.isNotEmpty()) {
+      item(
+        key = "header_folders",
+        span = { GridItemSpan(maxLineSpan) },
+        contentType = "section_header",
+      ) {
+        SectionHeaderRow(
+          title = "Folders",
+          trailingContent = if (showSortSelector) {
+            {
+              SortOrderSelector(
+                sortOrder = sortOrder,
+                onSortSelect = onSortSelect,
+              )
+            }
+          } else {
+            null
+          },
+          modifier = Modifier.animateItem(
+            fadeInSpec = motion.defaultEffectsSpec(),
+            placementSpec = motion.defaultSpatialSpec(),
+            fadeOutSpec = motion.defaultEffectsSpec(),
+          ),
+        )
+      }
+      items(
+        items = folders,
+        key = { folder -> "dir:${folder.relativePath}" },
+        contentType = { "folder_grid_tile" },
+      ) { folder ->
+        FolderGridCard(
+          item = folder,
+          onClick = { onFolderClick(folder) },
+          isSelectionMode = isSelectionMode,
+          isSelected = folder.relativePath in selectedPaths,
+          onLongClick = { onItemLongClick(folder) },
+          modifier = Modifier.animateItem(
+            fadeInSpec = motion.defaultEffectsSpec(),
+            placementSpec = motion.defaultSpatialSpec(),
+            fadeOutSpec = motion.defaultEffectsSpec(),
+          ),
+        )
+      }
+    }
+    if (files.isNotEmpty()) {
+      item(
+        key = "header_files",
+        span = { GridItemSpan(maxLineSpan) },
+        contentType = "section_header",
+      ) {
+        SectionHeaderRow(
+          title = "Files",
+          trailingContent = if (showSortSelector && folders.isEmpty()) {
+            {
+              SortOrderSelector(
+                sortOrder = sortOrder,
+                onSortSelect = onSortSelect,
+              )
+            }
+          } else {
+            null
+          },
+          modifier = Modifier
+            .padding(top = if (folders.isEmpty()) 0.dp else 8.dp)
+            .animateItem(
+              fadeInSpec = motion.defaultEffectsSpec(),
+              placementSpec = motion.defaultSpatialSpec(),
+              fadeOutSpec = motion.defaultEffectsSpec(),
+            ),
+        )
+      }
+      items(
+        items = files,
+        key = { file -> "file:${file.relativePath}" },
+        contentType = { "file_grid_tile" },
+      ) { file ->
+        FileGridCard(
+          item = file,
+          isSelectionMode = isSelectionMode,
+          isSelected = file.relativePath in selectedPaths,
+          context = context,
+          isPreview = isPreview,
+          onClick = { onFileClick(file) },
+          onLongClick = { onItemLongClick(file) },
+          onBadgeClick = { onBadgeClick(file) },
+          modifier = Modifier.animateItem(
+            fadeInSpec = motion.defaultEffectsSpec(),
+            placementSpec = motion.defaultSpatialSpec(),
+            fadeOutSpec = motion.defaultEffectsSpec(),
+          ),
+        )
+      }
+    }
+    if (!isLoading && folders.isEmpty() && files.isEmpty()) {
+      item(
+        key = "empty_folder",
+        span = { GridItemSpan(maxLineSpan) },
+        contentType = "empty_state",
+      ) {
         EmptyStateCard(
           iconRes = R.drawable.ic_files_folder_outlined,
           title = "This folder is empty",
