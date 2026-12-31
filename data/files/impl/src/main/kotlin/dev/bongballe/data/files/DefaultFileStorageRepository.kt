@@ -20,6 +20,7 @@ import java.nio.file.SimpleFileVisitor
 import java.nio.file.attribute.BasicFileAttributes
 import java.util.Properties
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.CoroutineContext
@@ -27,6 +28,7 @@ import kotlin.coroutines.coroutineContext
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import logcat.LogPriority
@@ -64,6 +66,8 @@ internal constructor(
   private val snapshotState = AtomicReference<SnapshotState>(SnapshotState.Empty)
   private val snapshotVersions = AtomicLong(0L)
   private val mutationGeneration = AtomicLong(0L)
+  private val trashMutationTail = AtomicReference<CompletableDeferred<Unit>?>(null)
+  private val activePurgingDirs = ConcurrentHashMap.newKeySet<String>()
 
   override val scannedDocumentsVersion: Long
     get() = when (val state = checkNotNull(snapshotState.get())) {
@@ -371,32 +375,36 @@ internal constructor(
       if (!source.exists()) {
         throw FileNotFoundException("Cannot trash missing path: ${id.relativePath}")
       }
-      val trashDir = rootProvider.trashDirectory.apply { mkdirs() }
       val entryId = UUID.randomUUID().toString()
-      val trashedPayload = File(trashDir, "$entryId$PAYLOAD_SUFFIX")
-      val metaFile = File(trashDir, "$entryId$META_SUFFIX")
       val isDirectory = source.isDirectory
       val sizeBytes = computeEntrySize(source)
-
-      // Write metadata BEFORE moving payload so a crash/low-disk error can never orphan the entry.
-      writeTrashMeta(
-        metaFile = metaFile,
-        entryId = entryId,
-        relativePath = id.relativePath,
-        trashedAtEpochMillis = nowEpochMillis,
-        sizeBytes = sizeBytes,
-        isDirectory = isDirectory,
-      )
-      val moved = try {
-        moveOrCopyAndDelete(source, trashedPayload)
-      } catch (e: IOException) {
-        logcat(LogPriority.ERROR) { "Trash move failed for ${id.relativePath}, rolling back meta: ${e.asLog()}" }
-        metaFile.delete()
-        throw e
+      val moved = serializeTrashTransition {
+        val trashDir = rootProvider.trashDirectory.apply { mkdirs() }
+        val trashedPayload = File(trashDir, "$entryId$PAYLOAD_SUFFIX")
+        val metaFile = File(trashDir, "$entryId$META_SUFFIX")
+        // Write metadata BEFORE moving payload so a crash/low-disk error can never orphan the entry.
+        writeTrashMeta(
+          metaFile = metaFile,
+          entryId = entryId,
+          relativePath = id.relativePath,
+          trashedAtEpochMillis = nowEpochMillis,
+          sizeBytes = sizeBytes,
+          isDirectory = isDirectory,
+        )
+        val ok = try {
+          moveOrCopyAndDelete(source, trashedPayload)
+        } catch (e: IOException) {
+          logcat(LogPriority.ERROR) { "Trash move failed for ${id.relativePath}, rolling back meta: ${e.asLog()}" }
+          metaFile.delete()
+          throw e
+        }
+        if (!ok) {
+          logcat(LogPriority.ERROR) { "Trash move returned false for ${id.relativePath}, rolling back meta" }
+          metaFile.delete()
+        }
+        ok
       }
       if (!moved) {
-        logcat(LogPriority.ERROR) { "Trash move returned false for ${id.relativePath}, rolling back meta" }
-        metaFile.delete()
         throw IOException("Failed to move ${source.path} to trash.")
       }
 
@@ -414,59 +422,98 @@ internal constructor(
 
   override suspend fun restoreDocument(id: DocumentId): Boolean =
     withContext(ioContext) {
-      val entry = findLatestTrashEntry(id)
-      if (entry == null) {
-        logcat(LogPriority.WARN) { "Restore failed: trash entry missing for ${id.relativePath}" }
-        return@withContext false
+      val restored = serializeTrashTransition {
+        val entry = findLatestTrashEntry(id)
+        if (entry == null) {
+          logcat(LogPriority.WARN) { "Restore failed: trash entry missing for ${id.relativePath}" }
+          return@serializeTrashTransition false
+        }
+        if (!entry.payloadFile.exists()) {
+          logcat(LogPriority.WARN) { "Restore failed: trash payload missing for ${id.relativePath}" }
+          entry.metaFile.delete()
+          return@serializeTrashTransition false
+        }
+        val target = resolveFile(id)
+        require(target.canonicalFile.path.startsWith(canonicalStorageRoot.path + File.separator)) {
+          "Path traversal outside external storage root is forbidden: ${id.relativePath}"
+        }
+        target.parentFile?.mkdirs()
+        val destination = if (target.exists()) {
+          uniqueDestination(
+            requireNotNull(target.parentFile),
+            target.name,
+            isDirectory = entry.document.isDirectory,
+          )
+        } else {
+          target
+        }
+        val ok = moveOrCopyAndDelete(entry.payloadFile, destination)
+        if (ok) {
+          entry.metaFile.delete()
+          logcat(LogPriority.INFO) { "Restored document: path=${id.relativePath}, dest=${destination.name}" }
+        } else {
+          logcat(LogPriority.WARN) { "Restore move failed for ${id.relativePath}" }
+        }
+        ok
       }
-      if (!entry.payloadFile.exists()) {
-        logcat(LogPriority.WARN) { "Restore failed: trash payload missing for ${id.relativePath}" }
-        entry.metaFile.delete()
-        return@withContext false
-      }
-      val target = resolveFile(id)
-      require(target.canonicalFile.path.startsWith(canonicalStorageRoot.path + File.separator)) {
-        "Path traversal outside external storage root is forbidden: ${id.relativePath}"
-      }
-      target.parentFile?.mkdirs()
-      val destination = if (target.exists()) {
-        uniqueDestination(
-          requireNotNull(target.parentFile),
-          target.name,
-          isDirectory = entry.document.isDirectory,
-        )
-      } else {
-        target
-      }
-      val restored = moveOrCopyAndDelete(entry.payloadFile, destination)
       if (restored) {
-        entry.metaFile.delete()
         invalidateSnapshot()
-        logcat(LogPriority.INFO) { "Restored document: path=${id.relativePath}, dest=${destination.name}" }
-      } else {
-        logcat(LogPriority.WARN) { "Restore move failed for ${id.relativePath}" }
       }
       restored
     }
 
   override suspend fun listTrashedDocuments(): List<TrashedDocument> =
     withContext(ioContext) {
+      trashMutationTail.get()?.await()
       readAllTrashEntries()
         .map { it.document }
         .sortedByDescending { it.trashedAtEpochMillis }
     }
 
+  override suspend fun emptyTrash(): Int =
+    withContext(ioContext) {
+      val plan = serializeTrashTransition {
+        val trashDir = rootProvider.trashDirectory
+        if (!trashDir.isDirectory || trashDir.listFiles().isNullOrEmpty()) {
+          return@serializeTrashTransition TrashPurgePlan(stagedDir = null, fallbackPurged = 0)
+        }
+        val stagedDir = detachTrashDirectoryForPurge(trashDir)
+        if (stagedDir != null) {
+          TrashPurgePlan(stagedDir = stagedDir, fallbackPurged = 0)
+        } else {
+          val deleted = deleteTrashEntriesInPlace(readTrashEntriesFrom(trashDir))
+          TrashPurgePlan(stagedDir = null, fallbackPurged = deleted)
+        }
+      }
+      val purged = executePurgePlan(plan)
+      if (purged > 0) {
+        logcat(LogPriority.INFO) { "Emptied trash: count=$purged" }
+      }
+      purged
+    }
+
   override suspend fun purgeExpiredTrash(nowEpochMillis: Long, retentionMillis: Long): Int =
     withContext(ioContext) {
       require(retentionMillis >= 0L) { "retentionMillis must be non-negative (got $retentionMillis)." }
-      var purged = 0
-      for (entry in readAllTrashEntries()) {
-        if (nowEpochMillis - entry.document.trashedAtEpochMillis >= retentionMillis) {
-          entry.payloadFile.deleteRecursively()
-          entry.metaFile.delete()
-          purged++
+      val plan = serializeTrashTransition {
+        val trashDir = rootProvider.trashDirectory
+        val allEntries = readTrashEntriesFrom(trashDir)
+        val expired = allEntries.filter { nowEpochMillis - it.document.trashedAtEpochMillis >= retentionMillis }
+        if (expired.isEmpty()) {
+          return@serializeTrashTransition TrashPurgePlan(stagedDir = null, fallbackPurged = 0)
+        }
+        if (expired.size == allEntries.size) {
+          val stagedDir = detachTrashDirectoryForPurge(trashDir)
+          if (stagedDir != null) {
+            TrashPurgePlan(stagedDir = stagedDir, fallbackPurged = 0, stagedCount = expired.size)
+          } else {
+            TrashPurgePlan(stagedDir = null, fallbackPurged = deleteTrashEntriesInPlace(expired))
+          }
+        } else {
+          stagePartialTrashPurge(trashDir, expired)
         }
       }
+      val purged = executePurgePlan(plan)
       if (purged > 0) {
         logcat(LogPriority.INFO) { "Purged expired trash entries: count=$purged" }
       }
@@ -560,13 +607,115 @@ internal constructor(
     }
   }
 
+  private suspend fun <T> serializeTrashTransition(block: () -> T): T {
+    val myTurn = CompletableDeferred<Unit>()
+    val previous = trashMutationTail.getAndSet(myTurn)
+    try {
+      if (previous != null) {
+        try {
+          previous.await()
+        } catch (ce: CancellationException) {
+          withContext(NonCancellable) { previous.await() }
+          throw ce
+        }
+      }
+      return block()
+    } finally {
+      myTurn.complete(Unit)
+      trashMutationTail.compareAndSet(myTurn, null)
+    }
+  }
+
+  private fun detachTrashDirectoryForPurge(trashDir: File): File? {
+    val parent = trashDir.parentFile ?: return null
+    val stagingDir = File(parent, "${trashDir.name}$PURGING_DIR_MARKER${UUID.randomUUID()}")
+    if (!fileRenamer(trashDir, stagingDir)) return null
+    activePurgingDirs.add(stagingDir.name)
+    trashDir.mkdirs()
+    return stagingDir
+  }
+
+  private fun stagePartialTrashPurge(trashDir: File, expired: List<TrashEntry>): TrashPurgePlan {
+    val parent = trashDir.parentFile
+      ?: return TrashPurgePlan(stagedDir = null, fallbackPurged = deleteTrashEntriesInPlace(expired))
+    val stagingDir = File(parent, "${trashDir.name}$PURGING_DIR_MARKER${UUID.randomUUID()}")
+    if (!stagingDir.mkdirs()) {
+      return TrashPurgePlan(stagedDir = null, fallbackPurged = deleteTrashEntriesInPlace(expired))
+    }
+    activePurgingDirs.add(stagingDir.name)
+    var stagedCount = 0
+    var fallbackPurged = 0
+    for (entry in expired) {
+      val stagedPayload = File(stagingDir, entry.payloadFile.name)
+      val stagedMeta = File(stagingDir, entry.metaFile.name)
+      if (fileRenamer(entry.payloadFile, stagedPayload)) {
+        if (!fileRenamer(entry.metaFile, stagedMeta)) {
+          entry.metaFile.delete()
+        }
+        stagedCount++
+      } else {
+        entry.payloadFile.deleteRecursively()
+        entry.metaFile.delete()
+        fallbackPurged++
+      }
+    }
+    return if (stagedCount == 0) {
+      activePurgingDirs.remove(stagingDir.name)
+      stagingDir.deleteRecursively()
+      TrashPurgePlan(stagedDir = null, fallbackPurged = fallbackPurged)
+    } else {
+      TrashPurgePlan(stagedDir = stagingDir, fallbackPurged = fallbackPurged, stagedCount = stagedCount)
+    }
+  }
+
+  private fun deleteTrashEntriesInPlace(entries: List<TrashEntry>): Int {
+    for (entry in entries) {
+      entry.payloadFile.deleteRecursively()
+      entry.metaFile.delete()
+    }
+    return entries.size
+  }
+
+  private fun executePurgePlan(plan: TrashPurgePlan): Int {
+    val purged = if (plan.stagedDir != null) {
+      try {
+        val count = plan.stagedCount ?: readTrashEntriesFrom(plan.stagedDir).size
+        if (!directoryDeleter(plan.stagedDir)) {
+          logcat(LogPriority.WARN) { "Trash staging directory cleanup incomplete: ${plan.stagedDir.name}" }
+        }
+        count + plan.fallbackPurged
+      } finally {
+        activePurgingDirs.remove(plan.stagedDir.name)
+      }
+    } else {
+      plan.fallbackPurged
+    }
+    sweepStalePurgingDirectories()
+    return purged
+  }
+
+  private fun sweepStalePurgingDirectories() {
+    val trashDir = rootProvider.trashDirectory
+    val parent = trashDir.parentFile ?: return
+    val prefix = "${trashDir.name}$PURGING_DIR_MARKER"
+    val staleDirs = parent.listFiles { file ->
+      file.isDirectory && file.name.startsWith(prefix) && file.name !in activePurgingDirs
+    }.orEmpty()
+    for (dir in staleDirs) {
+      if (!directoryDeleter(dir)) {
+        logcat(LogPriority.WARN) { "Stale trash staging directory cleanup incomplete: ${dir.name}" }
+      }
+    }
+  }
+
   private fun findLatestTrashEntry(id: DocumentId): TrashEntry? =
     readAllTrashEntries()
       .filter { it.document.id == id }
       .maxByOrNull { it.document.trashedAtEpochMillis }
 
-  private fun readAllTrashEntries(): List<TrashEntry> {
-    val trashDir = rootProvider.trashDirectory
+  private fun readAllTrashEntries(): List<TrashEntry> = readTrashEntriesFrom(rootProvider.trashDirectory)
+
+  private fun readTrashEntriesFrom(trashDir: File): List<TrashEntry> {
     if (!trashDir.isDirectory) return emptyList()
     val metaFiles = trashDir.listFiles { _, name -> name.endsWith(META_SUFFIX) }.orEmpty()
     val entries = mutableListOf<TrashEntry>()
@@ -637,6 +786,8 @@ internal constructor(
 
   private data class TrashEntry(val metaFile: File, val payloadFile: File, val document: TrashedDocument)
 
+  private data class TrashPurgePlan(val stagedDir: File?, val fallbackPurged: Int, val stagedCount: Int? = null)
+
   private companion object {
     val DEFAULT_NORMALIZED_EXCLUSIONS: Set<String> =
       FileStorageRepository.DEFAULT_EXCLUDED_RELATIVE_DIRS
@@ -645,6 +796,7 @@ internal constructor(
         .toSet()
     const val META_SUFFIX = ".meta"
     const val PAYLOAD_SUFFIX = ".bin"
+    const val PURGING_DIR_MARKER = ".purging-"
     const val KEY_ENTRY_ID = "entryId"
     const val KEY_RELATIVE_PATH = "relativePath"
     const val KEY_TRASHED_AT = "trashedAt"

@@ -4,6 +4,8 @@ import com.google.common.truth.Truth.assertThat
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentType
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -406,5 +408,101 @@ class FileStorageRepositoryTest {
     assertThat(rescanned.map { it.id.relativePath }).containsExactly("Documents/renamed.pdf")
     assertThat(ioRepo.hasFreshScanSnapshot).isTrue()
     assertThat(walkCount.get()).isEqualTo(2)
+  }
+
+  @Test
+  fun emptyTrash_atomicallyDetachesTrashDirBeforeRecursiveDeletionAndIgnoresClockSkew(): Unit = runBlocking {
+    val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
+    val first = File(docsDir, "first.pdf").apply { writeText("one") }
+    val second = File(docsDir, "future.pdf").apply { writeText("two") }
+    val folder = File(storageRoot, "Archive").apply { mkdirs() }
+    File(folder, "inside.txt").writeText("nested")
+
+    val deleteStarted = CountDownLatch(1)
+    val allowDelete = CountDownLatch(1)
+    val quarantineRepo = DefaultFileStorageRepository(
+      rootProvider = object : StorageRootProvider {
+        override val externalStorageRoot: File = storageRoot
+        override val trashDirectory: File = trashDir
+      },
+      fileHasher = FileHasher(),
+      imageFingerprinter = object : ImageFingerprinter {
+        override fun fingerprint(file: File): ImageFingerprint? = null
+      },
+      ioContext = Dispatchers.IO,
+      directoryDeleter = { dir ->
+        deleteStarted.countDown()
+        check(allowDelete.await(5, TimeUnit.SECONDS)) { "Timed out waiting to finish purging dir" }
+        dir.deleteRecursively()
+      },
+    )
+
+    quarantineRepo.trashDocument(DocumentId("Documents/first.pdf"), nowEpochMillis = 1_000L)
+    quarantineRepo.trashDocument(DocumentId("Documents/future.pdf"), nowEpochMillis = 9_999_999_999_999L)
+    quarantineRepo.trashDocument(DocumentId("Archive"), nowEpochMillis = 2_000L)
+    assertThat(quarantineRepo.listTrashedDocuments()).hasSize(3)
+    assertThat(first.exists()).isFalse()
+    assertThat(second.exists()).isFalse()
+
+    val duringPurge = File(docsDir, "during_purge.txt").apply { writeText("keep me") }
+    try {
+      val purgeJob = async(Dispatchers.IO) { quarantineRepo.emptyTrash() }
+      assertThat(deleteStarted.await(5, TimeUnit.SECONDS)).isTrue()
+
+      assertThat(quarantineRepo.listTrashedDocuments()).isEmpty()
+      val scannedPaths = quarantineRepo.scanDocuments().map { it.id.relativePath }
+      assertThat(scannedPaths.any { ".purging-" in it }).isFalse()
+
+      quarantineRepo.trashDocument(DocumentId("Documents/during_purge.txt"), nowEpochMillis = 5_000L)
+      assertThat(quarantineRepo.listTrashedDocuments().map { it.id })
+        .containsExactly(DocumentId("Documents/during_purge.txt"))
+
+      allowDelete.countDown()
+      assertThat(purgeJob.await()).isEqualTo(3)
+    } finally {
+      allowDelete.countDown()
+    }
+
+    val leftoverStaging = storageRoot.listFiles { file -> file.name.contains(".purging-") }.orEmpty()
+    assertThat(leftoverStaging).isEmpty()
+    assertThat(quarantineRepo.restoreDocument(DocumentId("Documents/during_purge.txt"))).isTrue()
+    assertThat(duringPurge.readText()).isEqualTo("keep me")
+  }
+
+  @Test
+  fun emptyTrash_andPurgeExpiredTrash_sweepCrashLeftoverPurgingDirectories(): Unit = runBlocking {
+    trashDir.mkdirs()
+    val staleOne = File(storageRoot, ".semantic_file_manager_trash.purging-stale1").apply { mkdirs() }
+    File(staleOne, "leftover.bin").writeText("old1")
+    assertThat(repository.emptyTrash()).isEqualTo(0)
+    assertThat(staleOne.exists()).isFalse()
+
+    val staleTwo = File(storageRoot, ".semantic_file_manager_trash.purging-stale2").apply { mkdirs() }
+    File(staleTwo, "leftover.bin").writeText("old2")
+    assertThat(repository.purgeExpiredTrash(nowEpochMillis = 10_000L, retentionMillis = 1_000L)).isEqualTo(0)
+    assertThat(staleTwo.exists()).isFalse()
+  }
+
+  @Test
+  fun emptyTrash_fallsBackToInPlaceDeletionWhenDirectoryRenameFails(): Unit = runBlocking {
+    val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
+    File(docsDir, "single.txt").writeText("fallback")
+    val noRenameRepo = DefaultFileStorageRepository(
+      rootProvider = object : StorageRootProvider {
+        override val externalStorageRoot: File = storageRoot
+        override val trashDirectory: File = trashDir
+      },
+      fileHasher = FileHasher(),
+      imageFingerprinter = object : ImageFingerprinter {
+        override fun fingerprint(file: File): ImageFingerprint? = null
+      },
+      ioContext = Dispatchers.Unconfined,
+      fileRenamer = { _, _ -> false },
+    )
+
+    noRenameRepo.trashDocument(DocumentId("Documents/single.txt"), nowEpochMillis = 1_000L)
+    assertThat(noRenameRepo.listTrashedDocuments()).hasSize(1)
+    assertThat(noRenameRepo.emptyTrash()).isEqualTo(1)
+    assertThat(noRenameRepo.listTrashedDocuments()).isEmpty()
   }
 }

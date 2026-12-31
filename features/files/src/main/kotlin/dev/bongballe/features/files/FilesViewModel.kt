@@ -40,6 +40,7 @@ import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.CoroutineContext
 import kotlin.time.TimeSource
@@ -154,12 +155,15 @@ class FilesViewModel internal constructor(
   private val watchedFolderPickerDirectory = MutableStateFlow<DirectoryWatchTarget?>(null)
   private val folderPickerWatchActive = AtomicBoolean(false)
   private val pendingScanRefreshOnLensExit = AtomicBoolean(false)
+  private val inFlightTrashMutations = AtomicInteger(0)
+  private val trashMutationEpoch = AtomicLong(0L)
 
   private var lastIndexProgress: IndexProgress = IndexProgress.Idle
   private var currentDirectoryJob: Job? = null
   private var scannedBucketsJob: Job? = null
   private var hydrationJob: Job? = null
   private var trashJob: Job? = null
+  private var emptyTrashJob: Job? = null
   private var reclaimableJob: Job? = null
   private var folderPickerJob: Job? = null
 
@@ -1266,7 +1270,7 @@ class FilesViewModel internal constructor(
     currentDirectoryJob?.cancel()
     scannedBucketsJob?.cancel()
     hydrationJob?.cancel()
-    trashJob?.cancel()
+    beginTrashMutation()
 
     _uiState.update { it.copy(selectedPaths = it.selectedPaths - targetPaths) }
     val previouslyHidden = sources.value.mutations.hiddenDocumentFilter()
@@ -1287,85 +1291,90 @@ class FilesViewModel internal constructor(
     }
 
     viewModelScope.launch {
-      val outcome = appScope.async {
-        withContext(ioDispatcher) {
-          val trashedDocs = mutableListOf<TrashedDocument>()
-          val failedIds = mutableListOf<DocumentId>()
-          for (item in eligible) {
-            val docId = item.documentId ?: continue
-            try {
-              trashedDocs.add(fileStorage.trashDocument(docId, now))
-            } catch (e: CancellationException) {
-              throw e
-            } catch (e: IOException) {
-              failedIds.add(docId)
-              logcat(LogPriority.WARN) { "Trash failed for ${docId.relativePath}: ${e.asLog()}" }
-            } catch (e: SecurityException) {
-              failedIds.add(docId)
-              logcat(LogPriority.WARN) { "Trash denied for ${docId.relativePath}: ${e.asLog()}" }
+      val outcome = try {
+        val result = appScope.async {
+          withContext(ioDispatcher) {
+            val trashedDocs = mutableListOf<TrashedDocument>()
+            val failedIds = mutableListOf<DocumentId>()
+            for (item in eligible) {
+              val docId = item.documentId ?: continue
+              try {
+                trashedDocs.add(fileStorage.trashDocument(docId, now))
+              } catch (e: CancellationException) {
+                throw e
+              } catch (e: IOException) {
+                failedIds.add(docId)
+                logcat(LogPriority.WARN) { "Trash failed for ${docId.relativePath}: ${e.asLog()}" }
+              } catch (e: SecurityException) {
+                failedIds.add(docId)
+                logcat(LogPriority.WARN) { "Trash denied for ${docId.relativePath}: ${e.asLog()}" }
+              }
             }
-          }
-          val trashedIdSet = trashedDocs.mapTo(HashSet()) { it.id }
-          val resolvedInsights = mutableListOf<InsightId>()
-          if (insightToResolve != null) {
-            val (insightId, allMemberIds) = insightToResolve
-            val remainingCount = allMemberIds.count { it !in trashedIdSet && !previouslyHidden(it) }
-            if (allMemberIds.size >= 2 && trashedIdSet.isNotEmpty() && remainingCount <= 1) {
-              insightRepository.updateStatus(insightId, InsightStatus.DONE)
-              resolvedInsights.add(insightId)
-              onResolveInsights(resolvedInsights)
+            val trashedIdSet = trashedDocs.mapTo(HashSet()) { it.id }
+            val resolvedInsights = mutableListOf<InsightId>()
+            if (insightToResolve != null) {
+              val (insightId, allMemberIds) = insightToResolve
+              val remainingCount = allMemberIds.count { it !in trashedIdSet && !previouslyHidden(it) }
+              if (allMemberIds.size >= 2 && trashedIdSet.isNotEmpty() && remainingCount <= 1) {
+                insightRepository.updateStatus(insightId, InsightStatus.DONE)
+                resolvedInsights.add(insightId)
+                onResolveInsights(resolvedInsights)
+              }
             }
+            logcat(LogPriority.INFO) {
+              "Batch trash committed: requested=${eligible.size}, trashed=${trashedDocs.size}, " +
+                "failed=${failedIds.size}, resolvedInsights=${resolvedInsights.size}"
+            }
+            TrashBatchOutcome(
+              trashedDocs = trashedDocs,
+              failedIds = failedIds.toSet(),
+              resolvedInsightIds = resolvedInsights,
+            )
           }
-          logcat(LogPriority.INFO) {
-            "Batch trash committed: requested=${eligible.size}, trashed=${trashedDocs.size}, " +
-              "failed=${failedIds.size}, resolvedInsights=${resolvedInsights.size}"
-          }
-          TrashBatchOutcome(
-            trashedDocs = trashedDocs,
-            failedIds = failedIds.toSet(),
-            resolvedInsightIds = resolvedInsights,
-          )
-        }
-      }.await()
+        }.await()
 
-      val succeededIds = outcome.trashedDocs.mapTo(HashSet()) { it.id }
-      val succeededDirPrefixes = outcome.trashedDocs
-        .filter { it.isDirectory }
-        .mapTo(HashSet()) { "${it.id.relativePath}/" }
-      val succeededPaths = eligible
-        .filter { it.documentId in succeededIds }
-        .mapTo(HashSet()) { it.relativePath }
-      val commitNow = clockMillis()
+        val succeededIds = result.trashedDocs.mapTo(HashSet()) { it.id }
+        val succeededDirPrefixes = result.trashedDocs
+          .filter { it.isDirectory }
+          .mapTo(HashSet()) { "${it.id.relativePath}/" }
+        val succeededPaths = eligible
+          .filter { it.documentId in succeededIds }
+          .mapTo(HashSet()) { it.relativePath }
+        val commitNow = clockMillis()
 
-      sources.update { src ->
-        val remainingOps = src.mutations.pendingTrashOps - opId
-        if (succeededIds.isEmpty()) {
-          src.copy(
-            mutations = src.mutations.copy(pendingTrashOps = remainingOps),
-            nowEpochMillis = commitNow,
-          )
-        } else {
-          val nextDocs = src.scanned.rawDocs.filterNot { doc ->
-            doc.id in succeededIds ||
-              succeededDirPrefixes.any { prefix -> doc.id.relativePath.startsWith(prefix) }
+        sources.update { src ->
+          val remainingOps = src.mutations.pendingTrashOps - opId
+          if (succeededIds.isEmpty()) {
+            src.copy(
+              mutations = src.mutations.copy(pendingTrashOps = remainingOps),
+              nowEpochMillis = commitNow,
+            )
+          } else {
+            val nextDocs = src.scanned.rawDocs.filterNot { doc ->
+              doc.id in succeededIds ||
+                succeededDirPrefixes.any { prefix -> doc.id.relativePath.startsWith(prefix) }
+            }
+            val nextFolders = src.directory.rawFolders.filterNot { item ->
+              isRemovedByTrash(item, succeededIds, succeededPaths, succeededDirPrefixes)
+            }
+            val nextFiles = src.directory.rawFiles.filterNot { item ->
+              isRemovedByTrash(item, succeededIds, succeededPaths, succeededDirPrefixes)
+            }
+            val nextDiskTrashed = result.trashedDocs + src.mutations.diskTrashed.filterNot { it.id in succeededIds }
+            src.copy(
+              directory = src.directory.copy(rawFolders = nextFolders, rawFiles = nextFiles),
+              scanned = src.scanned.copy(rawDocs = nextDocs),
+              mutations = src.mutations.copy(
+                diskTrashed = nextDiskTrashed,
+                pendingTrashOps = remainingOps,
+              ),
+              nowEpochMillis = commitNow,
+            )
           }
-          val nextFolders = src.directory.rawFolders.filterNot { item ->
-            isRemovedByTrash(item, succeededIds, succeededPaths, succeededDirPrefixes)
-          }
-          val nextFiles = src.directory.rawFiles.filterNot { item ->
-            isRemovedByTrash(item, succeededIds, succeededPaths, succeededDirPrefixes)
-          }
-          val nextDiskTrashed = outcome.trashedDocs + src.mutations.diskTrashed.filterNot { it.id in succeededIds }
-          src.copy(
-            directory = src.directory.copy(rawFolders = nextFolders, rawFiles = nextFiles),
-            scanned = src.scanned.copy(rawDocs = nextDocs),
-            mutations = src.mutations.copy(
-              diskTrashed = nextDiskTrashed,
-              pendingTrashOps = remainingOps,
-            ),
-            nowEpochMillis = commitNow,
-          )
         }
+        result
+      } finally {
+        endTrashMutation()
       }
 
       if (outcome.trashedDocs.isNotEmpty()) {
@@ -1411,7 +1420,7 @@ class FilesViewModel internal constructor(
     val hadInFlightScan = scannedBucketsJob?.isActive == true
     scannedBucketsJob?.cancel()
     hydrationJob?.cancel()
-    trashJob?.cancel()
+    beginTrashMutation()
     sources.update { src ->
       val nextPurgedIds = src.mutations.purgedDocIds.filterNotTo(HashSet()) { id ->
         id in targetIds || restoredDirPrefixes.any { prefix -> id.relativePath.startsWith(prefix) }
@@ -1428,77 +1437,82 @@ class FilesViewModel internal constructor(
     }
 
     viewModelScope.launch {
-      val restoredIds = appScope.async {
-        withContext(ioDispatcher) {
-          val restored = mutableListOf<DocumentId>()
-          for ((docId, _) in items) {
-            if (fileStorage.restoreDocument(docId)) {
-              restored.add(docId)
-            } else {
-              logcat(LogPriority.WARN) { "Restore failed: path=${docId.relativePath}" }
+      val (restoredIds, needsDirectoryOrPartialRescan) = try {
+        val result = appScope.async {
+          withContext(ioDispatcher) {
+            val restored = mutableListOf<DocumentId>()
+            for ((docId, _) in items) {
+              if (fileStorage.restoreDocument(docId)) {
+                restored.add(docId)
+              } else {
+                logcat(LogPriority.WARN) { "Restore failed: path=${docId.relativePath}" }
+              }
             }
-          }
-          if (restored.isNotEmpty()) {
-            for (insightId in resolvedInsightIds) {
-              insightRepository.updateStatus(insightId, InsightStatus.SEEN)
+            if (restored.isNotEmpty()) {
+              for (insightId in resolvedInsightIds) {
+                insightRepository.updateStatus(insightId, InsightStatus.SEEN)
+              }
             }
+            logcat(LogPriority.INFO) {
+              "Batch restore committed: requested=${items.size}, restored=${restored.size}, " +
+                "reopenedInsights=${if (restored.isNotEmpty()) resolvedInsightIds.size else 0}"
+            }
+            restored
           }
-          logcat(LogPriority.INFO) {
-            "Batch restore committed: requested=${items.size}, restored=${restored.size}, " +
-              "reopenedInsights=${if (restored.isNotEmpty()) resolvedInsightIds.size else 0}"
-          }
-          restored
-        }
-      }.await()
+        }.await()
 
-      val (restoredDocs, restoredDirectory) = if (restoredIds.isNotEmpty()) {
-        withContext(ioDispatcher) {
-          val docs = mutableListOf<DocumentMetadata>()
-          var sawDirectory = false
-          for (docId in restoredIds) {
-            val file = fileStorage.resolveFile(docId)
-            when {
-              file.isDirectory -> sawDirectory = true
-              file.isFile -> docs.add(
-                DocumentMetadata(
-                  id = docId,
-                  displayName = file.name,
-                  type = DocumentTypeResolver.resolve(file.name),
-                  sizeBytes = file.length().coerceAtLeast(0L),
-                  lastModifiedEpochMillis = file.lastModified(),
-                  extractionStatus = ExtractionStatus.PENDING,
-                ),
-              )
+        val (restoredDocs, restoredDirectory) = if (result.isNotEmpty()) {
+          withContext(ioDispatcher) {
+            val docs = mutableListOf<DocumentMetadata>()
+            var sawDirectory = false
+            for (docId in result) {
+              val file = fileStorage.resolveFile(docId)
+              when {
+                file.isDirectory -> sawDirectory = true
+                file.isFile -> docs.add(
+                  DocumentMetadata(
+                    id = docId,
+                    displayName = file.name,
+                    type = DocumentTypeResolver.resolve(file.name),
+                    sizeBytes = file.length().coerceAtLeast(0L),
+                    lastModifiedEpochMillis = file.lastModified(),
+                    extractionStatus = ExtractionStatus.PENDING,
+                  ),
+                )
+              }
             }
+            docs to sawDirectory
           }
-          docs to sawDirectory
+        } else {
+          emptyList<DocumentMetadata>() to false
         }
-      } else {
-        emptyList<DocumentMetadata>() to false
-      }
 
-      val restoredIdSet = restoredIds.toSet()
-      val restoredDocIds = restoredDocs.mapTo(HashSet()) { it.id }
-      val commitNow = clockMillis()
-      sources.update { src ->
-        val nextDiskTrashed = if (restoredIdSet.isEmpty()) {
-          src.mutations.diskTrashed
-        } else {
-          src.mutations.diskTrashed.filterNot { it.id in restoredIdSet }
+        val restoredIdSet = result.toSet()
+        val restoredDocIds = restoredDocs.mapTo(HashSet()) { it.id }
+        val commitNow = clockMillis()
+        sources.update { src ->
+          val nextDiskTrashed = if (restoredIdSet.isEmpty()) {
+            src.mutations.diskTrashed
+          } else {
+            src.mutations.diskTrashed.filterNot { it.id in restoredIdSet }
+          }
+          val nextDocs = if (restoredDocs.isEmpty()) {
+            src.scanned.rawDocs
+          } else {
+            src.scanned.rawDocs.filterNot { it.id in restoredDocIds } + restoredDocs
+          }
+          src.copy(
+            scanned = src.scanned.copy(rawDocs = nextDocs),
+            mutations = src.mutations.copy(
+              diskTrashed = nextDiskTrashed,
+              pendingRestoreOps = src.mutations.pendingRestoreOps - opId,
+            ),
+            nowEpochMillis = commitNow,
+          )
         }
-        val nextDocs = if (restoredDocs.isEmpty()) {
-          src.scanned.rawDocs
-        } else {
-          src.scanned.rawDocs.filterNot { it.id in restoredDocIds } + restoredDocs
-        }
-        src.copy(
-          scanned = src.scanned.copy(rawDocs = nextDocs),
-          mutations = src.mutations.copy(
-            diskTrashed = nextDiskTrashed,
-            pendingRestoreOps = src.mutations.pendingRestoreOps - opId,
-          ),
-          nowEpochMillis = commitNow,
-        )
+        result to (restoredDirectory || result.size < items.size)
+      } finally {
+        endTrashMutation()
       }
 
       val message = when {
@@ -1513,7 +1527,6 @@ class FilesViewModel internal constructor(
       loadCurrentDirectory()
       loadTrash()
       loadReclaimableBytes()
-      val needsDirectoryOrPartialRescan = restoredDirectory || restoredIds.size < items.size
       if (hadInFlightScan || !sources.value.scanned.hasLoadedFromDisk || needsDirectoryOrPartialRescan) {
         loadScannedBuckets(forceRefresh = needsDirectoryOrPartialRescan)
       }
@@ -1535,15 +1548,23 @@ class FilesViewModel internal constructor(
   }
 
   fun confirmEmptyTrash() {
-    val uiTrashed = _uiState.value.trashedItems.map { it.document }
-    val allTrashed = uiTrashed + sources.value.mutations.diskTrashed
+    _uiState.update { it.copy(showEmptyTrashDialog = false) }
+    val currentMutations = sources.value.mutations
+    if (emptyTrashJob?.isActive == true &&
+      currentMutations.diskTrashed.isEmpty() &&
+      currentMutations.pendingTrashOps.isEmpty()
+    ) {
+      return
+    }
+    val allTrashed = currentMutations.diskTrashed +
+      currentMutations.pendingTrashOps.values.flatMap { op -> op.optimisticEntries.values.map { it.document } } +
+      _uiState.value.trashedItems.map { it.document }
     val purgedIds = allTrashed.mapTo(HashSet()) { it.id }
     val purgedPrefixes = allTrashed
       .filter { it.isDirectory }
       .mapTo(HashSet()) { "${it.id.relativePath}/" }
     val now = clockMillis()
-    trashJob?.cancel()
-    _uiState.update { it.copy(showEmptyTrashDialog = false) }
+    beginTrashMutation()
     sources.update { src ->
       src.copy(
         mutations = src.mutations.copy(
@@ -1554,14 +1575,18 @@ class FilesViewModel internal constructor(
         nowEpochMillis = now,
       )
     }
-    viewModelScope.launch {
-      val removedCount = appScope.async {
-        withContext(ioDispatcher) {
-          val count = fileStorage.purgeExpiredTrash(nowEpochMillis = now, retentionMillis = 0L)
-          logcat(LogPriority.INFO) { "Empty Trash committed: purged=$count" }
-          count
-        }
-      }.await()
+    emptyTrashJob = viewModelScope.launch {
+      val removedCount = try {
+        appScope.async {
+          withContext(ioDispatcher) {
+            val count = fileStorage.emptyTrash()
+            logcat(LogPriority.INFO) { "Empty Trash committed: purged=$count" }
+            count
+          }
+        }.await()
+      } finally {
+        endTrashMutation()
+      }
       showMessage(if (removedCount == 1) "Deleted 1 item" else "Deleted $removedCount items")
       loadTrash()
       loadCurrentDirectory()
@@ -1784,12 +1809,29 @@ class FilesViewModel internal constructor(
     return job
   }
 
+  private fun beginTrashMutation() {
+    inFlightTrashMutations.incrementAndGet()
+    trashMutationEpoch.incrementAndGet()
+    trashJob?.cancel()
+  }
+
+  private fun endTrashMutation() {
+    trashMutationEpoch.incrementAndGet()
+    inFlightTrashMutations.decrementAndGet()
+  }
+
   private fun loadTrash(): Job {
     trashJob?.cancel()
     val job = viewModelScope.launch {
+      if (inFlightTrashMutations.get() > 0) return@launch
+      val readEpoch = trashMutationEpoch.get()
+      if (inFlightTrashMutations.get() > 0) return@launch
       val startMark = TimeSource.Monotonic.markNow()
       val (rawTrashed, trashDirExists) = withContext(ioDispatcher) {
         fileStorage.listTrashedDocuments() to storageRootProvider.trashDirectory.isDirectory
+      }
+      if (inFlightTrashMutations.get() > 0 || trashMutationEpoch.get() != readEpoch) {
+        return@launch
       }
       val now = clockMillis()
       logcat(LogPriority.DEBUG) {
