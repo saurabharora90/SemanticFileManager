@@ -17,6 +17,7 @@ data class InsightDeepLink(
   val notificationId: Int? = null,
   val calendarTitle: String? = null,
   val calendarDueDateIso: String? = null,
+  val calendarDescription: String? = null,
 )
 
 object InsightDeepLinkCodec {
@@ -25,6 +26,7 @@ object InsightDeepLinkCodec {
   const val EXTRA_NOTIFICATION_ID = "dev.bongballe.semanticfilemanager.extra.NOTIFICATION_ID"
   const val EXTRA_CALENDAR_TITLE = "dev.bongballe.semanticfilemanager.extra.CALENDAR_TITLE"
   const val EXTRA_CALENDAR_DUE_DATE_ISO = "dev.bongballe.semanticfilemanager.extra.CALENDAR_DUE_DATE_ISO"
+  const val EXTRA_CALENDAR_DESCRIPTION = "dev.bongballe.semanticfilemanager.extra.CALENDAR_DESCRIPTION"
   const val ACTION_DISMISS_INSIGHTS = "dev.bongballe.semanticfilemanager.action.DISMISS_INSIGHTS"
   const val EXTRA_DISMISS_INSIGHT_IDS = "dev.bongballe.semanticfilemanager.extra.DISMISS_INSIGHT_IDS"
 
@@ -36,6 +38,7 @@ object InsightDeepLinkCodec {
       deepLink.notificationId?.let { putExtra(EXTRA_NOTIFICATION_ID, it) }
       deepLink.calendarTitle?.let { putExtra(EXTRA_CALENDAR_TITLE, it) }
       deepLink.calendarDueDateIso?.let { putExtra(EXTRA_CALENDAR_DUE_DATE_ISO, it) }
+      deepLink.calendarDescription?.takeIf { it.isNotBlank() }?.let { putExtra(EXTRA_CALENDAR_DESCRIPTION, it) }
     }
 
   fun fromIntent(intent: Intent?): InsightDeepLink? {
@@ -49,12 +52,14 @@ object InsightDeepLinkCodec {
     }
     val calendarTitle = intent.getStringExtra(EXTRA_CALENDAR_TITLE)?.takeIf { it.isNotBlank() }
     val calendarDueDateIso = intent.getStringExtra(EXTRA_CALENDAR_DUE_DATE_ISO)?.takeIf { it.isNotBlank() }
+    val calendarDescription = intent.getStringExtra(EXTRA_CALENDAR_DESCRIPTION)?.takeIf { it.isNotBlank() }
     return InsightDeepLink(
       target = target,
       insightId = insightId,
       notificationId = notificationId,
       calendarTitle = calendarTitle,
       calendarDueDateIso = calendarDueDateIso,
+      calendarDescription = calendarDescription,
     )
   }
 
@@ -64,6 +69,7 @@ object InsightDeepLinkCodec {
     intent?.removeExtra(EXTRA_NOTIFICATION_ID)
     intent?.removeExtra(EXTRA_CALENDAR_TITLE)
     intent?.removeExtra(EXTRA_CALENDAR_DUE_DATE_ISO)
+    intent?.removeExtra(EXTRA_CALENDAR_DESCRIPTION)
   }
 
   fun createDismissBroadcastIntent(context: Context, insightIds: List<InsightId>): Intent =

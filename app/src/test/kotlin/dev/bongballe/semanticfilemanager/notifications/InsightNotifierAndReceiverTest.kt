@@ -7,9 +7,11 @@ import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.os.Looper
+import android.provider.CalendarContract
 import com.google.common.truth.Truth.assertThat
 import dev.bongballe.data.index.InsightRepository
 import dev.bongballe.data.preferences.UserPreferencesRepository
+import dev.bongballe.libs.base.buildAddToCalendarIntent
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.DocumentType
@@ -144,9 +146,8 @@ class InsightNotifierAndReceiverTest {
     assertThat(deadlineDeepLink).isEqualTo(
       InsightDeepLink(InsightDeepLinkTarget.NOW, deadline.id.value, notificationId = deadlineNotifId),
     )
-    val calendarActionDeepLink = InsightDeepLinkCodec.fromIntent(
-      shadowOf(deadlineNotif.actions.single().actionIntent).savedIntent,
-    )
+    val calendarActionIntent = shadowOf(deadlineNotif.actions.single().actionIntent).savedIntent
+    val calendarActionDeepLink = InsightDeepLinkCodec.fromIntent(calendarActionIntent)
     assertThat(calendarActionDeepLink).isEqualTo(
       InsightDeepLink(
         target = InsightDeepLinkTarget.ADD_DEADLINE_TO_CALENDAR,
@@ -154,8 +155,11 @@ class InsightNotifierAndReceiverTest {
         notificationId = deadlineNotifId,
         calendarTitle = "Sign lease",
         calendarDueDateIso = dueDateIso,
+        calendarDescription = "Sign soon",
       ),
     )
+    InsightDeepLinkCodec.clearExtras(calendarActionIntent)
+    assertThat(calendarActionIntent.hasExtra(InsightDeepLinkCodec.EXTRA_CALENDAR_DESCRIPTION)).isFalse()
 
     val dupNotifId = InsightNotificationPlanner.duplicateNotificationId(duplicate.id)
     val dupNotif = shadowOf(notificationManager).getNotification(dupNotifId)
@@ -171,6 +175,38 @@ class InsightNotifierAndReceiverTest {
 
     notifier.cancelNotifications(listOf(deadline.id, duplicate.id))
     assertThat(shadowOf(notificationManager).allNotifications).isEmpty()
+  }
+
+  @Test
+  fun buildAddToCalendarIntent_setsDescriptionOnlyWhenNonBlank() {
+    val dueDateIso = today.plusDays(4).toString()
+    val withDescription = checkNotNull(
+      buildAddToCalendarIntent(
+        title = "Pay electric bill",
+        dueDateIso = dueDateIso,
+        description = "Amount due \$84.20",
+      ),
+    )
+    assertThat(withDescription.getStringExtra(CalendarContract.Events.DESCRIPTION))
+      .isEqualTo("Amount due \$84.20")
+
+    val withNull = checkNotNull(
+      buildAddToCalendarIntent(
+        title = "Pay electric bill",
+        dueDateIso = dueDateIso,
+        description = null,
+      ),
+    )
+    assertThat(withNull.hasExtra(CalendarContract.Events.DESCRIPTION)).isFalse()
+
+    val withBlank = checkNotNull(
+      buildAddToCalendarIntent(
+        title = "Pay electric bill",
+        dueDateIso = dueDateIso,
+        description = "   ",
+      ),
+    )
+    assertThat(withBlank.hasExtra(CalendarContract.Events.DESCRIPTION)).isFalse()
   }
 
   @Test

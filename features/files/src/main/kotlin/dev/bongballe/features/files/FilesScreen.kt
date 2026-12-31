@@ -72,6 +72,8 @@ import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.bongballe.libs.base.openAddToCalendar
 import dev.bongballe.libs.design.SfmChipRow
@@ -115,6 +117,10 @@ fun FilesScreen(
   val latestOnSuppressBottomChromeChange by rememberUpdatedState(onSuppressBottomChromeChange)
   val latestOnConsumePendingNavigation by rememberUpdatedState(onConsumePendingNavigation)
   var lastReselectTick by remember { mutableIntStateOf(reselectTick) }
+
+  LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+    viewModel.refreshCurrentDate()
+  }
 
   LaunchedEffect(reselectTick) {
     if (reselectTick != lastReselectTick) {

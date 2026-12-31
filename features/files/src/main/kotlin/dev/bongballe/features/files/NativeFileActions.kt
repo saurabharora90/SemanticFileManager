@@ -12,7 +12,6 @@ import logcat.LogPriority
 import logcat.asLog
 import logcat.logcat
 import dev.bongballe.libs.base.buildOpenFileIntent as baseBuildOpenFileIntent
-import dev.bongballe.libs.base.openAddToCalendar as baseOpenAddToCalendar
 import dev.bongballe.libs.base.openFileNatively as baseOpenFileNatively
 import dev.bongballe.libs.base.resolveMimeType as baseResolveMimeType
 
@@ -95,9 +94,6 @@ suspend fun shareFilesNatively(
     false
   }
 }
-
-fun openAddToCalendar(context: Context, title: String, dueDateIso: String): Boolean =
-  baseOpenAddToCalendar(context, title, dueDateIso)
 
 internal fun buildOpenFileIntent(
   uri: Uri,

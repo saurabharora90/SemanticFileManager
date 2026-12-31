@@ -290,7 +290,12 @@ class MainActivity(
                       val title = deepLink.calendarTitle
                       val dueDateIso = deepLink.calendarDueDateIso
                       if (title != null && dueDateIso != null) {
-                        val opened = openAddToCalendar(context, title, dueDateIso)
+                        val opened = openAddToCalendar(
+                          context = context,
+                          title = title,
+                          dueDateIso = dueDateIso,
+                          description = deepLink.calendarDescription,
+                        )
                         if (opened && deepLink.insightId != null) {
                           insightDismissHandler.markDone(InsightId(deepLink.insightId))
                         }

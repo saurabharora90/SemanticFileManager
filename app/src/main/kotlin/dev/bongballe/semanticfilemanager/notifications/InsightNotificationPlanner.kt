@@ -29,6 +29,7 @@ internal sealed interface PlannedNotification {
     override val body: String,
     val dueDateIso: String,
     val calendarTitle: String,
+    val calendarDescription: String? = null,
   ) : PlannedNotification {
     override val notificationId: Int = InsightNotificationPlanner.deadlineNotificationId(insightId)
     override val channelId: String = InsightNotificationPlanner.CHANNEL_DEADLINES
@@ -144,6 +145,7 @@ internal object InsightNotificationPlanner {
           body = "$relative · $fileName",
           dueDateIso = deadline.dueDateIso,
           calendarTitle = deadline.title,
+          calendarDescription = deadline.contextSnippet.takeIf { it.isNotBlank() },
         )
       }
     } else {

@@ -2359,6 +2359,85 @@ class FilesViewModelTest {
   }
 
   @Test
+  fun refreshCurrentDate_expiresStaleBadgesDossierDeadlinesAndOpenSheetAcrossMidnight() {
+    val docA = File(storageRoot, "Download/RolloverA.pdf").apply {
+      parentFile?.mkdirs()
+      writeText("rollover a")
+    }
+    val docB = File(storageRoot, "Download/RolloverB.pdf").apply {
+      parentFile?.mkdirs()
+      writeText("rollover b")
+    }
+    val idA = DocumentId("Download/RolloverA.pdf")
+    val idB = DocumentId("Download/RolloverB.pdf")
+    val zoneId = java.time.ZoneId.systemDefault()
+    val day0 = java.time.Instant.ofEpochMilli(nowMillis).atZone(zoneId).toLocalDate()
+    val day1 = day0.plusDays(1)
+    val day2 = day0.plusDays(2)
+    var currentNowMillis = nowMillis
+
+    val deadlineDay0 = Insight.Deadline(
+      id = InsightId("dl-day0"),
+      status = InsightStatus.NEW,
+      documentIds = listOf(idA),
+      createdAtEpochMillis = nowMillis - 2_000L,
+      title = "Due day zero",
+      dueDateIso = day0.toString(),
+      contextSnippet = "Pay by midnight",
+    )
+    val deadlineDay1 = Insight.Deadline(
+      id = InsightId("dl-day1"),
+      status = InsightStatus.NEW,
+      documentIds = listOf(idB),
+      createdAtEpochMillis = nowMillis - 1_000L,
+      title = "Due day one",
+      dueDateIso = day1.toString(),
+      contextSnippet = "Pay tomorrow",
+    )
+    fakeInsights.insightsFlow.value = listOf(deadlineDay0)
+    fakeDossiers.dossiersFlow.value = listOf(
+      Dossier(id = "dos-rollover", name = "Bills", documentIds = listOf(idA, idB)),
+    )
+
+    val vm = createViewModel(clockMillis = { currentNowMillis })
+    vm.navigateToDirectory(docA.parentFile!!)
+    settle()
+
+    val itemA = vm.uiState.value.files.first { it.name == docA.name }
+    assertThat(itemA.badge).isEqualTo(FileBadge(InsightId("dl-day0"), "Due today", FileBadgeKind.DEADLINE))
+    assertThat(vm.uiState.value.dossiers.single().deadline?.dueDateIso).isEqualTo(day0.toString())
+
+    vm.openInsightSheet(itemA)
+    assertThat(vm.uiState.value.activeInsightSheet).isInstanceOf(ActiveFileInsightSheet.Deadline::class.java)
+
+    // Advance across midnight to day 1 and call refreshCurrentDate (ON_RESUME path).
+    currentNowMillis = day1.atStartOfDay(zoneId).toInstant().toEpochMilli()
+    vm.refreshCurrentDate()
+    settle()
+
+    assertThat(vm.uiState.value.activeInsightSheet).isNull()
+    assertThat(vm.uiState.value.files.first { it.name == docA.name }.badge).isNull()
+    assertThat(vm.uiState.value.dossiers.single().deadline).isNull()
+
+    // Seed day 1 deadline while on day 1, then cross midnight to day 2 without ON_RESUME refresh.
+    fakeInsights.insightsFlow.value = listOf(deadlineDay1)
+    settle()
+    val staleItemB = vm.uiState.value.files.first { it.name == docB.name }
+    assertThat(staleItemB.badge).isEqualTo(FileBadge(InsightId("dl-day1"), "Due today", FileBadgeKind.DEADLINE))
+    assertThat(vm.uiState.value.dossiers.single().deadline?.dueDateIso).isEqualTo(day1.toString())
+
+    currentNowMillis = day2.atStartOfDay(zoneId).toInstant().toEpochMilli()
+    vm.openInsightSheet(staleItemB)
+    settle()
+
+    assertThat(vm.uiState.value.activeInsightSheet).isNull()
+    assertThat((vm.uiState.value.snackbarEvent as FilesSnackbarEvent.Message).text)
+      .isEqualTo("Insight is no longer active")
+    assertThat(vm.uiState.value.files.first { it.name == docB.name }.badge).isNull()
+    assertThat(vm.uiState.value.dossiers.single().deadline).isNull()
+  }
+
+  @Test
   fun selectType_rapidDeselectAndReselectWithConstantClockRepopulatesTypeFiles() {
     val workerExecutor = Executors.newSingleThreadExecutor { runnable ->
       Thread(runnable, "sfm-select-type-seq-test")

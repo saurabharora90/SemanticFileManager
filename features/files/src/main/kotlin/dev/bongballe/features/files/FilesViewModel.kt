@@ -218,9 +218,30 @@ class FilesViewModel internal constructor(
         projection.folderSizes,
         projection.hasLoadedFromDisk,
       )
-      val nextActiveInsightSheet = state.activeInsightSheet?.takeIf { sheet ->
-        sources.value.semantic.insights.any {
+      val zoneId = ZoneId.systemDefault()
+      val projectionToday = Instant.ofEpochMilli(projection.nowEpochMillis).atZone(zoneId).toLocalDate()
+      val nextActiveInsightSheet = state.activeInsightSheet?.let { sheet ->
+        val isStillActive = sources.value.semantic.insights.any {
           it.id == sheet.insightId && it.status != InsightStatus.DONE && it.status != InsightStatus.DISMISSED
+        }
+        when (sheet) {
+          is ActiveFileInsightSheet.Deadline -> {
+            if (!isStillActive || !isUpcomingDeadline(sheet.dueDateIso, projectionToday)) {
+              null
+            } else {
+              val updatedRelative = formatRelativeDuePhrase(
+                dueDateIso = sheet.dueDateIso,
+                nowEpochMillis = projection.nowEpochMillis,
+                zoneId = zoneId,
+              ) ?: sheet.dueDateIso
+              if (updatedRelative == sheet.relativeDuePhrase) {
+                sheet
+              } else {
+                sheet.copy(relativeDuePhrase = updatedRelative)
+              }
+            }
+          }
+          is ActiveFileInsightSheet.Duplicate -> sheet.takeIf { isStillActive }
         }
       }
       val candidate = state.copy(
@@ -852,6 +873,16 @@ class FilesViewModel internal constructor(
     }
   }
 
+  fun refreshCurrentDate() {
+    val now = clockMillis()
+    val zoneId = ZoneId.systemDefault()
+    val newDay = Instant.ofEpochMilli(now).atZone(zoneId).toLocalDate()
+    sources.update { src ->
+      val currentDay = Instant.ofEpochMilli(src.nowEpochMillis).atZone(zoneId).toLocalDate()
+      if (currentDay == newDay) src else src.copy(nowEpochMillis = now)
+    }
+  }
+
   fun openActionSheet(item: FileEntryItem) {
     _uiState.update { it.copy(actionSheetItem = item, selectedPaths = emptySet()) }
   }
@@ -878,6 +909,7 @@ class FilesViewModel internal constructor(
         val zoneId = ZoneId.systemDefault()
         val today = Instant.ofEpochMilli(now).atZone(zoneId).toLocalDate()
         if (!isUpcomingDeadline(insight.dueDateIso, today)) {
+          refreshCurrentDate()
           showMessage("Insight is no longer active")
           return
         }
