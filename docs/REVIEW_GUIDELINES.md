@@ -10,9 +10,22 @@ than surface-level style nits.
 
 - **Prioritize what actually matters.** Spend review budget on correctness, data loss, concurrency
   hazards, architectural drift, privacy guarantees, and mobile resource limits.
-- **Skip theoretical edge cases that do not happen in practice.** Do not block PRs on contrived
-  failure modes or defensive boilerplate that adds complexity without protecting against realistic
-  Android runtime behavior.
+- **Verify real-world reachability before flagging an edge case.** Do not audit a method or state
+  transition in isolation from its call graph. Before raising a race, cancellation flaw, or
+  failure mode, trace the real production callers, owning `CoroutineScope`s, UI interaction timing
+  (for example, millisecond local operations versus multi-step confirmation dialogs), and any
+  downstream self-healing paths. Skip contrived failure modes or scenarios that require multiple
+  independent faults to coincide, and do not ask for defensive boilerplate that adds complexity
+  without protecting against realistic Android runtime behavior.
+- **Calibrate severity to likelihood and impact, not worst-case possibility.** Reserve high or
+  blocking severity for defects that can realistically affect users, corrupt or lose data, violate
+  privacy constraints, or leave new production code paths untested. If a real but narrow-window
+  bug has a trivial, zero-complexity fix (such as reordering two lines), frame it candidly as a
+  minor cleanup rather than inflating it to a blocker; if guarding against a low-probability case
+  adds non-trivial state or machinery, drop it.
+- **Ground suggestions in repository conventions first.** Check [AGENTS.MD](../AGENTS.MD) and these
+  guidelines before proposing alternative primitives or patterns so review feedback never recommends
+  approaches the codebase intentionally avoids.
 - **Take a clear technical stance.** When a PR introduces an architectural tradeoff or diverges
   from the docs, evaluate it from first principles against the product goals and recommend a
   concrete direction instead of punting the decision back without a point of view.
