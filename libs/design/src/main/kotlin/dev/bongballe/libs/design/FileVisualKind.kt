@@ -79,5 +79,11 @@ enum class FileVisualKind(val supportsThumbnailPreview: Boolean, val isDocumentP
         }
       }
     }
+
+    /** Returns true when the file is a raster image format decoded inline by Coil. */
+    fun isInlineImage(
+      fileName: String,
+      documentType: DocumentType = DocumentType.OTHER,
+    ): Boolean = resolve(fileName, documentType) == IMAGE
   }
 }

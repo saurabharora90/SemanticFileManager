@@ -5,11 +5,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
+import dev.bongballe.libs.design.SfmImageViewerItem
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentType
 import dev.bongballe.libs.model.IndexProgress
@@ -257,5 +259,45 @@ class NowUiTest {
 
     composeTestRule.onNodeWithText("Explore files").assertDoesNotExist()
     composeTestRule.onNodeWithText("Sign apartment lease").assertIsDisplayed()
+  }
+
+  @Test
+  fun imageViewer_displaysAndDismisses() {
+    var uiState by mutableStateOf(
+      NowUiState(
+        loaded = true,
+        imageViewer = NowImageViewerState(
+          items = listOf(
+            SfmImageViewerItem(
+              key = "DCIM/notice.jpg",
+              file = null,
+              displayName = "notice.jpg",
+              subtitle = "400 KB · Camera",
+            ),
+          ),
+          initialKey = "DCIM/notice.jpg",
+        ),
+      ),
+    )
+
+    composeTestRule.setContentWithTheme {
+      NowScreenContent(
+        uiState = uiState,
+        onOpenSettings = {},
+        onScanPhotosNow = {},
+        onAddDeadlineToCalendar = {},
+        onOpenDocument = {},
+        onDismissDeadline = {},
+        onReviewCleanup = {},
+        onOpenDossier = {},
+        onSeeAllDossiers = {},
+        onDismissImageViewer = { uiState = uiState.copy(imageViewer = null) },
+      )
+    }
+
+    composeTestRule.onNodeWithText("notice.jpg").assertIsDisplayed()
+    composeTestRule.onNodeWithContentDescription("Close").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("notice.jpg").assertDoesNotExist()
   }
 }

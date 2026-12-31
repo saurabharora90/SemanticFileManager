@@ -5,18 +5,26 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
+import dev.bongballe.libs.design.SfmImageViewerDefaults
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentType
 import dev.bongballe.libs.model.DuplicateKind
@@ -49,7 +57,8 @@ class CleanupUiTest {
         onSelectFilter = { selectedFilter = it },
         onToggleDuplicateMember = { _, _ -> },
         onToggleLargeFile = {},
-        onOpenDocument = {},
+        onOpenDuplicateMember = { _, _ -> },
+        onOpenLargeFile = {},
         onIgnoreDuplicateGroup = { ignored = it },
         onTrashDuplicateGroup = { trashedGroup = it },
         onMoveSelectedLargeFilesToTrash = {},
@@ -83,7 +92,8 @@ class CleanupUiTest {
         onSelectFilter = {},
         onToggleDuplicateMember = { _, _ -> },
         onToggleLargeFile = {},
-        onOpenDocument = {},
+        onOpenDuplicateMember = { _, _ -> },
+        onOpenLargeFile = {},
         onIgnoreDuplicateGroup = {},
         onTrashDuplicateGroup = {},
         onMoveSelectedLargeFilesToTrash = { movedLarge++ },
@@ -115,7 +125,8 @@ class CleanupUiTest {
         onSelectFilter = {},
         onToggleDuplicateMember = { _, _ -> },
         onToggleLargeFile = {},
-        onOpenDocument = {},
+        onOpenDuplicateMember = { _, _ -> },
+        onOpenLargeFile = {},
         onIgnoreDuplicateGroup = {},
         onTrashDuplicateGroup = {},
         onMoveSelectedLargeFilesToTrash = { moveClicks++ },
@@ -187,7 +198,8 @@ class CleanupUiTest {
         onSelectFilter = {},
         onToggleDuplicateMember = { _, _ -> },
         onToggleLargeFile = {},
-        onOpenDocument = {},
+        onOpenDuplicateMember = { _, _ -> },
+        onOpenLargeFile = {},
         onIgnoreDuplicateGroup = {},
         onTrashDuplicateGroup = {},
         onMoveSelectedLargeFilesToTrash = {},
@@ -253,7 +265,8 @@ class CleanupUiTest {
         onSelectFilter = {},
         onToggleDuplicateMember = { _, _ -> },
         onToggleLargeFile = {},
-        onOpenDocument = {},
+        onOpenDuplicateMember = { _, _ -> },
+        onOpenLargeFile = {},
         onIgnoreDuplicateGroup = {},
         onTrashDuplicateGroup = {},
         onMoveSelectedLargeFilesToTrash = {},
@@ -283,7 +296,8 @@ class CleanupUiTest {
         onSelectFilter = {},
         onToggleDuplicateMember = { insightId, docId -> toggledMembers.add(insightId to docId) },
         onToggleLargeFile = { docId -> toggledLarge.add(docId) },
-        onOpenDocument = { docId -> openedDocs.add(docId) },
+        onOpenDuplicateMember = { _, docId -> openedDocs.add(docId) },
+        onOpenLargeFile = { docId -> openedDocs.add(docId) },
         onIgnoreDuplicateGroup = {},
         onTrashDuplicateGroup = {},
         onMoveSelectedLargeFilesToTrash = {},
@@ -319,6 +333,73 @@ class CleanupUiTest {
 
     composeTestRule.onNodeWithText("Conference_2025.mp4").performClick()
     assertThat(toggledLarge).containsExactly(DocumentId("Download/Conference_2025.mp4"))
+  }
+
+  @Test
+  fun cleanupScreen_duplicateImageViewerScopesAndSyncsBackToCard() {
+    var uiState by mutableStateOf(samplePopulatedState().copy(activeFilter = CleanupFilter.Similar))
+    val toggleMember: (InsightId, DocumentId) -> Unit = { insightId, docId ->
+      uiState = uiState.copy(
+        duplicateGroups = uiState.duplicateGroups.map { group ->
+          if (group.insightId != insightId) {
+            group
+          } else {
+            group.copy(
+              members = group.members.map { member ->
+                if (member.documentId == docId) {
+                  member.copy(isSelectedForTrash = !member.isSelectedForTrash)
+                } else {
+                  member
+                }
+              },
+            )
+          }
+        },
+      )
+    }
+
+    composeTestRule.setContentWithTheme {
+      CleanupScreenContent(
+        uiState = uiState,
+        onBack = {},
+        onSelectFilter = {},
+        onToggleDuplicateMember = toggleMember,
+        onToggleLargeFile = {},
+        onOpenDuplicateMember = { insightId, docId ->
+          uiState = uiState.copy(imageViewerTarget = CleanupImageViewerTarget.DuplicateGroup(insightId, docId))
+        },
+        onOpenLargeFile = {},
+        onDismissImageViewer = { uiState = uiState.copy(imageViewerTarget = null) },
+        onIgnoreDuplicateGroup = {},
+        onTrashDuplicateGroup = {},
+        onMoveSelectedLargeFilesToTrash = {},
+      )
+    }
+
+    composeTestRule.onNodeWithContentDescription("Open receipt_store_highres.png").performClick()
+    composeTestRule.waitForIdle()
+
+    // Scoped strictly to the 2 images in the Similar card.
+    composeTestRule.onAllNodesWithText("receipt_store_highres.png").assertCountEquals(2)
+    composeTestRule.onNodeWithText("1 of 2", substring = true).assertIsDisplayed()
+    composeTestRule.onNode(hasText("Keep") and isToggleable()).assertIsOff().performClick()
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNode(hasText("Selected for Trash") and isToggleable()).assertIsOn()
+    composeTestRule.onAllNodesWithText("All copies will move to Trash").assertCountEquals(2)
+
+    composeTestRule.onNodeWithTag(SfmImageViewerDefaults.PAGER_TEST_TAG).performTouchInput { swipeLeft() }
+    composeTestRule.waitForIdle()
+    composeTestRule.onAllNodesWithText("receipt_store_lowres.jpg").assertCountEquals(2)
+    composeTestRule.onNodeWithText("2 of 2", substring = true).assertIsDisplayed()
+    composeTestRule.onNode(hasText("Selected for Trash") and isToggleable()).assertIsOn()
+
+    composeTestRule.onNodeWithContentDescription("Close").performClick()
+    composeTestRule.waitForIdle()
+
+    // Synced back to the underlying duplicate card.
+    composeTestRule.onNodeWithText("All copies will move to Trash").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Move all 2 copies to Trash", substring = true).assertIsDisplayed()
   }
 
   companion object {

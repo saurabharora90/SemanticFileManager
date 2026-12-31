@@ -48,6 +48,15 @@ class FileThumbnailAndVisualKindTest {
     assertThat(FileVisualKind.resolve("unknown.bin")).isEqualTo(FileVisualKind.OTHER)
     assertThat(FileVisualKind.resolve("noext", DocumentType.PDF)).isEqualTo(FileVisualKind.PDF)
     assertThat(FileVisualKind.resolve("noext", DocumentType.MARKDOWN)).isEqualTo(FileVisualKind.TEXT)
+    assertThat(FileVisualKind.isInlineImage("photo.JPG")).isTrue()
+    assertThat(FileVisualKind.isInlineImage("diagram.webp")).isTrue()
+    assertThat(FileVisualKind.isInlineImage("scan.heic")).isTrue()
+    assertThat(FileVisualKind.isInlineImage("anim.gif")).isTrue()
+    assertThat(FileVisualKind.isInlineImage("noext", DocumentType.IMAGE)).isTrue()
+    assertThat(FileVisualKind.isInlineImage("vector.svg")).isFalse()
+    assertThat(FileVisualKind.isInlineImage("sensor.raw")).isFalse()
+    assertThat(FileVisualKind.isInlineImage("report.pdf", DocumentType.PDF)).isFalse()
+    assertThat(FileVisualKind.isInlineImage("clip.mp4")).isFalse()
   }
 
   @Test

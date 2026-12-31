@@ -24,17 +24,21 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -42,6 +46,7 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
@@ -57,9 +62,14 @@ import com.google.common.truth.Truth.assertWithMessage
 import dev.bongballe.libs.design.FilePreviewKeyer
 import dev.bongballe.libs.design.FilePreviewRequest
 import dev.bongballe.libs.design.FileThumbnailFetcher
+import dev.bongballe.libs.design.FileVisualKind
+import dev.bongballe.libs.design.SfmImageViewerDefaults
+import dev.bongballe.libs.design.SfmImageViewerItem
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentType
+import dev.bongballe.libs.model.DuplicateKind
 import dev.bongballe.libs.model.IndexProgress
+import dev.bongballe.libs.model.InsightId
 import dev.bongballe.libs.screenshot.setContentWithTheme
 import dev.bongballe.libs.theme.SemanticFileManagerTheme
 import java.io.File
@@ -697,6 +707,275 @@ class FilesUiTest {
 
     assertThat(focusIds).containsExactly(duplicateSheet.insightId.value)
     composeTestRule.onNodeWithText("Open Review & clean").assertDoesNotExist()
+  }
+
+  @Test
+  fun filesContent_duplicateSheetImageViewerSyncsBackToSheet() {
+    val imgKeepId = DocumentId("Documents/photo_keep.jpg")
+    val imgCopyId = DocumentId("WhatsApp/photo_copy.jpg")
+    val dupSheet = ActiveFileInsightSheet.Duplicate(
+      insightId = InsightId("dup:images"),
+      kind = DuplicateKind.NEAR,
+      title = "Similar files · 2 files",
+      rationale = "Visually similar photos",
+      members = listOf(
+        DuplicateSheetMember(
+          documentId = imgKeepId,
+          displayName = "photo_keep.jpg",
+          type = DocumentType.IMAGE,
+          sizeBytes = 2_000_000L,
+          sourceLabel = "Documents",
+          isSelectedForTrash = false,
+          isSuggestedKeep = true,
+        ),
+        DuplicateSheetMember(
+          documentId = imgCopyId,
+          displayName = "photo_copy.jpg",
+          type = DocumentType.IMAGE,
+          sizeBytes = 1_500_000L,
+          sourceLabel = "WhatsApp",
+          isSelectedForTrash = true,
+          isSuggestedKeep = false,
+        ),
+      ),
+    )
+    var state by mutableStateOf(sampleFilesUiState().copy(activeInsightSheet = dupSheet))
+
+    composeTestRule.setContentWithTheme {
+      FilesContent(
+        state = state,
+        contentPadding = PaddingValues(0.dp),
+        snackbarHostState = remember { SnackbarHostState() },
+        onOpenSettings = {},
+        onLensSelect = {},
+        onToggleViewMode = {},
+        onSortSelect = {},
+        onBreadcrumbClick = {},
+        onNavigateUp = {},
+        onFolderClick = {},
+        onFileClick = {},
+        onItemLongClick = {},
+        onMoreClick = {},
+        onClearSelection = {},
+        onToggleSelectAll = {},
+        onBatchShare = {},
+        onBatchMove = {},
+        onBatchCopy = {},
+        onBatchTrash = {},
+        onTypeSelect = {},
+        onReviewReclaimable = {},
+        onDossierClick = {},
+        onDossierBack = {},
+        onDossierTogglePin = {},
+        onDossierRenameClick = {},
+        onDossierFilterSelect = {},
+        onDossierAddToCalendar = {},
+        onAskAboutDossier = {},
+        onEmptyTrashRequest = {},
+        onRestoreTrash = {},
+        onDismissActionSheet = {},
+        onSheetShareClean = {},
+        onSheetShare = {},
+        onSheetRename = {},
+        onSheetMove = {},
+        onSheetCopy = {},
+        onSheetAddToDossier = {},
+        onSheetRemoveFromDossier = {},
+        onSheetDetails = {},
+        onSheetTrash = {},
+        onDismissInsightSheet = { state = state.copy(activeInsightSheet = null, imageViewer = null) },
+        onInsightOpenDocument = { docId ->
+          state = state.copy(
+            imageViewer = FilesImageViewerState.DuplicateSheet(dupSheet.insightId, docId.relativePath),
+          )
+        },
+        onInsightToggleDuplicateMember = { docId ->
+          val current = state.activeInsightSheet as ActiveFileInsightSheet.Duplicate
+          state = state.copy(
+            activeInsightSheet = current.copy(
+              members = current.members.map { member ->
+                if (member.documentId == docId) {
+                  member.copy(isSelectedForTrash = !member.isSelectedForTrash)
+                } else {
+                  member
+                }
+              },
+            ),
+          )
+        },
+        onDismissImageViewer = { state = state.copy(imageViewer = null) },
+        onRenameConfirm = { _, _ -> },
+        onRenameDismiss = {},
+        onDetailsDismiss = {},
+        onAddToExistingDossier = { _, _ -> },
+        onCreateDossierWithItem = { _, _ -> },
+        onAddToDossierDismiss = {},
+        onRenameDossierConfirm = { _, _ -> },
+        onRenameDossierDismiss = {},
+        onPickerNavigateUp = {},
+        onPickerOpenFolder = {},
+        onPickerConfirm = {},
+        onPickerDismiss = {},
+        onEmptyTrashConfirm = {},
+        onEmptyTrashDismiss = {},
+      )
+    }
+
+    composeTestRule.onNodeWithContentDescription("Open photo_keep.jpg").performClick()
+    composeTestRule.waitForIdle()
+
+    // Pager opens cleanly above the modal bottom sheet.
+    composeTestRule.onNodeWithText("1 of 2", substring = true).assertIsDisplayed()
+    composeTestRule.onNode(hasText("Keep") and isToggleable()).assertIsOff().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNode(hasText("Selected for Trash") and isToggleable()).assertIsOn()
+    composeTestRule.onAllNodesWithText("All copies will move to Trash").assertCountEquals(2)
+
+    composeTestRule.onNodeWithTag(SfmImageViewerDefaults.PAGER_TEST_TAG).performTouchInput { swipeLeft() }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("2 of 2", substring = true).assertIsDisplayed()
+    composeTestRule.onNode(hasText("Selected for Trash") and isToggleable()).assertIsOn()
+
+    composeTestRule.onNodeWithContentDescription("Close").performClick()
+    composeTestRule.waitForIdle()
+
+    // Underlying duplicate sheet stays open and reflects the synced selection.
+    composeTestRule.onNodeWithText("Open Review & clean").assertIsDisplayed()
+    composeTestRule.onNodeWithText("All copies will move to Trash").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Move all 2 copies to Trash", substring = true).assertIsDisplayed()
+  }
+
+  @Test
+  fun filesContent_folderImageOpensPagerAndSwipesBetweenImages() {
+    val img1 = FileEntryItem(
+      file = File("/storage/emulated/0/Pictures/One.jpg"),
+      documentId = DocumentId("Pictures/One.jpg"),
+      name = "One.jpg",
+      isDirectory = false,
+      documentType = DocumentType.IMAGE,
+      sizeBytes = 1_000_000L,
+      childCount = null,
+      lastModifiedEpochMillis = 1_767_000_000_000L,
+      parentLabel = "Pictures",
+      relativePath = "Pictures/One.jpg",
+    )
+    val doc = FileEntryItem(
+      file = File("/storage/emulated/0/Pictures/Notes.pdf"),
+      documentId = DocumentId("Pictures/Notes.pdf"),
+      name = "Notes.pdf",
+      isDirectory = false,
+      documentType = DocumentType.PDF,
+      sizeBytes = 500_000L,
+      childCount = null,
+      lastModifiedEpochMillis = 1_767_000_000_000L,
+      parentLabel = "Pictures",
+      relativePath = "Pictures/Notes.pdf",
+    )
+    val img2 = FileEntryItem(
+      file = File("/storage/emulated/0/Pictures/Two.png"),
+      documentId = DocumentId("Pictures/Two.png"),
+      name = "Two.png",
+      isDirectory = false,
+      documentType = DocumentType.IMAGE,
+      sizeBytes = 2_000_000L,
+      childCount = null,
+      lastModifiedEpochMillis = 1_767_000_000_000L,
+      parentLabel = "Pictures",
+      relativePath = "Pictures/Two.png",
+    )
+    var state by mutableStateOf(
+      sampleFilesUiState().copy(
+        folders = emptyList(),
+        files = listOf(img1, doc, img2),
+      ),
+    )
+
+    composeTestRule.setContentWithTheme {
+      FilesContent(
+        state = state,
+        contentPadding = PaddingValues(0.dp),
+        snackbarHostState = remember { SnackbarHostState() },
+        onOpenSettings = {},
+        onLensSelect = {},
+        onToggleViewMode = {},
+        onSortSelect = {},
+        onBreadcrumbClick = {},
+        onNavigateUp = {},
+        onFolderClick = {},
+        onFileClick = { file ->
+          val images = state.files
+            .filter { FileVisualKind.isInlineImage(it.name, it.documentType) }
+            .map {
+              SfmImageViewerItem(
+                key = it.relativePath,
+                file = null,
+                displayName = it.name,
+                subtitle = formatByteSize(it.sizeBytes ?: 0L),
+              )
+            }
+          state = state.copy(imageViewer = FilesImageViewerState.Collection(images, file.relativePath))
+        },
+        onItemLongClick = {},
+        onMoreClick = {},
+        onClearSelection = {},
+        onToggleSelectAll = {},
+        onBatchShare = {},
+        onBatchMove = {},
+        onBatchCopy = {},
+        onBatchTrash = {},
+        onTypeSelect = {},
+        onReviewReclaimable = {},
+        onDossierClick = {},
+        onDossierBack = {},
+        onDossierTogglePin = {},
+        onDossierRenameClick = {},
+        onDossierFilterSelect = {},
+        onDossierAddToCalendar = {},
+        onAskAboutDossier = {},
+        onEmptyTrashRequest = {},
+        onRestoreTrash = {},
+        onDismissActionSheet = {},
+        onSheetShareClean = {},
+        onSheetShare = {},
+        onSheetRename = {},
+        onSheetMove = {},
+        onSheetCopy = {},
+        onSheetAddToDossier = {},
+        onSheetRemoveFromDossier = {},
+        onSheetDetails = {},
+        onSheetTrash = {},
+        onDismissImageViewer = { state = state.copy(imageViewer = null) },
+        onRenameConfirm = { _, _ -> },
+        onRenameDismiss = {},
+        onDetailsDismiss = {},
+        onAddToExistingDossier = { _, _ -> },
+        onCreateDossierWithItem = { _, _ -> },
+        onAddToDossierDismiss = {},
+        onRenameDossierConfirm = { _, _ -> },
+        onRenameDossierDismiss = {},
+        onPickerNavigateUp = {},
+        onPickerOpenFolder = {},
+        onPickerConfirm = {},
+        onPickerDismiss = {},
+        onEmptyTrashConfirm = {},
+        onEmptyTrashDismiss = {},
+      )
+    }
+
+    composeTestRule.onNodeWithText("One.jpg").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("1 of 2", substring = true).assertIsDisplayed()
+    composeTestRule.onNodeWithText("Keep").assertDoesNotExist()
+    composeTestRule.onNodeWithText("Selected for Trash").assertDoesNotExist()
+
+    composeTestRule.onNodeWithTag(SfmImageViewerDefaults.PAGER_TEST_TAG).performTouchInput { swipeLeft() }
+    composeTestRule.waitForIdle()
+    composeTestRule.onAllNodesWithText("Two.png").assertCountEquals(2)
+    composeTestRule.onNodeWithText("2 of 2", substring = true).assertIsDisplayed()
+
+    composeTestRule.onNodeWithContentDescription("Close").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("Notes.pdf").assertIsDisplayed()
   }
 
   @Test

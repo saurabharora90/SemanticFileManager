@@ -51,6 +51,8 @@ import dev.bongballe.libs.design.SfmEmptyStateCard
 import dev.bongballe.libs.design.SfmFilterChip
 import dev.bongballe.libs.design.SfmFilterChipDefaults
 import dev.bongballe.libs.design.SfmGroupedCardDefaults
+import dev.bongballe.libs.design.SfmImageViewerDefaults
+import dev.bongballe.libs.design.SfmImageViewerDialog
 import dev.bongballe.libs.design.SfmNestedScaffold
 import dev.bongballe.libs.design.SfmSectionHeader
 import dev.bongballe.libs.design.SfmSectionHeaderDefaults
@@ -108,6 +110,15 @@ fun CleanupScreen(
     }
   }
 
+  val openExternally: (DocumentId) -> Unit = { docId ->
+    actionScope.launch {
+      val opened = openFileNatively(context, viewModel.resolveFile(docId), viewModel.ioContext)
+      if (!opened) {
+        viewModel.showMessage("No app available to open this file.")
+      }
+    }
+  }
+
   CleanupScreenContent(
     uiState = uiState,
     snackbarHostState = snackbarHostState,
@@ -115,14 +126,18 @@ fun CleanupScreen(
     onSelectFilter = viewModel::selectFilter,
     onToggleDuplicateMember = viewModel::toggleDuplicateMemberForTrash,
     onToggleLargeFile = viewModel::toggleLargeFileForTrash,
-    onOpenDocument = { docId ->
-      actionScope.launch {
-        val opened = openFileNatively(context, viewModel.resolveFile(docId), viewModel.ioContext)
-        if (!opened) {
-          viewModel.showMessage("No app available to open this file.")
-        }
+    onOpenDuplicateMember = { insightId, docId ->
+      if (!viewModel.tryOpenDuplicateImageViewer(insightId, docId)) {
+        openExternally(docId)
       }
     },
+    onOpenLargeFile = { docId ->
+      if (!viewModel.tryOpenLargeFileImageViewer(docId)) {
+        openExternally(docId)
+      }
+    },
+    onDismissImageViewer = viewModel::dismissImageViewer,
+    onOpenExternalDocument = openExternally,
     onIgnoreDuplicateGroup = { insightId ->
       viewModel.ignoreDuplicateGroup(insightId, onResolveInsights)
     },
@@ -141,11 +156,14 @@ internal fun CleanupScreenContent(
   onSelectFilter: (CleanupFilter) -> Unit,
   onToggleDuplicateMember: (InsightId, DocumentId) -> Unit,
   onToggleLargeFile: (DocumentId) -> Unit,
-  onOpenDocument: (DocumentId) -> Unit,
+  onOpenDuplicateMember: (InsightId, DocumentId) -> Unit,
+  onOpenLargeFile: (DocumentId) -> Unit,
   onIgnoreDuplicateGroup: (InsightId) -> Unit,
   onTrashDuplicateGroup: (InsightId) -> Unit,
   onMoveSelectedLargeFilesToTrash: () -> Unit,
   modifier: Modifier = Modifier,
+  onDismissImageViewer: () -> Unit = {},
+  onOpenExternalDocument: (DocumentId) -> Unit = {},
   snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
 ) {
   val colors = MaterialTheme.colorScheme
@@ -328,7 +346,7 @@ internal fun CleanupScreenContent(
           CleanupDuplicateGroupCard(
             group = group,
             onToggleMember = { member -> onToggleDuplicateMember(group.insightId, member.documentId) },
-            onOpenMember = { member -> onOpenDocument(member.documentId) },
+            onOpenMember = { member -> onOpenDuplicateMember(group.insightId, member.documentId) },
             onIgnoreGroup = { onIgnoreDuplicateGroup(group.insightId) },
             onTrashGroup = { onTrashDuplicateGroup(group.insightId) },
             context = context,
@@ -368,7 +386,7 @@ internal fun CleanupScreenContent(
               nowEpochMillis = uiState.nowEpochMillis,
               shape = SfmGroupedCardDefaults.itemShape(index, uiState.visibleLargeFiles.size),
               onToggle = { onToggleLargeFile(item.documentId) },
-              onOpen = { onOpenDocument(item.documentId) },
+              onOpen = { onOpenLargeFile(item.documentId) },
               enabled = !uiState.isBusyLargeTrash,
               context = context,
               isPreview = isPreview,
@@ -385,6 +403,29 @@ internal fun CleanupScreenContent(
         }
       }
     }
+  }
+
+  uiState.resolvedImageViewer?.let { viewer ->
+    SfmImageViewerDialog(
+      items = viewer.items,
+      initialKey = viewer.initialKey,
+      onDismissRequest = onDismissImageViewer,
+      onToggleSelection = { item ->
+        val docId = DocumentId(item.key)
+        val duplicateInsightId = viewer.duplicateInsightId
+        if (duplicateInsightId != null) {
+          onToggleDuplicateMember(duplicateInsightId, docId)
+        } else {
+          onToggleLargeFile(docId)
+        }
+      },
+      onOpenExternal = { item -> onOpenExternalDocument(DocumentId(item.key)) },
+      selectionNotice = if (viewer.allSelectedForTrash) {
+        { SfmImageViewerDefaults.AllCopiesTrashNotice() }
+      } else {
+        null
+      },
+    )
   }
 }
 

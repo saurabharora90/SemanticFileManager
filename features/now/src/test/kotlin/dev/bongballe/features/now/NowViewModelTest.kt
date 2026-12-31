@@ -555,6 +555,51 @@ class NowViewModelTest {
     assertThat(updatedAlerts["dos-far"]).isTrue()
   }
 
+  @Test
+  fun imageViewer_opensDeadlineImageRejectsPdfAndSurvivesFeedEmissions() {
+    val pdf = metadata("Documents/lease.pdf", "lease.pdf", 900_000L, DocumentType.PDF)
+    val deadlineImg = metadata("DCIM/notice.jpg", "notice.jpg", 400_000L, DocumentType.IMAGE)
+    fakeCatalog.metadataById[pdf.id] = pdf
+    fakeCatalog.metadataById[deadlineImg.id] = deadlineImg
+    fakeInsights.insightsFlow.value = listOf(
+      Insight.Deadline(
+        id = InsightId("deadline:pdf"),
+        status = InsightStatus.NEW,
+        documentIds = listOf(pdf.id),
+        createdAtEpochMillis = 900L,
+        title = "Sign lease",
+        dueDateIso = "2026-11-12",
+        contextSnippet = "Due Nov 12",
+      ),
+      Insight.Deadline(
+        id = InsightId("deadline:img"),
+        status = InsightStatus.NEW,
+        documentIds = listOf(deadlineImg.id),
+        createdAtEpochMillis = 1_000L,
+        title = "Pay parking ticket",
+        dueDateIso = "2026-11-10",
+        contextSnippet = "Due Nov 10",
+      ),
+    )
+
+    val vm = createViewModel()
+    assertThat(vm.tryOpenDeadlineImage(pdf.id)).isFalse()
+    assertThat(vm.uiState.value.imageViewer).isNull()
+
+    assertThat(vm.tryOpenDeadlineImage(deadlineImg.id)).isTrue()
+    val viewer = vm.uiState.value.imageViewer!!
+    assertThat(viewer.items.map { it.key }).containsExactly(deadlineImg.id.relativePath)
+    assertThat(viewer.items.single().displayName).isEqualTo("notice.jpg")
+    assertThat(viewer.items.single().isSelectedForTrash).isNull()
+
+    // Background index progress tick must not dismiss open viewer.
+    fakeIndexer.progressFlow.value = IndexProgress.Indexing(processedCount = 1, totalCount = 5)
+    assertThat(vm.uiState.value.imageViewer).isEqualTo(viewer)
+
+    vm.dismissImageViewer()
+    assertThat(vm.uiState.value.imageViewer).isNull()
+  }
+
   private fun metadata(
     path: String,
     name: String,

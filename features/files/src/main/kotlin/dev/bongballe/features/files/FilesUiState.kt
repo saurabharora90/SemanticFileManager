@@ -1,5 +1,7 @@
 package dev.bongballe.features.files
 
+import dev.bongballe.libs.design.FileVisualKind
+import dev.bongballe.libs.design.SfmImageViewerItem
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentType
 import dev.bongballe.libs.model.DuplicateKind
@@ -182,6 +184,21 @@ sealed interface FilesSnackbarEvent {
   ) : FilesSnackbarEvent
 }
 
+sealed interface FilesImageViewerState {
+  val initialKey: String
+
+  data class Collection(val items: List<SfmImageViewerItem>, override val initialKey: String) : FilesImageViewerState
+
+  data class DuplicateSheet(val insightId: InsightId, override val initialKey: String) : FilesImageViewerState
+}
+
+data class FilesResolvedImageViewer(
+  val items: List<SfmImageViewerItem>,
+  val initialKey: String,
+  val isDuplicateSheet: Boolean,
+  val allSelectedForTrash: Boolean,
+)
+
 data class FilesUiState(
   val activeLens: FilesLens = FilesLens.FOLDERS,
   val viewMode: FilesViewMode = FilesViewMode.GRID,
@@ -207,6 +224,7 @@ data class FilesUiState(
   val indexProgress: IndexProgress = IndexProgress.Idle,
   val actionSheetItem: FileEntryItem? = null,
   val activeInsightSheet: ActiveFileInsightSheet? = null,
+  val imageViewer: FilesImageViewerState? = null,
   val renameTarget: FileEntryItem? = null,
   val detailsTarget: FileEntryItem? = null,
   val addToDossierTarget: FileEntryItem? = null,
@@ -280,6 +298,53 @@ data class FilesUiState(
       activeLens == FilesLens.FOLDERS -> true
       activeLens == FilesLens.TYPES -> selectedType != null
       else -> false
+    }
+
+  val resolvedImageViewer: FilesResolvedImageViewer?
+    get() = when (val viewer = imageViewer) {
+      is FilesImageViewerState.Collection -> {
+        if (viewer.items.isEmpty()) {
+          null
+        } else {
+          FilesResolvedImageViewer(
+            items = viewer.items,
+            initialKey = viewer.initialKey,
+            isDuplicateSheet = false,
+            allSelectedForTrash = false,
+          )
+        }
+      }
+      is FilesImageViewerState.DuplicateSheet -> {
+        val sheet = activeInsightSheet as? ActiveFileInsightSheet.Duplicate
+        if (sheet == null || sheet.insightId != viewer.insightId) {
+          null
+        } else {
+          val imageItems = sheet.members
+            .filter { FileVisualKind.isInlineImage(it.displayName, it.type) }
+            .map { member ->
+              SfmImageViewerItem(
+                key = member.documentId.relativePath,
+                file = member.file,
+                displayName = member.displayName,
+                subtitle = "${formatByteSize(member.sizeBytes)} · ${member.sourceLabel}",
+                lastModifiedEpochMillis = member.lastModifiedEpochMillis,
+                sizeBytes = member.sizeBytes,
+                isSelectedForTrash = member.isSelectedForTrash,
+              )
+            }
+          if (imageItems.isEmpty()) {
+            null
+          } else {
+            FilesResolvedImageViewer(
+              items = imageItems,
+              initialKey = viewer.initialKey,
+              isDuplicateSheet = true,
+              allSelectedForTrash = sheet.allSelectedForTrash,
+            )
+          }
+        }
+      }
+      null -> null
     }
 }
 

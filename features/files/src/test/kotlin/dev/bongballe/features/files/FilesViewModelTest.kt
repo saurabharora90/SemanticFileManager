@@ -1631,6 +1631,158 @@ class FilesViewModelTest {
   }
 
   @Test
+  fun imageViewer_pagesFoldersTypesAndDossiersAndRejectsNonImages() {
+    val galleryDir = File(storageRoot, "Pictures/Gallery").apply { mkdirs() }
+    val alpha = File(galleryDir, "Alpha.jpg").apply { writeText("a") }
+    File(galleryDir, "Doc.pdf").writeText("pdf")
+    val beta = File(galleryDir, "Beta.png").apply { writeText("b") }
+    val gamma = File(galleryDir, "Gamma.webp").apply { writeText("c") }
+    val otherImg = File(storageRoot, "Download/External.jpg").apply {
+      parentFile?.mkdirs()
+      writeText("d")
+    }
+    val dossierId = "dos-trip"
+    fakeDossiers.dossiersFlow.value = listOf(
+      Dossier(
+        id = dossierId,
+        name = "Trip",
+        documentIds = listOf(
+          DocumentId("Pictures/Gallery/Alpha.jpg"),
+          DocumentId("Pictures/Gallery/Doc.pdf"),
+          DocumentId("Download/External.jpg"),
+        ),
+        isPinned = false,
+      ),
+    )
+
+    val vm = createViewModel()
+    vm.setSortOrder(FilesSortOrder.NAME)
+    vm.navigateToDirectory(galleryDir)
+    settle()
+
+    val docItem = vm.uiState.value.files.first { it.name == "Doc.pdf" }
+    val betaItem = vm.uiState.value.files.first { it.name == "Beta.png" }
+    assertThat(vm.tryOpenImageViewerForFile(docItem)).isFalse()
+    assertThat(vm.uiState.value.resolvedImageViewer).isNull()
+
+    // Folder lens: images only, preserving sort order, starting at tapped file.
+    assertThat(vm.tryOpenImageViewerForFile(betaItem)).isTrue()
+    val folderViewer = vm.uiState.value.resolvedImageViewer!!
+    assertThat(folderViewer.isDuplicateSheet).isFalse()
+    assertThat(folderViewer.initialKey).isEqualTo(betaItem.relativePath)
+    assertThat(folderViewer.items.map { it.displayName })
+      .containsExactly(alpha.name, beta.name, gamma.name)
+      .inOrder()
+    assertThat(folderViewer.items.all { it.isSelectedForTrash == null }).isTrue()
+    vm.dismissImageViewer()
+
+    // Types lens: uses typeFiles across folders.
+    vm.selectLens(FilesLens.TYPES)
+    vm.selectType(FileTypeCategory.IMAGES)
+    settle()
+    val externalEntry = vm.uiState.value.typeFiles.first { it.name == otherImg.name }
+    assertThat(vm.tryOpenImageViewerForFile(externalEntry)).isTrue()
+    val typesViewer = vm.uiState.value.resolvedImageViewer!!
+    assertThat(typesViewer.initialKey).isEqualTo(externalEntry.relativePath)
+    assertThat(typesViewer.items.map { it.displayName }).containsAtLeast(
+      alpha.name,
+      beta.name,
+      gamma.name,
+      otherImg.name,
+    )
+    vm.dismissImageViewer()
+
+    // Dossier detail: scoped strictly to active dossier filtered images.
+    vm.openDossier(dossierId)
+    settle()
+    val dossierAlpha = vm.uiState.value.activeDossier!!.files.first { it.name == alpha.name }
+    assertThat(vm.tryOpenImageViewerForFile(dossierAlpha)).isTrue()
+    val dossierViewer = vm.uiState.value.resolvedImageViewer!!
+    assertThat(dossierViewer.items.map { it.displayName }).containsExactly(alpha.name, otherImg.name)
+  }
+
+  @Test
+  fun imageViewer_duplicateSheetSyncsSelectionAutoClosesOnDismissAndHandlesDeadlineImages() {
+    val imgA = File(storageRoot, "Documents/dup_a.jpg").apply {
+      parentFile?.mkdirs()
+      writeText("img1")
+    }
+    val imgB = File(storageRoot, "Download/dup_b.jpg").apply {
+      parentFile?.mkdirs()
+      writeText("img2")
+    }
+    val pdfC = File(storageRoot, "Download/dup_c.pdf").apply {
+      parentFile?.mkdirs()
+      writeText("pdf")
+    }
+    val idA = DocumentId("Documents/dup_a.jpg")
+    val idB = DocumentId("Download/dup_b.jpg")
+    val idC = DocumentId("Download/dup_c.pdf")
+    val deadlineImg = File(storageRoot, "Download/ticket.png").apply { writeText("ticket") }
+    val deadlineImgId = DocumentId("Download/ticket.png")
+    fakeInsights.insightsFlow.value = listOf(
+      Insight.Duplicate(
+        id = InsightId("dup:img-sheet"),
+        status = InsightStatus.NEW,
+        createdAtEpochMillis = nowMillis,
+        group = DuplicateGroup(
+          kind = DuplicateKind.NEAR,
+          suggestedKeepId = idA,
+          members = listOf(
+            DocumentMetadata(idA, imgA.name, DocumentType.IMAGE, imgA.length(), nowMillis),
+            DocumentMetadata(idB, imgB.name, DocumentType.IMAGE, imgB.length(), nowMillis - 1_000L),
+            DocumentMetadata(idC, pdfC.name, DocumentType.PDF, pdfC.length(), nowMillis - 2_000L),
+          ),
+        ),
+      ),
+      Insight.Deadline(
+        id = InsightId("dl:img"),
+        status = InsightStatus.NEW,
+        documentIds = listOf(deadlineImgId),
+        createdAtEpochMillis = nowMillis,
+        title = "Pay fine",
+        dueDateIso = "2027-01-12",
+        contextSnippet = "Due Jan 12",
+      ),
+    )
+
+    val vm = createViewModel()
+    vm.navigateToDirectory(imgB.parentFile!!)
+    settle()
+
+    val itemB = vm.uiState.value.files.first { it.name == imgB.name }
+    vm.openInsightSheet(itemB)
+    assertThat(vm.tryOpenImageViewerForActiveInsight(idC)).isFalse()
+    assertThat(vm.tryOpenImageViewerForActiveInsight(idB)).isTrue()
+
+    val viewer = vm.uiState.value.resolvedImageViewer!!
+    assertThat(viewer.isDuplicateSheet).isTrue()
+    assertThat(viewer.initialKey).isEqualTo(idB.relativePath)
+    assertThat(viewer.items.map { it.key }).containsExactly(idA.relativePath, idB.relativePath).inOrder()
+    assertThat(viewer.items.map { it.isSelectedForTrash }).containsExactly(false, true).inOrder()
+
+    vm.toggleDuplicateSheetMember(idA)
+    val synced = vm.uiState.value.resolvedImageViewer!!
+    assertThat(synced.items.map { it.isSelectedForTrash }).containsExactly(true, true).inOrder()
+    assertThat(synced.allSelectedForTrash).isTrue()
+
+    // Dismissing the underlying duplicate sheet also clears its linked image viewer.
+    vm.dismissInsightSheet()
+    assertThat(vm.uiState.value.imageViewer).isNull()
+    assertThat(vm.uiState.value.resolvedImageViewer).isNull()
+
+    // Deadline sheet opens single image inline.
+    vm.navigateToDirectory(deadlineImg.parentFile!!)
+    settle()
+    val deadlineEntry = vm.uiState.value.files.first { it.name == deadlineImg.name }
+    vm.openInsightSheet(deadlineEntry)
+    assertThat(vm.tryOpenImageViewerForActiveInsight(deadlineImgId)).isTrue()
+    val deadlineViewer = vm.uiState.value.resolvedImageViewer!!
+    assertThat(deadlineViewer.isDuplicateSheet).isFalse()
+    assertThat(deadlineViewer.items.map { it.key }).containsExactly(deadlineImgId.relativePath)
+  }
+
+  @Test
   fun duplicateInsightSheet_excludesTrashedAndPurgedCopiesAndResolvesOnSecondStep() {
     val fileA = File(storageRoot, "Documents/A/Policy.pdf").apply {
       parentFile?.mkdirs()

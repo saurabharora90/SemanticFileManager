@@ -17,6 +17,8 @@ import dev.bongballe.libs.base.isUpcomingDeadline
 import dev.bongballe.libs.base.parseDeadlineDateOrNull
 import dev.bongballe.libs.base.qualifier.WithDispatcherType
 import dev.bongballe.libs.base.qualifier.WithScope
+import dev.bongballe.libs.design.FileVisualKind
+import dev.bongballe.libs.design.SfmImageViewerItem
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.DocumentType
@@ -135,7 +137,10 @@ class NowViewModel internal constructor(
         )
       }.collect { state ->
         _uiState.update { current ->
-          state.copy(snackbarEvent = current.snackbarEvent)
+          state.copy(
+            snackbarEvent = current.snackbarEvent,
+            imageViewer = current.imageViewer,
+          )
         }
       }
     }
@@ -313,6 +318,34 @@ class NowViewModel internal constructor(
   }
 
   fun resolveFile(documentId: DocumentId): File = fileStorage.resolveFile(documentId)
+
+  fun tryOpenDeadlineImage(documentId: DocumentId): Boolean {
+    val state = _uiState.value
+    val deadline = state.deadlines.firstOrNull { it.documentId == documentId } ?: return false
+    if (!FileVisualKind.isInlineImage(deadline.sourceFileName, deadline.sourceType)) return false
+    val item = SfmImageViewerItem(
+      key = documentId.relativePath,
+      file = fileStorage.resolveFile(documentId),
+      displayName = deadline.sourceFileName,
+      subtitle = deriveSourceLabel(documentId.relativePath),
+      lastModifiedEpochMillis = 0L,
+      sizeBytes = 0L,
+      isSelectedForTrash = null,
+    )
+    _uiState.update {
+      it.copy(
+        imageViewer = NowImageViewerState(
+          items = listOf(item),
+          initialKey = documentId.relativePath,
+        ),
+      )
+    }
+    return true
+  }
+
+  fun dismissImageViewer() {
+    _uiState.update { it.copy(imageViewer = null) }
+  }
 
   fun showMessage(text: String) {
     val event = NowSnackbarEvent(id = snackbarIds.getAndIncrement(), text = text)
