@@ -38,6 +38,7 @@ import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.createBitmap
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import coil3.ImageLoader
 import coil3.request.CachePolicy
@@ -214,7 +215,7 @@ class SfmImageViewerTest {
   fun buildImageViewerRequest_boundsSizeDisablesDiskCacheAndLoadsRealPng(): Unit = runBlocking {
     val context = RuntimeEnvironment.getApplication()
     val pngFile = File(tempDir, "sample.png")
-    val bitmap = Bitmap.createBitmap(64, 48, Bitmap.Config.ARGB_8888).apply {
+    val bitmap = createBitmap(64, 48).apply {
       eraseColor(AndroidColor.rgb(46, 125, 91))
     }
     pngFile.outputStream().use { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, out) }
@@ -249,7 +250,7 @@ class SfmImageViewerTest {
   @Test
   fun defaultZoomableImagePage_rendersRealPngWithoutError() {
     val pngFile = File(tempDir, "ui_sample.png")
-    val bitmap = Bitmap.createBitmap(80, 60, Bitmap.Config.ARGB_8888).apply {
+    val bitmap = createBitmap(80, 60).apply {
       eraseColor(AndroidColor.rgb(33, 95, 160))
     }
     pngFile.outputStream().use { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, out) }
