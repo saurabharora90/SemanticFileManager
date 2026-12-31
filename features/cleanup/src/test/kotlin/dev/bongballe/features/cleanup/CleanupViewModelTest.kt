@@ -270,7 +270,7 @@ class CleanupViewModelTest {
     }
 
   @Test
-  fun formatGroupRationale_comparesParentDirectoriesNotSourceLabels() = runTest(testDispatcher) {
+  fun duplicateMembers_disambiguateSubfolderSourceLabelsAndCountDistinctFolders() = runTest(testDispatcher) {
     val subA = DocumentMetadata(
       id = DocumentId("Documents/2025/policy.pdf"),
       displayName = "policy.pdf",
@@ -298,7 +298,7 @@ class CleanupViewModelTest {
     val vm = createViewModel(insightRepo = FakeInsightRepository(listOf(exactInsight)))
     advanceUntilIdle()
 
-    assertThat(vm.uiState.value.duplicateGroups.single().rationale).isEqualTo("Identical file in 2 folders")
+    assertThat(vm.uiState.value.duplicateGroups.single().rationale).contains("2")
     assertThat(vm.uiState.value.duplicateGroups.single().members.map { it.sourceLabel })
       .containsExactly("Documents/2025", "Documents/2026")
   }

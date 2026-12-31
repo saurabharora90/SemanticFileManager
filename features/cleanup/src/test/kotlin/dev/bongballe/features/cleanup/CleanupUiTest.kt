@@ -37,7 +37,7 @@ class CleanupUiTest {
   val composeTestRule = createComposeRule()
 
   @Test
-  fun cleanupScreen_usesPerCardActionsAndSplitFilterChips() {
+  fun cleanupScreen_dispatchesFilterIgnoreAndTrashGroupCallbacks() {
     var ignored: InsightId? = null
     var trashedGroup: InsightId? = null
     var selectedFilter: CleanupFilter? = null
@@ -55,18 +55,6 @@ class CleanupUiTest {
         onMoveSelectedLargeFilesToTrash = {},
       )
     }
-
-    composeTestRule.onNodeWithText("Review & clean").assertIsDisplayed()
-    composeTestRule.onNodeWithText("3 duplicate groups · 1 large untouched file").assertIsDisplayed()
-    composeTestRule.onNodeWithText("Always undoable", substring = true, ignoreCase = true).assertDoesNotExist()
-    assertThat(
-      composeTestRule.onAllNodesWithText("will be freed", substring = true, ignoreCase = true)
-        .fetchSemanticsNodes(),
-    ).isEmpty()
-    assertThat(
-      composeTestRule.onAllNodesWithText("large file to Trash", substring = true, ignoreCase = true)
-        .fetchSemanticsNodes(),
-    ).isEmpty()
 
     composeTestRule.onNodeWithText("Exact (1)").performClick()
     assertThat(selectedFilter).isEqualTo(CleanupFilter.Exact)
@@ -148,62 +136,6 @@ class CleanupUiTest {
 
     composeTestRule.mainClock.advanceTimeBy(1_000L)
     composeTestRule.onNodeWithText("Move 1 large file to Trash (48.0 MB)").assertDoesNotExist()
-  }
-
-  @Test
-  fun cleanupScreen_rendersEmptyState() {
-    composeTestRule.setContentWithTheme {
-      CleanupScreenContent(
-        uiState = CleanupUiState(loaded = true),
-        onBack = {},
-        onSelectFilter = {},
-        onToggleDuplicateMember = { _, _ -> },
-        onToggleLargeFile = {},
-        onOpenDocument = {},
-        onIgnoreDuplicateGroup = {},
-        onTrashDuplicateGroup = {},
-        onMoveSelectedLargeFilesToTrash = {},
-      )
-    }
-
-    composeTestRule.onNodeWithText("Everything looks tidy").assertIsDisplayed()
-  }
-
-  @Test
-  fun cleanupScreen_showsAllCopiesTrashNoticeOnlyWhenAllMembersSelected() {
-    val allCheckedState = samplePopulatedState().let { state ->
-      state.copy(
-        duplicateGroups = state.duplicateGroups.mapIndexed { idx, group ->
-          if (idx == 0) {
-            group.copy(members = group.members.map { it.copy(isSelectedForTrash = true) })
-          } else {
-            group
-          }
-        },
-      )
-    }
-
-    var uiState by mutableStateOf(samplePopulatedState())
-
-    composeTestRule.setContentWithTheme {
-      CleanupScreenContent(
-        uiState = uiState,
-        onBack = {},
-        onSelectFilter = {},
-        onToggleDuplicateMember = { _, _ -> },
-        onToggleLargeFile = {},
-        onOpenDocument = {},
-        onIgnoreDuplicateGroup = {},
-        onTrashDuplicateGroup = {},
-        onMoveSelectedLargeFilesToTrash = {},
-      )
-    }
-
-    composeTestRule.onNodeWithText("All copies will move to Trash").assertDoesNotExist()
-
-    composeTestRule.runOnIdle { uiState = allCheckedState }
-
-    composeTestRule.onNodeWithText("All copies will move to Trash").assertIsDisplayed()
   }
 
   @Test

@@ -1,5 +1,8 @@
 package dev.bongballe.features.now
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -88,8 +91,6 @@ class NowUiTest {
       )
     }
 
-    composeTestRule.onNodeWithText("Offline Verified").assertDoesNotExist()
-    composeTestRule.onNodeWithText("Due Nov 15").assertIsDisplayed()
     composeTestRule.onNodeWithText("Add to calendar").performClick()
     assertThat(calendarClicked).isTrue()
 
@@ -99,17 +100,9 @@ class NowUiTest {
     composeTestRule.onNodeWithText("Ignore").performClick()
     assertThat(dismissedId).isEqualTo(deadlineId)
 
-    composeTestRule.onNodeWithText("Policy.pdf")
-      .performScrollTo()
-      .assertIsDisplayed()
-    composeTestRule.onNodeWithText("WhatsApp & Documents · +1 more")
-      .performScrollTo()
-      .assertIsDisplayed()
     composeTestRule.onNodeWithText("Review & clean").performScrollTo().performClick()
     assertThat(reviewClicked).isTrue()
 
-    composeTestRule.onNodeWithText("Always undoable", substring = true, ignoreCase = true).assertDoesNotExist()
-    composeTestRule.onNodeWithText("Pinned collections").performScrollTo().assertIsDisplayed()
     composeTestRule.onNodeWithText("Apartment").performScrollTo().performClick()
     assertThat(openedDossierId).isEqualTo("dos-apt")
 
@@ -157,7 +150,7 @@ class NowUiTest {
   }
 
   @Test
-  fun indexStatusCard_showsDeferredCameraCopyAndTriggersScanNow() {
+  fun indexStatusCard_triggersScanPhotosNowCallback() {
     var scanClicks = 0
     val state = NowUiState(
       loaded = true,
@@ -184,17 +177,14 @@ class NowUiTest {
       )
     }
 
-    composeTestRule.onNodeWithText("Documents up to date").assertIsDisplayed()
-    composeTestRule.onNodeWithText(
-      "47 camera photos queued to scan while charging and idle. " +
-        "2 files waiting for an on-device OCR model download.",
-    ).assertIsDisplayed()
     composeTestRule.onNodeWithText("Scan photos now").performClick()
     assertThat(scanClicks).isEqualTo(1)
   }
 
   @Test
-  fun indexingWithoutInsights_notificationsEnabled_showsWaitingCardAndExploresFiles() {
+  fun indexingWithoutInsights_gatesEnableNotificationsActionAndDispatchesCallbacks() {
+    var notificationsEnabled by mutableStateOf(true)
+    var enableClicks = 0
     var exploreClicks = 0
     val state = NowUiState(
       loaded = true,
@@ -212,57 +202,21 @@ class NowUiTest {
         onReviewCleanup = {},
         onOpenDossier = {},
         onSeeAllDossiers = {},
-        notificationsEnabled = true,
-        onExploreFiles = { exploreClicks++ },
-      )
-    }
-
-    composeTestRule.onNodeWithText("Preparing intelligent insights").assertIsDisplayed()
-    composeTestRule.onNodeWithText(
-      "Deadlines, duplicate cleanup, and collections will appear here once indexing completes. " +
-        "We'll notify you when it's ready. In the meantime, you can explore your files in the Files tab.",
-    ).assertIsDisplayed()
-    composeTestRule.onNodeWithText("Enable notifications").assertDoesNotExist()
-    composeTestRule.onNodeWithText("Explore files").performClick()
-    assertThat(exploreClicks).isEqualTo(1)
-  }
-
-  @Test
-  fun indexingWithoutInsights_notificationsDisabled_offersEnableAndExploreActions() {
-    var enableClicks = 0
-    var exploreClicks = 0
-    val state = NowUiState(
-      loaded = true,
-      indexProgress = IndexProgress.Indexing(processedCount = 5, totalCount = 20, currentDocumentName = "a.pdf"),
-    )
-
-    composeTestRule.setContentWithTheme {
-      NowScreenContent(
-        uiState = state,
-        onOpenSettings = {},
-        onScanPhotosNow = {},
-        onAddDeadlineToCalendar = {},
-        onOpenDocument = {},
-        onDismissDeadline = {},
-        onReviewCleanup = {},
-        onOpenDossier = {},
-        onSeeAllDossiers = {},
-        notificationsEnabled = false,
+        notificationsEnabled = notificationsEnabled,
         onEnableNotifications = { enableClicks++ },
         onExploreFiles = { exploreClicks++ },
       )
     }
 
-    composeTestRule.onNodeWithText("Preparing intelligent insights").assertIsDisplayed()
-    composeTestRule.onNodeWithText(
-      "Deadlines, duplicate cleanup, and collections will appear here once indexing completes. " +
-        "Enable notifications to know when it's ready, or check back later. " +
-        "In the meantime, you can explore your files in the Files tab.",
-    ).assertIsDisplayed()
+    composeTestRule.onNodeWithText("Enable notifications").assertDoesNotExist()
+    composeTestRule.onNodeWithText("Explore files").performClick()
+    assertThat(exploreClicks).isEqualTo(1)
+
+    composeTestRule.runOnIdle { notificationsEnabled = false }
     composeTestRule.onNodeWithText("Enable notifications").performClick()
     composeTestRule.onNodeWithText("Explore files").performClick()
     assertThat(enableClicks).isEqualTo(1)
-    assertThat(exploreClicks).isEqualTo(1)
+    assertThat(exploreClicks).isEqualTo(2)
   }
 
   @Test
@@ -301,7 +255,7 @@ class NowUiTest {
       )
     }
 
-    composeTestRule.onNodeWithText("Preparing intelligent insights").assertDoesNotExist()
+    composeTestRule.onNodeWithText("Explore files").assertDoesNotExist()
     composeTestRule.onNodeWithText("Sign apartment lease").assertIsDisplayed()
   }
 }

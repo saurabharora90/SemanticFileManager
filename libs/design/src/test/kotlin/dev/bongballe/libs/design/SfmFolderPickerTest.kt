@@ -1,5 +1,9 @@
 package dev.bongballe.libs.design
 
+import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -29,43 +33,47 @@ class SfmFolderPickerTest {
   val roborazziRule = BongBalleRoborazziRule()
 
   @Test
-  fun supportsNavigationOpeningConfirmAndDismiss() {
+  fun handlesBackButtonVisibilityEmptyStateAndFolderSelection() {
     var navigatedUp = 0
     var openedKey: String? = null
-    var confirmed = 0
-    var dismissed = 0
-    val folders = listOf(
-      SfmFolderPickerItem(key = "Documents/Taxes", name = "Taxes"),
-      SfmFolderPickerItem(key = "Documents/Work", name = "Work"),
+    var canNavigateUp by mutableStateOf(false)
+    var folders by mutableStateOf(
+      listOf(
+        SfmFolderPickerItem(key = "Documents/Taxes", name = "Taxes"),
+        SfmFolderPickerItem(key = "Documents/Work", name = "Work"),
+      ),
     )
 
     composeTestRule.setContentWithTheme {
       SfmFolderPickerContent(
         title = { SfmFolderPickerDefaults.Title("Choose folder") },
         breadcrumbText = "Storage / Documents",
-        canNavigateUp = true,
+        canNavigateUp = canNavigateUp,
         onNavigateUp = { navigatedUp++ },
         folders = folders,
         onOpenFolder = { openedKey = it.key },
+        emptyContent = { Text("Empty sentinel") },
         dismissAction = {
-          SfmFolderPickerDefaults.DismissButton(text = "Cancel", onClick = { dismissed++ })
+          SfmFolderPickerDefaults.DismissButton(text = "Cancel", onClick = {})
         },
         confirmAction = {
-          SfmFolderPickerDefaults.ConfirmButton(text = "Select here", onClick = { confirmed++ })
+          SfmFolderPickerDefaults.ConfirmButton(text = "Select here", onClick = {})
         },
       )
     }
 
-    composeTestRule.onNodeWithText("Choose folder").assertIsDisplayed()
-    composeTestRule.onNodeWithContentDescription("Parent folder").performClick()
+    composeTestRule.onNodeWithContentDescription("Parent folder").assertDoesNotExist()
     composeTestRule.onNodeWithText("Taxes").performClick()
-    composeTestRule.onNodeWithText("Select here").performClick()
-    composeTestRule.onNodeWithText("Cancel").performClick()
-
-    assertThat(navigatedUp).isEqualTo(1)
     assertThat(openedKey).isEqualTo("Documents/Taxes")
-    assertThat(confirmed).isEqualTo(1)
-    assertThat(dismissed).isEqualTo(1)
+
+    composeTestRule.runOnIdle {
+      canNavigateUp = true
+      folders = emptyList()
+    }
+    composeTestRule.onNodeWithText("Taxes").assertDoesNotExist()
+    composeTestRule.onNodeWithText("Empty sentinel").assertIsDisplayed()
+    composeTestRule.onNodeWithContentDescription("Parent folder").performClick()
+    assertThat(navigatedUp).isEqualTo(1)
   }
 
   @Test

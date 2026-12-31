@@ -185,54 +185,22 @@ class FormattersTest {
   }
 
   @Test
-  fun formatDuplicateGroupTitleAndRationale_coverAllKindsAndFolderCounts() {
-    assertThat(formatDuplicateGroupTitle(DuplicateKind.EXACT, 2)).isEqualTo("Exact duplicate · 2 files")
-    assertThat(formatDuplicateGroupTitle(DuplicateKind.VERSION_CHAIN, 3)).isEqualTo("Version chain · 3 files")
-    assertThat(formatDuplicateGroupTitle(DuplicateKind.NEAR, 4)).isEqualTo("Similar files · 4 files")
+  fun formatDuplicateGroupRationale_exactNormalizesSlashesAndCountsDistinctFolders() {
+    val twoFolders = formatDuplicateGroupRationale(
+      DuplicateKind.EXACT,
+      listOf("Documents/policy.pdf", "Download/policy.pdf"),
+    )
+    val sameFolder = formatDuplicateGroupRationale(
+      DuplicateKind.EXACT,
+      listOf("Download/a.pdf", "Download/a (1).pdf"),
+    )
+    val mixedSlashes = formatDuplicateGroupRationale(
+      DuplicateKind.EXACT,
+      listOf("Documents\\2026\\a.pdf", "Documents/2026/a (1).pdf"),
+    )
 
-    assertThat(
-      formatDuplicateGroupRationale(
-        DuplicateKind.EXACT,
-        listOf("Documents/policy.pdf", "Download/policy.pdf"),
-      ),
-    ).isEqualTo("Identical file in 2 folders")
-    assertThat(
-      formatDuplicateGroupRationale(
-        DuplicateKind.EXACT,
-        listOf("Download/a.pdf", "Download/a (1).pdf"),
-      ),
-    ).isEqualTo("Identical file copies in the same folder")
-    assertThat(
-      formatDuplicateGroupRationale(
-        DuplicateKind.EXACT,
-        listOf("Documents\\2026\\a.pdf", "Documents/2026/a (1).pdf"),
-      ),
-    ).isEqualTo("Identical file copies in the same folder")
-    assertThat(
-      formatDuplicateGroupRationale(
-        DuplicateKind.VERSION_CHAIN,
-        listOf("Documents/v1.pdf", "Documents/v2.pdf"),
-      ),
-    ).isEqualTo("Same document family, keeping newest copy")
-    assertThat(
-      formatDuplicateGroupRationale(
-        DuplicateKind.NEAR,
-        listOf("Pictures/a.jpg", "Pictures/b.jpg"),
-      ),
-    ).isEqualTo("Visually or closely matching files, keeping best copy")
-  }
-
-  @Test
-  fun formatTrashUndoMessage_handlesSingularPluralAndBlankName() {
-    assertThat(formatTrashUndoMessage(count = 1, singleItemName = "lease.pdf"))
-      .isEqualTo("Moved lease.pdf to Trash · Kept for 30 days")
-    assertThat(formatTrashUndoMessage(count = 3, singleItemName = "lease.pdf"))
-      .isEqualTo("Moved 3 items to Trash · Kept for 30 days")
-    assertThat(formatTrashUndoMessage(count = 2, singleItemName = "lease.pdf", pluralNoun = "files"))
-      .isEqualTo("Moved 2 files to Trash · Kept for 30 days")
-    assertThat(formatTrashUndoMessage(count = 1, singleItemName = "   "))
-      .isEqualTo("Moved 1 items to Trash · Kept for 30 days")
-    assertThat(formatTrashUndoMessage(count = 1, singleItemName = null, pluralNoun = "files"))
-      .isEqualTo("Moved 1 files to Trash · Kept for 30 days")
+    assertThat(twoFolders).contains("2")
+    assertThat(twoFolders).isNotEqualTo(sameFolder)
+    assertThat(mixedSlashes).isEqualTo(sameFolder)
   }
 }

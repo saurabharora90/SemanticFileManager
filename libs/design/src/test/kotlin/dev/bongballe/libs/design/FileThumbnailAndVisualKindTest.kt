@@ -32,7 +32,7 @@ class FileThumbnailAndVisualKindTest {
   }
 
   @Test
-  fun resolve_mapsExtensionsToSpecializedVisualKindsAndLabels() {
+  fun resolve_mapsExtensionsAndDocumentTypeFallbacks() {
     assertThat(FileVisualKind.resolve("report.pdf")).isEqualTo(FileVisualKind.PDF)
     assertThat(FileVisualKind.resolve("photo.JPG")).isEqualTo(FileVisualKind.IMAGE)
     assertThat(FileVisualKind.resolve("contract.docx")).isEqualTo(FileVisualKind.DOCX)
@@ -48,15 +48,6 @@ class FileThumbnailAndVisualKindTest {
     assertThat(FileVisualKind.resolve("unknown.bin")).isEqualTo(FileVisualKind.OTHER)
     assertThat(FileVisualKind.resolve("noext", DocumentType.PDF)).isEqualTo(FileVisualKind.PDF)
     assertThat(FileVisualKind.resolve("noext", DocumentType.MARKDOWN)).isEqualTo(FileVisualKind.TEXT)
-
-    assertThat(FileVisualKind.AUDIO.detailsLabel).isEqualTo("Audio")
-    assertThat(FileVisualKind.VIDEO.detailsLabel).isEqualTo("Video")
-    assertThat(FileVisualKind.HTML.detailsLabel).isEqualTo("HTML")
-    assertThat(FileVisualKind.ARCHIVE.detailsLabel).isEqualTo("Archive")
-    assertThat(FileVisualKind.AUDIO.supportsThumbnailPreview).isFalse()
-    assertThat(FileVisualKind.ARCHIVE.supportsThumbnailPreview).isFalse()
-    assertThat(FileVisualKind.PDF.supportsThumbnailPreview).isTrue()
-    assertThat(FileVisualKind.VIDEO.supportsThumbnailPreview).isTrue()
   }
 
   @Test

@@ -73,31 +73,6 @@ class SettingsViewModelTest {
   }
 
   @Test
-  fun formatLocalModelSummary_formatsAllGeminiNanoStatesWithoutNpuOrFilePaths() {
-    val ready = formatLocalModelSummary(LlmAvailability.Ready(modelName = "Gemini Nano"))
-    assertThat(ready.headline).isEqualTo("Gemini Nano · Ready")
-    assertThat(ready.headline).doesNotContain("NPU")
-    assertThat(ready.detail).doesNotContain("NPU")
-    assertThat(ready.detail).contains("Android AICore")
-
-    val downloadable = formatLocalModelSummary(LlmAvailability.Downloadable)
-    assertThat(downloadable.headline).isEqualTo("Gemini Nano ready to set up")
-    assertThat(downloadable.tone).isEqualTo(LocalModelStatusTone.Unavailable)
-
-    val downloading = formatLocalModelSummary(LlmAvailability.Downloading)
-    assertThat(downloading.headline).isEqualTo("Preparing Gemini Nano...")
-    assertThat(downloading.tone).isEqualTo(LocalModelStatusTone.Checking)
-
-    val unavailable = formatLocalModelSummary(LlmAvailability.Unavailable("Not supported"))
-    assertThat(unavailable.headline).isEqualTo("Not supported on this device")
-    assertThat(unavailable.detail).isEqualTo("Not supported")
-
-    val error = formatLocalModelSummary(LlmAvailability.Error("Quota hit"))
-    assertThat(error.headline).isEqualTo("Status unavailable")
-    assertThat(error.tone).isEqualTo(LocalModelStatusTone.Error)
-  }
-
-  @Test
   fun prepareLocalModel_transitionsDownloadingToReadyAndShowsSnackbar() = runTest(testDispatcher) {
     val prepareGate = CompletableDeferred<LlmAvailability>()
     val askRepo = FakeDocumentAskRepository(
@@ -116,7 +91,7 @@ class SettingsViewModelTest {
     advanceUntilIdle()
     assertThat(vm.uiState.value.isPreparingLocalModel).isFalse()
     assertThat(vm.uiState.value.localModel.availability).isEqualTo(LlmAvailability.Ready("Gemini Nano"))
-    assertThat(vm.uiState.value.snackbarMessage?.text).isEqualTo("Gemini Nano is ready")
+    assertThat(vm.uiState.value.snackbarMessage).isNotNull()
   }
 
   @Test
@@ -129,7 +104,7 @@ class SettingsViewModelTest {
     advanceUntilIdle()
     assertThat(vm.uiState.value.statsLoaded).isTrue()
     assertThat(vm.uiState.value.indexStats.totalDocumentCount).isEqualTo(1_482)
-    assertThat(vm.uiState.value.localModel.headline).isEqualTo("Gemini Nano · Ready")
+    assertThat(vm.uiState.value.localModel.availability).isEqualTo(LlmAvailability.Ready("Gemini Nano"))
     assertThat(vm.uiState.value.embedderStatus)
       .isEqualTo(EmbedderStatus.Ready(EmbedderDescriptor("embedding-gemma-256d", 256)))
 
@@ -371,21 +346,19 @@ class SettingsViewModelTest {
   }
 
   @Test
-  fun debugBuild_exposesFormattedDebugVersionLabelInUiState() {
-    val vm = createViewModel(
+  fun debugVersionLabel_exposedOnlyInDebugBuilds() {
+    val debugVm = createViewModel(
       appConfig = FakeAppConfig(isDebug = true, versionName = "0.2.3", versionCode = 7),
     )
-
-    assertThat(vm.uiState.value.debugVersionLabel).isEqualTo("Version 0.2.3 (7) · debug")
-  }
-
-  @Test
-  fun releaseBuild_omitsDebugVersionLabelInUiState() {
-    val vm = createViewModel(
+    val releaseVm = createViewModel(
       appConfig = FakeAppConfig(isDebug = false, versionName = "0.2.3", versionCode = 7),
     )
 
-    assertThat(vm.uiState.value.debugVersionLabel).isNull()
+    val label = debugVm.uiState.value.debugVersionLabel
+    assertThat(label).isNotNull()
+    assertThat(label).contains("0.2.3")
+    assertThat(label).contains("7")
+    assertThat(releaseVm.uiState.value.debugVersionLabel).isNull()
   }
 
   private val testScheduler

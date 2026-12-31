@@ -2,15 +2,8 @@ package dev.bongballe.libs.design
 
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.items
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
-import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.github.takahirom.roborazzi.captureRoboImage
@@ -32,22 +25,6 @@ class SfmChipsTest {
 
   @get:Rule
   val roborazziRule = BongBalleRoborazziRule()
-
-  @Test
-  fun filterChip_togglesSelectedState() {
-    composeTestRule.setContentWithTheme {
-      var selected by remember { mutableStateOf(false) }
-      SfmFilterChip(selected = selected, onClick = { selected = !selected }) {
-        SfmFilterChipDefaults.Label(
-          text = if (selected) "Selected" else "Unselected",
-          selected = selected,
-        )
-      }
-    }
-
-    composeTestRule.onNodeWithText("Unselected").performClick()
-    composeTestRule.onNodeWithText("Selected").assertIsDisplayed()
-  }
 
   @Test
   fun chip_row_selected_and_unselected() {

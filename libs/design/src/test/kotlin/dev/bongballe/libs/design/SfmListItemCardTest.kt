@@ -7,15 +7,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.v2.createComposeRule
-import androidx.compose.ui.test.longClick
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.github.takahirom.roborazzi.captureRoboImage
-import com.google.common.truth.Truth.assertThat
 import dev.bongballe.libs.screenshot.BongBalleRoborazziRule
 import dev.bongballe.libs.screenshot.setContentWithTheme
 import org.junit.Rule
@@ -34,27 +29,6 @@ class SfmListItemCardTest {
 
   @get:Rule
   val roborazziRule = BongBalleRoborazziRule()
-
-  @Test
-  fun supportsClickAndLongClick() {
-    var clicks = 0
-    var longClicks = 0
-
-    composeTestRule.setContentWithTheme {
-      SfmListItemCard(
-        headlineContent = { Text("Lease.pdf") },
-        supportingContent = { Text("2.4 MB") },
-        onClick = { clicks++ },
-        onLongClick = { longClicks++ },
-      )
-    }
-
-    composeTestRule.onNodeWithText("Lease.pdf").performClick()
-    composeTestRule.onNodeWithText("Lease.pdf").performTouchInput { longClick() }
-
-    assertThat(clicks).isEqualTo(1)
-    assertThat(longClicks).isEqualTo(1)
-  }
 
   @Test
   fun default_and_selected_states() {

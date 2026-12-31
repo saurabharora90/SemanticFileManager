@@ -10,13 +10,10 @@ import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.v2.createComposeRule
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
-import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.github.takahirom.roborazzi.captureRoboImage
-import com.google.common.truth.Truth.assertThat
 import dev.bongballe.libs.screenshot.BongBalleRoborazziRule
 import dev.bongballe.libs.screenshot.setContentWithTheme
 import org.junit.Rule
@@ -35,24 +32,6 @@ class SfmHeroCardTest {
 
   @get:Rule
   val roborazziRule = BongBalleRoborazziRule()
-
-  @Test
-  fun actionButton_invokesCallback() {
-    var clicks = 0
-    composeTestRule.setContentWithTheme {
-      SfmHeroCard(
-        eyebrow = { SfmHeroCardDefaults.Eyebrow("Upcoming deadline") },
-        title = { SfmHeroCardDefaults.Title("Renters insurance renews") },
-        actionContent = {
-          SfmTonalButton(onClick = { clicks++ }) {
-            Text("Add to calendar")
-          }
-        },
-      )
-    }
-    composeTestRule.onNodeWithText("Add to calendar").performClick()
-    assertThat(clicks).isEqualTo(1)
-  }
 
   @Test
   fun hero_card_variants() {

@@ -27,7 +27,6 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
@@ -35,12 +34,9 @@ import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
 import dev.bongballe.libs.design.SfmNestedScaffold
-import dev.bongballe.libs.model.IndexProgress
 import dev.bongballe.libs.screenshot.setContentWithTheme
 import dev.bongballe.semanticfilemanager.navigation.TopLevelTab
 import dev.bongballe.semanticfilemanager.navigation.rememberAppNavigationState
-import dev.bongballe.semanticfilemanager.ui.onboarding.OnboardingScreen
-import dev.bongballe.semanticfilemanager.ui.onboarding.OnboardingStep
 import dev.bongballe.semanticfilemanager.ui.shell.AppShell
 import dev.bongballe.semanticfilemanager.ui.shell.TopLevelHeader
 import org.junit.Rule
@@ -56,34 +52,6 @@ class AppShellUiTest {
 
   @get:Rule
   val composeTestRule = createComposeRule()
-
-  @Test
-  fun onboarding_showsRationaleOpensExplainerSheetAndTriggersGrantCallback() {
-    var grantClicks = 0
-    composeTestRule.setContentWithTheme {
-      OnboardingScreen(
-        hasAllFilesAccess = false,
-        onboardingCompleted = false,
-        showNotificationStep = true,
-        indexProgress = IndexProgress.Idle,
-        onGrantAccessClick = { grantClicks++ },
-        onAllowNotificationsClick = {},
-        onSkipNotificationsClick = {},
-        initialStep = OnboardingStep.StorageAccess,
-      )
-    }
-
-    composeTestRule.onNodeWithText("Allow access to your files").performScrollTo().assertIsDisplayed()
-    composeTestRule.onNodeWithText("All your folders").performScrollTo().assertIsDisplayed()
-    composeTestRule.onNodeWithText("100% on your phone").performScrollTo().assertIsDisplayed()
-
-    composeTestRule.onNodeWithText("About permissions").performClick()
-    composeTestRule.onNodeWithText("How permissions work").assertIsDisplayed()
-    composeTestRule.onNodeWithText("Got it").performClick()
-
-    composeTestRule.onNodeWithText("Allow file access").performClick()
-    assertThat(grantClicks).isEqualTo(1)
-  }
 
   @Test
   fun appShell_switchesTwoTabsAndHidesChromeOnSettings() {

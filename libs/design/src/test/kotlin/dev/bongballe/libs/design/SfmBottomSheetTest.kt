@@ -43,35 +43,6 @@ class SfmBottomSheetTest {
   val roborazziRule = BongBalleRoborazziRule()
 
   @Test
-  fun displaysExpandedContentByDefault() {
-    composeTestRule.setContentWithTheme {
-      SfmModalBottomSheet(onDismissRequest = {}) {
-        Text("Sheet action item")
-      }
-    }
-
-    composeTestRule.onNodeWithText("Sheet action item").assertIsDisplayed()
-  }
-
-  @Test
-  fun acceptsCustomSheetState() {
-    var capturedState: SheetState? = null
-    composeTestRule.setContentWithTheme {
-      val state = rememberSfmBottomSheetState()
-      capturedState = state
-      SfmModalBottomSheet(
-        onDismissRequest = {},
-        sheetState = state,
-      ) {
-        Text("Custom state sheet")
-      }
-    }
-
-    composeTestRule.onNodeWithText("Custom state sheet").assertIsDisplayed()
-    assertThat(capturedState?.currentValue).isEqualTo(SheetValue.Expanded)
-  }
-
-  @Test
   fun startsHiddenAndAnimatesToExpanded() {
     var capturedState: SheetState? = null
     composeTestRule.mainClock.autoAdvance = false

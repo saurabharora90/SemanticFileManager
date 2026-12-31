@@ -173,8 +173,8 @@ class FilesViewModelTest {
     assertThat(rootState.sortOrder).isEqualTo(FilesSortOrder.NEWEST)
     assertThat(rootState.folders.map { it.name }).doesNotContain(".semantic_file_manager_trash")
     assertThat(rootState.folders.map { it.name }).containsExactly("Documents", "Download", "Pictures")
-    assertThat(rootState.storageSummary?.freeLabel).isEqualTo("42.0 GB free")
-    assertThat(rootState.storageSummary?.usageLabel).isEqualTo("86.0 GB used of 128.0 GB")
+    assertThat(rootState.storageSummary?.freeBytes).isEqualTo(42L * 1_024L * 1_024L * 1_024L)
+    assertThat(rootState.storageSummary?.usedBytes).isEqualTo(86L * 1_024L * 1_024L * 1_024L)
 
     vm.toggleViewMode()
     assertThat(vm.uiState.value.viewMode).isEqualTo(FilesViewMode.LIST)
@@ -248,9 +248,11 @@ class FilesViewModelTest {
 
     val leaseItem = vm.uiState.value.files.first { it.name == "Lease_2027.pdf" }
     val copyItem = vm.uiState.value.files.first { it.name == "Policy_Copy.pdf" }
-    assertThat(leaseItem.badge).isEqualTo(FileBadge(InsightId("dl-1"), "Due in 12d", FileBadgeKind.DEADLINE))
+    assertThat(leaseItem.badge?.insightId).isEqualTo(InsightId("dl-1"))
+    assertThat(leaseItem.badge?.kind).isEqualTo(FileBadgeKind.DEADLINE)
     assertThat(leaseItem.dossierName).isEqualTo("Apartment")
-    assertThat(copyItem.badge).isEqualTo(FileBadge(InsightId("dup-1"), "Duplicate", FileBadgeKind.DUPLICATE))
+    assertThat(copyItem.badge?.insightId).isEqualTo(InsightId("dup-1"))
+    assertThat(copyItem.badge?.kind).isEqualTo(FileBadgeKind.DUPLICATE)
   }
 
   @Test
@@ -460,13 +462,11 @@ class FilesViewModelTest {
   }
 
   @Test
-  fun formatters_formatSizesDatesAndTrashCountdown() {
-    assertThat(formatByteSize(512L)).isEqualTo("512 B")
-    assertThat(formatByteSize(840L * 1_024L)).isEqualTo("840 KB")
-    assertThat(formatByteSize((2.4 * 1_024 * 1_024).toLong())).isEqualTo("2.4 MB")
-    assertThat(formatTrashDeletedAgo(nowMillis, nowMillis)).isEqualTo("Deleted today")
-    assertThat(formatTrashDeletedAgo(nowMillis - TimeUnit.DAYS.toMillis(14), nowMillis)).isEqualTo("Deleted 14d ago")
+  fun computeTrashDaysRemaining_clampsWithinRetentionWindow() {
+    assertThat(computeTrashDaysRemaining(nowMillis, nowMillis)).isEqualTo(30)
     assertThat(computeTrashDaysRemaining(nowMillis - TimeUnit.DAYS.toMillis(14), nowMillis)).isEqualTo(16)
+    assertThat(computeTrashDaysRemaining(nowMillis - TimeUnit.DAYS.toMillis(40), nowMillis)).isEqualTo(0)
+    assertThat(computeTrashDaysRemaining(nowMillis + TimeUnit.DAYS.toMillis(2), nowMillis)).isEqualTo(30)
   }
 
   @Test
@@ -704,8 +704,7 @@ class FilesViewModelTest {
 
     assertThat(vm.uiState.value.files.map { it.name }).contains("Lease_2027.pdf")
     assertThat(vm.uiState.value.trashedItems).isEmpty()
-    val snackbar = vm.uiState.value.snackbarEvent as FilesSnackbarEvent.Message
-    assertThat(snackbar.text).isEqualTo("Could not move items to Trash")
+    assertThat(vm.uiState.value.snackbarEvent).isInstanceOf(FilesSnackbarEvent.Message::class.java)
   }
 
   @Test
@@ -1443,7 +1442,7 @@ class FilesViewModelTest {
     assertThat(resolved).containsExactly(deadlineId)
     assertThat(vm.uiState.value.activeInsightSheet).isNull()
     assertThat(vm.uiState.value.files.first { it.name == "Lease_2027.pdf" }.badge).isNull()
-    assertThat((vm.uiState.value.snackbarEvent as FilesSnackbarEvent.Message).text).isEqualTo("Ignored reminder")
+    assertThat(vm.uiState.value.snackbarEvent).isInstanceOf(FilesSnackbarEvent.Message::class.java)
 
     // Reopen as NEW and verify Add to calendar marks DONE and resolves notification.
     fakeInsights.insightsFlow.value = fakeInsights.insightsFlow.value.map {

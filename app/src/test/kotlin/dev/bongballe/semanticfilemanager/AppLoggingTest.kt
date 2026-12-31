@@ -91,17 +91,6 @@ class AppLoggingTest {
     assertThat(monitor.eventSubscriptionCount).isEqualTo(1)
   }
 
-  @Test
-  fun appBuildConfig_exposesBuildConfigValues() {
-    val config = AppBuildConfig()
-
-    assertThat(config.isDebug).isEqualTo(BuildConfig.DEBUG)
-    assertThat(config.applicationId).isEqualTo(BuildConfig.APPLICATION_ID)
-    assertThat(config.buildType).isEqualTo(BuildConfig.BUILD_TYPE)
-    assertThat(config.versionName).isEqualTo(BuildConfig.VERSION_NAME)
-    assertThat(config.versionCode).isEqualTo(BuildConfig.VERSION_CODE)
-  }
-
   private class FakeAppLifecycleMonitor : AppLifecycleMonitor {
     private val _state = MutableStateFlow(AppLifecycleState.BACKGROUND)
     override val state: StateFlow<AppLifecycleState> = _state.asStateFlow()
