@@ -2,7 +2,6 @@ package dev.bongballe.features.now
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -62,6 +61,9 @@ class NowUiTest {
         reclaimableBytes = 12L * 1_024L * 1_024L,
         duplicateGroupCount = 2,
         staleFileCount = 1,
+        topDuplicateFileName = "Policy.pdf",
+        topDuplicateLocations = "WhatsApp & Documents · +1 more",
+        topDuplicateType = DocumentType.PDF,
       ),
       dossiers = listOf(
         NowDossierCardUiModel(
@@ -106,9 +108,15 @@ class NowUiTest {
     composeTestRule.onNodeWithText("Lease_2027.pdf").performClick()
     assertThat(openedDocs).contains(leaseDoc)
 
-    composeTestRule.onNodeWithContentDescription("Dismiss Sign apartment lease").performClick()
+    composeTestRule.onNodeWithText("Ignore").performClick()
     assertThat(dismissedId).isEqualTo(deadlineId)
 
+    composeTestRule.onNodeWithText("Policy.pdf")
+      .performScrollTo()
+      .assertIsDisplayed()
+    composeTestRule.onNodeWithText("WhatsApp & Documents · +1 more")
+      .performScrollTo()
+      .assertIsDisplayed()
     composeTestRule.onNodeWithText("Review & clean").performScrollTo().performClick()
     assertThat(reviewClicked).isTrue()
 

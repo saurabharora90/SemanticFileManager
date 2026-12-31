@@ -24,6 +24,9 @@ data class NowStorageSavingsUiModel(
   val reclaimableBytes: Long,
   val duplicateGroupCount: Int,
   val staleFileCount: Int,
+  val topDuplicateFileName: String? = null,
+  val topDuplicateLocations: String? = null,
+  val topDuplicateType: DocumentType? = null,
 )
 
 data class NowDossierCardUiModel(

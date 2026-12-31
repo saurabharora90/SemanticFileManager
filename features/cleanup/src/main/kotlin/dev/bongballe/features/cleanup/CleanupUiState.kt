@@ -28,7 +28,10 @@ data class CleanupDuplicateGroupUiModel(
   val rationale: String,
   val members: List<CleanupMemberUiModel>,
   val isHighlighted: Boolean = false,
-)
+) {
+  val allSelectedForTrash: Boolean
+    get() = members.isNotEmpty() && members.all { it.isSelectedForTrash }
+}
 
 data class CleanupLargeFileUiModel(
   val documentId: DocumentId,

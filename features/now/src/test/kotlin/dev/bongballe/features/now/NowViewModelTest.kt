@@ -135,7 +135,7 @@ class NowViewModelTest {
     vm.dismissDeadline(sooner.id) { resolved.addAll(it) }
     assertThat(fakeInsights.statusUpdates).containsEntry(sooner.id, InsightStatus.DISMISSED)
     assertThat(resolved).containsExactly(sooner.id)
-    assertThat(vm.uiState.value.snackbarEvent?.text).isEqualTo("Dismissed reminder")
+    assertThat(vm.uiState.value.snackbarEvent?.text).isEqualTo("Ignored reminder")
 
     resolved.clear()
     vm.markDeadlineAddedToCalendar(later.id) { resolved.addAll(it) }
@@ -195,6 +195,37 @@ class NowViewModelTest {
     assertThat(savings!!.reclaimableBytes).isEqualTo(4_000_000L)
     assertThat(savings.duplicateGroupCount).isEqualTo(1)
     assertThat(savings.staleFileCount).isEqualTo(0)
+    assertThat(savings.topDuplicateFileName).isEqualTo("Policy.pdf")
+    assertThat(savings.topDuplicateLocations).isEqualTo("Downloads & Documents")
+    assertThat(savings.topDuplicateType).isEqualTo(DocumentType.PDF)
+  }
+
+  @Test
+  fun storageSavings_topDuplicatePreviewDisambiguatesSubfoldersAndAppendsRemainingCount() {
+    val docA = metadata("Documents/2025/Lease.pdf", "Lease.pdf", 6_000_000L, DocumentType.PDF)
+    val docB = metadata("Documents/2026/Lease.pdf", "Lease.pdf", 6_000_000L, DocumentType.PDF)
+    val smallA = metadata("Download/Note.txt", "Note.txt", 1_000L, DocumentType.OTHER)
+    val smallB = metadata("Documents/Note.txt", "Note.txt", 1_000L, DocumentType.OTHER)
+    fakeInsights.insightsFlow.value = listOf(
+      Insight.Duplicate(
+        id = InsightId("dup:small"),
+        status = InsightStatus.NEW,
+        createdAtEpochMillis = 1_000L,
+        group = DuplicateGroup(DuplicateKind.EXACT, smallA.id, listOf(smallA, smallB)),
+      ),
+      Insight.Duplicate(
+        id = InsightId("dup:lease"),
+        status = InsightStatus.NEW,
+        createdAtEpochMillis = 2_000L,
+        group = DuplicateGroup(DuplicateKind.EXACT, docB.id, listOf(docB, docA)),
+      ),
+    )
+
+    val vm = createViewModel()
+    val savings = vm.uiState.value.storageSavings!!
+    assertThat(savings.topDuplicateFileName).isEqualTo("Lease.pdf")
+    assertThat(savings.topDuplicateLocations).isEqualTo("Documents/2025 & Documents/2026 · +1 more")
+    assertThat(savings.topDuplicateType).isEqualTo(DocumentType.PDF)
   }
 
   @Test
@@ -323,6 +354,46 @@ class NowViewModelTest {
     assertThat(fakeInsights.statusUpdates).containsEntry(dismissId, InsightStatus.DISMISSED)
     assertThat(fakeInsights.statusUpdates).containsEntry(calendarId, InsightStatus.DONE)
     assertThat(resolved).containsExactly(dismissId, calendarId)
+  }
+
+  @Test
+  fun resolveStorageSavings_threeCopyGroupFindsDistinctFolderAndFallsBackWhenSameFolder() {
+    val keep = metadata("Documents/policy.pdf", "policy.pdf", 2_000_000L, DocumentType.PDF)
+    val newerSameFolder = metadata("Documents/policy (1).pdf", "policy (1).pdf", 2_000_000L, DocumentType.PDF)
+      .copy(lastModifiedEpochMillis = nowEpochMillis + 5_000L)
+    val olderDifferentFolder = metadata("Download/policy.pdf", "policy.pdf", 2_000_000L, DocumentType.PDF)
+      .copy(lastModifiedEpochMillis = nowEpochMillis - 5_000L)
+
+    fakeInsights.insightsFlow.value = listOf(
+      Insight.Duplicate(
+        id = InsightId("dup:mixed-3"),
+        status = InsightStatus.NEW,
+        createdAtEpochMillis = nowEpochMillis,
+        group = DuplicateGroup(
+          kind = DuplicateKind.EXACT,
+          suggestedKeepId = keep.id,
+          members = listOf(keep, newerSameFolder, olderDifferentFolder),
+        ),
+      ),
+    )
+
+    val vm = createViewModel()
+    assertThat(vm.uiState.value.storageSavings?.topDuplicateLocations).isEqualTo("Downloads & Documents")
+
+    val thirdSameFolder = metadata("Documents/policy (2).pdf", "policy (2).pdf", 2_000_000L, DocumentType.PDF)
+    fakeInsights.insightsFlow.value = listOf(
+      Insight.Duplicate(
+        id = InsightId("dup:same-3"),
+        status = InsightStatus.NEW,
+        createdAtEpochMillis = nowEpochMillis,
+        group = DuplicateGroup(
+          kind = DuplicateKind.EXACT,
+          suggestedKeepId = keep.id,
+          members = listOf(keep, newerSameFolder, thirdSameFolder),
+        ),
+      ),
+    )
+    assertThat(vm.uiState.value.storageSavings?.topDuplicateLocations).isEqualTo("3 copies in Documents")
   }
 
   private fun metadata(

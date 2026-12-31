@@ -56,4 +56,36 @@ class CleanupScreenScreenshotTest {
     }
     composeTestRule.onRoot().captureRoboImage()
   }
+
+  @Test
+  fun cleanup_screen_all_copies_selected() {
+    val base = CleanupUiTest.samplePopulatedState()
+    val updatedGroups = base.duplicateGroups.mapIndexed { idx, group ->
+      if (idx == 0) {
+        group.copy(
+          members = group.members.mapIndexed { memberIdx, member ->
+            member.copy(
+              sourceLabel = if (memberIdx == 0) "Documents/2026" else "Documents/2025",
+              isSelectedForTrash = true,
+            )
+          },
+        )
+      } else {
+        group
+      }
+    }
+    composeTestRule.setContentWithTheme {
+      CleanupScreenContent(
+        uiState = base.copy(duplicateGroups = updatedGroups),
+        onBack = {},
+        onSelectFilter = {},
+        onToggleDuplicateMember = { _, _ -> },
+        onToggleLargeFile = {},
+        onOpenDocument = {},
+        onIgnoreDuplicateGroup = {},
+        onMoveSelectedToTrash = {},
+      )
+    }
+    composeTestRule.onRoot().captureRoboImage()
+  }
 }

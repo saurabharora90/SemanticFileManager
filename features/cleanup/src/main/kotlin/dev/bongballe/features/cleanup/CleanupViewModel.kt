@@ -9,11 +9,13 @@ import dev.bongballe.data.index.IndexSyncTrigger
 import dev.bongballe.data.index.InsightRepository
 import dev.bongballe.libs.base.DispatcherType
 import dev.bongballe.libs.base.deriveSourceLabel
+import dev.bongballe.libs.base.formatDuplicateGroupRationale
+import dev.bongballe.libs.base.formatDuplicateGroupTitle
+import dev.bongballe.libs.base.formatDuplicateLocationLabels
 import dev.bongballe.libs.base.qualifier.WithDispatcherType
 import dev.bongballe.libs.base.qualifier.WithScope
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
-import dev.bongballe.libs.model.DuplicateKind
 import dev.bongballe.libs.model.IndexProgress
 import dev.bongballe.libs.model.Insight
 import dev.bongballe.libs.model.InsightId
@@ -120,12 +122,7 @@ class CleanupViewModel internal constructor(
               .toSet()
             mutableInitialized.add(insight.id)
           } else {
-            val retained = mutableSelections[insight.id].orEmpty().intersect(validMemberIds)
-            mutableSelections[insight.id] = if (retained.size >= validMemberIds.size) {
-              validMemberIds - insight.group.suggestedKeepId
-            } else {
-              retained
-            }
+            mutableSelections[insight.id] = mutableSelections[insight.id].orEmpty().intersect(validMemberIds)
           }
         }
         initializedGroups = mutableInitialized
@@ -198,27 +195,23 @@ class CleanupViewModel internal constructor(
       val selectedForGroup = duplicateSelections[insight.id]
         .orEmpty()
         .intersect(sortedMembers.map { it.id }.toSet())
-      val normalizedSelection = if (selectedForGroup.size >= sortedMembers.size) {
-        selectedForGroup - effectiveKeepId
-      } else {
-        selectedForGroup
-      }
+      val locationLabels = formatDuplicateLocationLabels(sortedMembers.map { it.id.relativePath })
       val members = sortedMembers.map { meta ->
         CleanupMemberUiModel(
           documentId = meta.id,
           displayName = meta.displayName,
           type = meta.type,
           sizeBytes = meta.sizeBytes,
-          sourceLabel = deriveSourceLabel(meta.id.relativePath),
-          isSelectedForTrash = meta.id in normalizedSelection,
+          sourceLabel = locationLabels[meta.id.relativePath] ?: deriveSourceLabel(meta.id.relativePath),
+          isSelectedForTrash = meta.id in selectedForGroup,
           isSuggestedKeep = meta.id == effectiveKeepId,
         )
       }
       CleanupDuplicateGroupUiModel(
         insightId = insight.id,
         kind = insight.group.kind,
-        title = formatGroupTitle(insight.group.kind, members.size),
-        rationale = formatGroupRationale(insight.group.kind, members),
+        title = formatDuplicateGroupTitle(insight.group.kind, members.size),
+        rationale = formatDuplicateGroupRationale(insight.group.kind, members.map { it.documentId.relativePath }),
         members = members,
         isHighlighted = focusId != null && insight.id.value == focusId,
       )
@@ -268,10 +261,6 @@ class CleanupViewModel internal constructor(
     val nextSelected = if (documentId in currentSelected) {
       currentSelected - documentId
     } else {
-      if (currentSelected.size + 1 >= visibleMemberIds.size) {
-        showMessage("Keep at least one copy of this file.")
-        return
-      }
       currentSelected + documentId
     }
     duplicateSelections = duplicateSelections + (insightId to nextSelected)
@@ -444,31 +433,6 @@ class CleanupViewModel internal constructor(
         listOf(event)
       }
       state.copy(snackbarQueue = nextQueue)
-    }
-  }
-
-  private fun formatGroupTitle(kind: DuplicateKind, memberCount: Int): String {
-    val label = when (kind) {
-      DuplicateKind.EXACT -> "Exact duplicate"
-      DuplicateKind.VERSION_CHAIN -> "Version chain"
-      DuplicateKind.NEAR -> "Similar files"
-    }
-    return "$label · $memberCount files"
-  }
-
-  private fun formatGroupRationale(kind: DuplicateKind, members: List<CleanupMemberUiModel>): String {
-    val folderCount = members
-      .map { it.documentId.relativePath.substringBeforeLast('/', "") }
-      .distinct()
-      .size
-    return when (kind) {
-      DuplicateKind.EXACT -> if (folderCount > 1) {
-        "Identical file in $folderCount folders"
-      } else {
-        "Identical file copies in the same folder"
-      }
-      DuplicateKind.VERSION_CHAIN -> "Same document family, keeping newest copy"
-      DuplicateKind.NEAR -> "Visually or closely matching files, keeping best copy"
     }
   }
 

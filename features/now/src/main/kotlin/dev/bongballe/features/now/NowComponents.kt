@@ -17,7 +17,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -32,6 +31,8 @@ import androidx.compose.ui.unit.dp
 import dev.bongballe.libs.base.formatByteSize
 import dev.bongballe.libs.base.formatRelativeDate
 import dev.bongballe.libs.design.SfmBadgeTone
+import dev.bongballe.libs.design.SfmDeadlineCard
+import dev.bongballe.libs.design.SfmDeadlineCardDefaults
 import dev.bongballe.libs.design.SfmHeroCard
 import dev.bongballe.libs.design.SfmHeroCardDefaults
 import dev.bongballe.libs.design.SfmListItemCard
@@ -51,105 +52,35 @@ internal fun NowDeadlineHeroCard(
   modifier: Modifier = Modifier,
 ) {
   val colors = MaterialTheme.colorScheme
-  val typography = MaterialTheme.typography
   val border = if (deadline.isHighlighted) BorderStroke(2.dp, colors.primary) else null
 
-  SfmHeroCard(
+  SfmDeadlineCard(
     modifier = modifier,
-    containerColor = colors.secondaryContainer,
-    contentColor = colors.onSecondaryContainer,
     border = border,
     eyebrow = {
-      SfmHeroCardDefaults.Eyebrow("Upcoming deadline · ${deadline.relativeDuePhrase}")
+      SfmDeadlineCardDefaults.Eyebrow("Upcoming deadline · ${deadline.relativeDuePhrase}")
+    },
+    headerAction = {
+      SfmDeadlineCardDefaults.IgnoreAction(onClick = onDismiss)
     },
     title = {
-      SfmHeroCardDefaults.Title(deadline.title)
+      SfmDeadlineCardDefaults.Title(deadline.title)
     },
-    trailingContent = {
-      Row(
-        verticalAlignment = Alignment.Top,
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-      ) {
-        Surface(
-          shape = RoundedCornerShape(14.dp),
-          color = colors.surface.copy(alpha = 0.72f),
-          contentColor = colors.onSecondaryContainer,
-        ) {
-          Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-          ) {
-            Text(
-              text = deadline.monthShort,
-              style = typography.labelSmallEmphasized,
-            )
-            Text(
-              text = deadline.dayOfMonth,
-              style = typography.titleMediumEmphasized,
-            )
-          }
-        }
-        IconButton(
-          onClick = onDismiss,
-          modifier = Modifier.size(36.dp),
-        ) {
-          Icon(
-            painter = painterResource(id = DesignR.drawable.ic_design_close),
-            contentDescription = "Dismiss ${deadline.title}",
-            tint = colors.onSecondaryContainer.copy(alpha = 0.78f),
-            modifier = Modifier.size(18.dp),
-          )
-        }
-      }
+    dateBadge = {
+      SfmDeadlineCardDefaults.DateBadge(
+        monthShort = deadline.monthShort,
+        dayOfMonth = deadline.dayOfMonth,
+      )
     },
     supportingContent = {
-      Surface(
-        modifier = Modifier.clickable(onClick = onOpenSourceFile),
-        shape = CircleShape,
-        color = colors.surface.copy(alpha = 0.6f),
-        contentColor = colors.onSecondaryContainer,
-      ) {
-        Row(
-          modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-          Icon(
-            painter = painterResource(id = fileIconForType(deadline.sourceType)),
-            contentDescription = null,
-            modifier = Modifier.size(16.dp),
-          )
-          Text(
-            text = deadline.sourceFileName,
-            style = typography.labelMedium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
-          )
-          Icon(
-            painter = painterResource(id = DesignR.drawable.ic_design_open_in_new),
-            contentDescription = null,
-            modifier = Modifier.size(14.dp),
-          )
-        }
-      }
+      SfmDeadlineCardDefaults.SourceFilePill(
+        fileName = deadline.sourceFileName,
+        iconRes = fileIconForType(deadline.sourceType),
+        onClick = onOpenSourceFile,
+      )
     },
     actionContent = {
-      SfmTonalButton(
-        onClick = onAddToCalendar,
-        containerColor = colors.secondary,
-        contentColor = colors.onSecondary,
-      ) {
-        Icon(
-          painter = painterResource(id = DesignR.drawable.ic_design_calendar_add),
-          contentDescription = null,
-          modifier = Modifier.size(18.dp),
-        )
-        Text(
-          text = "Add to calendar",
-          style = typography.labelLargeEmphasized,
-        )
-      }
+      SfmDeadlineCardDefaults.AddToCalendarButton(onClick = onAddToCalendar)
     },
   )
 }
@@ -187,6 +118,48 @@ internal fun NowStorageSavingsHeroCard(
     eyebrow = { SfmHeroCardDefaults.Eyebrow("Storage cleanup") },
     title = { SfmHeroCardDefaults.Title(title) },
     subtitle = { SfmHeroCardDefaults.Subtitle(details) },
+    supportingContent = savings.topDuplicateFileName?.let { fileName ->
+      {
+        Surface(
+          modifier = Modifier.fillMaxWidth(),
+          shape = RoundedCornerShape(14.dp),
+          color = colors.surface.copy(alpha = 0.6f),
+          contentColor = colors.onTertiaryContainer,
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Icon(
+              painter = painterResource(id = fileIconForType(savings.topDuplicateType ?: DocumentType.OTHER)),
+              contentDescription = null,
+              modifier = Modifier.size(18.dp),
+            )
+            Column(
+              modifier = Modifier.weight(1f),
+              verticalArrangement = Arrangement.spacedBy(1.dp),
+            ) {
+              Text(
+                text = fileName,
+                style = typography.labelLargeEmphasized,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+              savings.topDuplicateLocations?.let { locations ->
+                Text(
+                  text = locations,
+                  style = typography.bodySmall,
+                  color = colors.onTertiaryContainer.copy(alpha = 0.82f),
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+            }
+          }
+        }
+      }
+    },
     actionContent = {
       SfmTonalButton(
         onClick = onReviewCleanup,
