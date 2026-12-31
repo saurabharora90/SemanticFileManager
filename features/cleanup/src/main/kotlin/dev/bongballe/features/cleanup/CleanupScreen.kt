@@ -1,0 +1,290 @@
+package dev.bongballe.features.cleanup
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.bongballe.libs.base.formatByteSize
+import dev.bongballe.libs.base.openFileNatively
+import dev.bongballe.libs.design.SfmChipRow
+import dev.bongballe.libs.design.SfmEmptyStateCard
+import dev.bongballe.libs.design.SfmFilterChip
+import dev.bongballe.libs.design.SfmFilterChipDefaults
+import dev.bongballe.libs.design.SfmNestedScaffold
+import dev.bongballe.libs.design.SfmSectionHeader
+import dev.bongballe.libs.design.SfmSectionHeaderDefaults
+import dev.bongballe.libs.design.SfmTonalButton
+import dev.bongballe.libs.design.SfmTopBar
+import dev.bongballe.libs.design.SfmTopBarDefaults
+import dev.bongballe.libs.model.DocumentId
+import dev.bongballe.libs.model.InsightId
+import dev.zacsweers.metrox.viewmodel.metroViewModel
+import kotlinx.coroutines.launch
+import dev.bongballe.libs.design.R as DesignR
+
+@Composable
+fun CleanupScreen(
+  onBack: () -> Unit,
+  modifier: Modifier = Modifier,
+  focusInsightId: String? = null,
+  onResolveInsights: (Collection<InsightId>) -> Unit = {},
+  viewModel: CleanupViewModel = metroViewModel(),
+) {
+  val context = LocalContext.current
+  val actionScope = rememberCoroutineScope()
+  val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+  val snackbarHostState = remember { SnackbarHostState() }
+
+  LaunchedEffect(focusInsightId) {
+    viewModel.setFocusInsightId(focusInsightId)
+  }
+
+  val activeSnackbar = uiState.snackbarQueue.firstOrNull()
+  LaunchedEffect(activeSnackbar?.id) {
+    val event = activeSnackbar ?: return@LaunchedEffect
+    when (event) {
+      is CleanupSnackbarEvent.Message -> {
+        snackbarHostState.showSnackbar(message = event.text, duration = SnackbarDuration.Short)
+      }
+      is CleanupSnackbarEvent.UndoTrash -> {
+        val label = if (event.trashedItems.size == 1) {
+          "Moved ${event.trashedItems.first().second} to Trash"
+        } else {
+          "Moved ${event.trashedItems.size} files to Trash"
+        }
+        val result = snackbarHostState.showSnackbar(
+          message = label,
+          actionLabel = "Undo",
+          duration = SnackbarDuration.Long,
+        )
+        if (result == SnackbarResult.ActionPerformed) {
+          viewModel.undoTrash(event.trashedItems, event.resolvedInsightIds)
+        }
+      }
+    }
+    viewModel.consumeSnackbar(event.id)
+  }
+
+  CleanupScreenContent(
+    uiState = uiState,
+    snackbarHostState = snackbarHostState,
+    onBack = onBack,
+    onSelectFilter = viewModel::selectFilter,
+    onToggleDuplicateMember = viewModel::toggleDuplicateMemberForTrash,
+    onToggleLargeFile = viewModel::toggleLargeFileForTrash,
+    onOpenDocument = { docId ->
+      actionScope.launch {
+        val opened = openFileNatively(context, viewModel.resolveFile(docId), viewModel.ioContext)
+        if (!opened) {
+          viewModel.showMessage("No app available to open this file.")
+        }
+      }
+    },
+    onIgnoreDuplicateGroup = { insightId ->
+      viewModel.ignoreDuplicateGroup(insightId, onResolveInsights)
+    },
+    onMoveSelectedToTrash = {
+      viewModel.moveSelectedToTrash(onResolveInsights)
+    },
+    modifier = modifier,
+  )
+}
+
+@Composable
+internal fun CleanupScreenContent(
+  uiState: CleanupUiState,
+  onBack: () -> Unit,
+  onSelectFilter: (CleanupFilter) -> Unit,
+  onToggleDuplicateMember: (InsightId, DocumentId) -> Unit,
+  onToggleLargeFile: (DocumentId) -> Unit,
+  onOpenDocument: (DocumentId) -> Unit,
+  onIgnoreDuplicateGroup: (InsightId) -> Unit,
+  onMoveSelectedToTrash: () -> Unit,
+  modifier: Modifier = Modifier,
+  snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
+) {
+  val colors = MaterialTheme.colorScheme
+  val typography = MaterialTheme.typography
+  val listState = rememberLazyListState()
+  var scrolledFocusId by rememberSaveable { mutableStateOf<String?>(null) }
+
+  LaunchedEffect(uiState.loaded, uiState.focusInsightId, uiState.visibleDuplicateGroups) {
+    if (!uiState.loaded) return@LaunchedEffect
+    val target = uiState.focusInsightId ?: run {
+      scrolledFocusId = null
+      return@LaunchedEffect
+    }
+    if (target == scrolledFocusId) return@LaunchedEffect
+    val idx = uiState.visibleDuplicateGroups.indexOfFirst { it.insightId.value == target }
+    if (idx >= 0) {
+      val headerCount = if (uiState.showFilterChips) 2 else 1
+      listState.animateScrollToItem(headerCount + idx)
+      scrolledFocusId = target
+    }
+  }
+
+  SfmNestedScaffold(
+    modifier = modifier.fillMaxSize(),
+    containerColor = colors.surface,
+    contentColor = colors.onSurface,
+    snackbarHost = { SnackbarHost(snackbarHostState) },
+    topBar = {
+      Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = colors.surface,
+      ) {
+        SfmTopBar(
+          modifier = Modifier
+            .statusBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+          navigationIcon = { SfmTopBarDefaults.BackButton(onClick = onBack) },
+          title = { SfmTopBarDefaults.CompactTitle("Review & clean") },
+        )
+      }
+    },
+    bottomBar = {
+      if (!uiState.isEmpty && uiState.loaded) {
+        Surface(
+          modifier = Modifier.fillMaxWidth(),
+          color = colors.surface,
+          shadowElevation = 6.dp,
+        ) {
+          val ctaLabel = when (uiState.selectedCount) {
+            0 -> "Move to Trash"
+            1 -> "Move 1 file to Trash (${formatByteSize(uiState.selectedBytes)})"
+            else -> "Move ${uiState.selectedCount} files to Trash (${formatByteSize(uiState.selectedBytes)})"
+          }
+          SfmTonalButton(
+            onClick = onMoveSelectedToTrash,
+            enabled = uiState.selectedCount > 0 && !uiState.isBusy,
+            containerColor = colors.tertiary,
+            contentColor = colors.onTertiary,
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
+            modifier = Modifier
+              .fillMaxWidth()
+              .navigationBarsPadding()
+              .padding(horizontal = 16.dp, vertical = 12.dp),
+          ) {
+            Text(text = ctaLabel, style = typography.labelLargeEmphasized)
+          }
+        }
+      }
+    },
+  ) { innerPadding ->
+    LazyColumn(
+      state = listState,
+      modifier = Modifier.fillMaxSize(),
+      contentPadding = PaddingValues(
+        start = 16.dp,
+        end = 16.dp,
+        top = innerPadding.calculateTopPadding() + 4.dp,
+        bottom = innerPadding.calculateBottomPadding() + 16.dp,
+      ),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      if (!uiState.loaded) {
+        // Wait for initial repository loads before rendering hero or empty state.
+      } else if (uiState.isEmpty) {
+        item(key = "cleanup_empty") {
+          SfmEmptyStateCard(
+            icon = {
+              Icon(
+                painter = painterResource(id = DesignR.drawable.ic_design_check),
+                contentDescription = null,
+                tint = colors.primary,
+                modifier = Modifier.size(32.dp),
+              )
+            },
+            title = {
+              Text(text = "Everything looks tidy", style = typography.titleMediumEmphasized)
+            },
+            subtitle = {
+              Text(
+                text = "No duplicate copies or large untouched files were found in your local index.",
+                style = typography.bodyMedium,
+                color = colors.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+              )
+            },
+          )
+        }
+      } else {
+        item(key = "summary_hero") {
+          CleanupSummaryHeroCard(
+            selectedBytes = uiState.selectedBytes,
+            selectedCount = uiState.selectedCount,
+          )
+        }
+
+        if (uiState.showFilterChips) {
+          item(key = "filter_chips") {
+            SfmChipRow(contentPadding = PaddingValues(horizontal = 0.dp)) {
+              items(CleanupFilter.entries, key = { it.name }) { filter ->
+                SfmFilterChip(
+                  selected = uiState.activeFilter == filter,
+                  onClick = { onSelectFilter(filter) },
+                  label = { SfmFilterChipDefaults.Label(filter.label, uiState.activeFilter == filter) },
+                )
+              }
+            }
+          }
+        }
+
+        items(uiState.visibleDuplicateGroups, key = { "dup:${it.insightId.value}" }) { group ->
+          CleanupDuplicateGroupCard(
+            group = group,
+            onToggleMember = { member -> onToggleDuplicateMember(group.insightId, member.documentId) },
+            onOpenMember = { member -> onOpenDocument(member.documentId) },
+            onIgnoreGroup = { onIgnoreDuplicateGroup(group.insightId) },
+          )
+        }
+
+        if (uiState.visibleLargeFiles.isNotEmpty()) {
+          item(key = "large_header") {
+            SfmSectionHeader(
+              title = { SfmSectionHeaderDefaults.Title("Large & untouched (90+ days)") },
+              modifier = Modifier.padding(top = 4.dp),
+            )
+          }
+          items(uiState.visibleLargeFiles, key = { "large:${it.documentId.relativePath}" }) { item ->
+            CleanupLargeFileRow(
+              item = item,
+              nowEpochMillis = uiState.nowEpochMillis,
+              onToggle = { onToggleLargeFile(item.documentId) },
+              onOpen = { onOpenDocument(item.documentId) },
+            )
+          }
+        }
+      }
+    }
+  }
+}

@@ -94,6 +94,7 @@ dependencies {
   implementation(project(":data:llm:impl"))
   implementation(project(":data:preferences:api"))
   implementation(project(":data:preferences:impl"))
+  implementation(project(":features:cleanup"))
   implementation(project(":features:files"))
   implementation(project(":features:settings"))
   implementation(project(":libs:base"))
