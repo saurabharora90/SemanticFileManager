@@ -7,6 +7,7 @@ import dev.bongballe.data.embedding.TextEmbedder
 import dev.bongballe.data.embedding.VectorMath
 import dev.bongballe.data.files.FileStorageRepository
 import dev.bongballe.libs.base.DispatcherType
+import dev.bongballe.libs.base.isFutureOrTodayDeadline
 import dev.bongballe.libs.base.qualifier.WithDispatcherType
 import dev.bongballe.libs.extract.DocumentExtractor
 import dev.bongballe.libs.extract.OcrUnavailableException
@@ -28,6 +29,8 @@ import dev.zacsweers.metro.ContributesBinding
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import java.io.IOException
+import java.time.Instant
+import java.time.ZoneId
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -63,6 +66,7 @@ internal constructor(
   private val duplicateDetector: DuplicateDetector,
   private val dossierClusterer: DossierClusterer,
   private val ioContext: CoroutineContext,
+  private val zoneIdProvider: () -> ZoneId = { ZoneId.systemDefault() },
 ) : DocumentIndexer {
 
   @Inject
@@ -323,6 +327,7 @@ internal constructor(
         removedIds.isEmpty() &&
         backfilledCount == 0
       ) {
+        pruneExpiredDeadlinesIfNeeded(nowEpochMillis)
         val counts = countDeferredDocuments(store.getAllDocuments())
         val completed = IndexProgress.Completed(
           indexedCount = 0,
@@ -595,6 +600,8 @@ internal constructor(
     val deadlines = mutableListOf<Insight.Deadline>()
     var chunkOffset = 0
     var extractedPageCount = 0
+    var inspectedSubject = false
+    var documentSubjectHint: String? = null
 
     // Process PDF pages in bounded 25-page batches so large PDFs never accumulate all pages in RAM.
     if (pageCount > 0) {
@@ -642,12 +649,21 @@ internal constructor(
 
         if (batchPages.isNotEmpty()) {
           extractedPageCount += batchPages.count { it.text.isNotBlank() }
+          val fallbackToPageSubject = if (!inspectedSubject && batchPages.any { it.text.isNotBlank() }) {
+            documentSubjectHint = deadlineExtractor.extractDocumentSubject(batchPages)
+            inspectedSubject = true
+            false
+          } else {
+            !inspectedSubject
+          }
           deadlines.addAll(
             deadlineExtractor.extract(
               documentId = candidate.id,
               displayName = candidate.displayName,
               pages = batchPages,
               nowEpochMillis = nowEpochMillis,
+              documentSubjectHint = documentSubjectHint,
+              fallbackToPageSubject = fallbackToPageSubject,
             ),
           )
           batchPages.forEach { page ->
@@ -747,21 +763,40 @@ internal constructor(
     )
   }
 
+  private fun pruneExpiredDeadlinesIfNeeded(nowEpochMillis: Long) {
+    val today = Instant.ofEpochMilli(nowEpochMillis).atZone(zoneIdProvider()).toLocalDate()
+    val existing = store.getAllInsights()
+    val filtered = existing.filter { insight ->
+      insight !is Insight.Deadline || isFutureOrTodayDeadline(insight.dueDateIso, today)
+    }
+    if (filtered.size != existing.size) {
+      store.replaceInsights(filtered)
+      logcat(LogPriority.INFO) {
+        "Pruned expired deadlines on no-op sync: removed=${existing.size - filtered.size}"
+      }
+    }
+  }
+
   private fun refreshInsightsAndDossiers(
     nowEpochMillis: Long,
     removedIds: Set<DocumentId>,
     reindexedDeadlines: Map<DocumentId, List<Insight.Deadline>>,
   ) {
+    val today = Instant.ofEpochMilli(nowEpochMillis).atZone(zoneIdProvider()).toLocalDate()
     val allDocs = store.getAllDocuments()
     val activeDocIds = allDocs.map { it.metadata.id }.toSet()
     val existingById = store.getAllInsights().associateBy { it.id }
 
-    // Keep surviving deadlines for untouched documents, drop stale/removed ones, add fresh ones.
+    // Keep surviving future-or-today deadlines for untouched documents, drop stale/expired ones, add fresh ones.
     val retainedDeadlines = existingById.values
       .filterIsInstance<Insight.Deadline>()
       .filter { deadline ->
         val docId = deadline.documentIds.firstOrNull()
-        docId != null && docId in activeDocIds && docId !in removedIds && docId !in reindexedDeadlines
+        docId != null &&
+          docId in activeDocIds &&
+          docId !in removedIds &&
+          docId !in reindexedDeadlines &&
+          isFutureOrTodayDeadline(deadline.dueDateIso, today)
       }
     val freshDeadlines = reindexedDeadlines.values.flatten().distinctBy { it.id }.map { fresh ->
       val prev = existingById[fresh.id]

@@ -1225,6 +1225,74 @@ class DocumentIndexPipelineTest {
   }
 
   @Test
+  fun noOpSync_prunesExpiredDeadlinesWithoutReindexing(): Unit = runBlocking {
+    val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
+    val docFile = File(docsDir, "electric.txt").apply {
+      writeText(
+        "PACIFIC POWER & LIGHT\n" +
+          "Amount Due: \$84.20\n" +
+          "Payment due 2027-01-15.\n" +
+          "Old payment due 2025-01-10.",
+      )
+    }
+    val day2026 = java.time.LocalDate.of(2026, 12, 30)
+      .atStartOfDay(java.time.ZoneOffset.UTC)
+      .toInstant()
+      .toEpochMilli()
+    val embedCalls = java.util.concurrent.atomic.AtomicInteger(0)
+    val countingEmbedder = object : dev.bongballe.data.embedding.TextEmbedder {
+      override suspend fun resolveDescriptor(allowDownload: Boolean) =
+        dev.bongballe.data.embedding.EmbedderResolution.Ready(
+          dev.bongballe.data.embedding.EmbedderDescriptor("cnt_v1", 256),
+        )
+
+      override suspend fun isAvailable(): Boolean = true
+
+      override suspend fun embed(
+        text: String,
+        task: dev.bongballe.data.embedding.EmbeddingTask,
+        title: String?,
+      ): FloatArray {
+        embedCalls.incrementAndGet()
+        return FloatArray(256).apply { this[0] = 1f }
+      }
+    }
+    val utcIndexer = DefaultDocumentIndexer(
+      fileStorage = fileStorage,
+      extractor = DefaultDocumentExtractor(Dispatchers.Unconfined),
+      chunker = TextChunker(),
+      embedder = countingEmbedder,
+      store = store,
+      deadlineExtractor = DeadlineExtractor(
+        localeProvider = { java.util.Locale.US },
+        zoneIdProvider = { java.time.ZoneOffset.UTC },
+      ),
+      duplicateDetector = DuplicateDetector(),
+      dossierClusterer = EmbeddingDossierClusterer(),
+      ioContext = Dispatchers.Unconfined,
+      zoneIdProvider = { java.time.ZoneOffset.UTC },
+    )
+
+    utcIndexer.sync(nowEpochMillis = day2026)
+    val initialDeadlines = store.getAllInsights().filterIsInstance<Insight.Deadline>()
+    assertThat(initialDeadlines).hasSize(1)
+    assertThat(initialDeadlines.single().dueDateIso).isEqualTo("2027-01-15")
+    assertThat(initialDeadlines.single().title).isEqualTo("Pacific Power & Light · Payment due")
+
+    // No-op sync on a later date prunes expired deadlines without touching embeddings or files.
+    embedCalls.set(0)
+    val dayAfterDue = java.time.LocalDate.of(2027, 1, 16)
+      .atStartOfDay(java.time.ZoneOffset.UTC)
+      .toInstant()
+      .toEpochMilli()
+    val noOpResult = utcIndexer.sync(nowEpochMillis = dayAfterDue)
+    assertThat(noOpResult.indexedCount).isEqualTo(0)
+    assertThat(embedCalls.get()).isEqualTo(0)
+    assertThat(store.getAllInsights().filterIsInstance<Insight.Deadline>()).isEmpty()
+    assertThat(docFile.exists()).isTrue()
+  }
+
+  @Test
   fun lazyInit_doesNotOpenDatabaseUntilFirstAccessAndGetIndexedMetadataReturnsPersistedMetadata(): Unit = runBlocking {
     val lazyDir = tempFolder.newFolder("lazy_objectbox_db")
     val lazyStore = ObjectBoxIndexStore(lazyDir, Dispatchers.Unconfined)
