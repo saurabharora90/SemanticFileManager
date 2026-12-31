@@ -167,8 +167,8 @@ internal fun DossiersLensContent(
         } else {
           EmptyStateCard(
             iconRes = R.drawable.ic_files_dossier,
-            title = "No dossiers yet",
-            subtitle = "Add files to a dossier from the file menu, or run indexing to cluster automatically.",
+            title = "No collections yet",
+            subtitle = "Add files from any file's menu, or wait for your files to be grouped automatically.",
             modifier = Modifier.animateItem(
               fadeInSpec = motion.defaultEffectsSpec(),
               placementSpec = motion.defaultSpatialSpec(),
@@ -277,13 +277,13 @@ private fun DossiersIndexingCard(
           modifier = Modifier.size(20.dp),
         )
         Text(
-          text = "Building your dossiers",
+          text = "Building your collections",
           style = typography.titleMediumEmphasized,
         )
       }
       Text(
-        text = "Please wait for indexing to complete while dossiers are populated. " +
-          "You can also check live progress on the Now tab.",
+        text = "Related files are being grouped as your phone scans. " +
+          "You can check progress on the Now tab.",
         style = typography.bodyMedium,
       )
       when (progress) {
@@ -695,7 +695,7 @@ private fun DossierDetailTopBar(
     navigationIcon = {
       SfmTopBarDefaults.BackButton(
         onClick = onBack,
-        contentDescription = "Back to dossiers",
+        contentDescription = "Back to collections",
       )
     },
     actions = {
@@ -713,7 +713,7 @@ private fun DossierDetailTopBar(
         ) { pinned ->
           Icon(
             painter = painterResource(id = if (pinned) R.drawable.ic_files_pin_filled else R.drawable.ic_files_pin),
-            contentDescription = if (pinned) "Unpin dossier" else "Pin dossier",
+            contentDescription = if (pinned) "Unpin collection" else "Pin collection",
             tint = pinTint,
             modifier = Modifier.size(22.dp),
           )
@@ -722,12 +722,12 @@ private fun DossierDetailTopBar(
       Box {
         SfmTopBarDefaults.ActionButton(
           iconRes = R.drawable.ic_files_more_vert,
-          contentDescription = "Dossier options",
+          contentDescription = "Collection options",
           onClick = { menuExpanded = true },
         )
         DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
           DropdownMenuItem(
-            text = { Text("Rename dossier") },
+            text = { Text("Rename collection") },
             onClick = {
               menuExpanded = false
               onRenameClick()
@@ -794,7 +794,7 @@ private fun DossierHeroCard(
         ),
       )
       Text(
-        text = "$fileLabel across $folderLabel · Zero files moved",
+        text = "$fileLabel from $folderLabel",
         style = typography.bodyMedium,
       )
       dossier.deadline?.let { deadline ->
@@ -900,7 +900,7 @@ internal fun AddToDossierSheetContent(
       .padding(bottom = 24.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
-    Text(text = "Add to Dossier", style = typography.headlineSmallEmphasized)
+    Text(text = "Add to collection", style = typography.headlineSmallEmphasized)
     Text(
       text = item.name,
       style = typography.bodySmall,
@@ -944,7 +944,7 @@ internal fun AddToDossierSheetContent(
       value = newName,
       onValueChange = { newName = it },
       singleLine = true,
-      label = { Text("New dossier name") },
+      label = { Text("New collection name") },
       modifier = Modifier.fillMaxWidth(),
     )
     Row(
@@ -971,7 +971,7 @@ internal fun RenameDossierDialog(
   var text by remember(dossier.id) { mutableStateOf(dossier.name) }
   AlertDialog(
     onDismissRequest = onDismiss,
-    title = { Text("Rename dossier") },
+    title = { Text("Rename collection") },
     text = {
       OutlinedTextField(
         value = text,

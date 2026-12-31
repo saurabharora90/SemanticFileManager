@@ -617,7 +617,7 @@ class MlKitGenAiPromptLlmEngine internal constructor(
     const val DEFAULT_MODEL_DISPLAY_NAME = "Gemini Nano"
     const val UNAVAILABLE_REASON =
       "Gemini Nano via Android AICore is not supported on this device. " +
-        "Keyword search, OCR, and dossiers still run on-device."
+        "Keyword search, OCR, and collections still run on-device."
     private const val BACKGROUND_BLOCKED_MESSAGE = "Gemini Nano can only run while the app is open."
     private const val APPROX_CHARS_PER_TOKEN = 4
     private const val MIN_INPUT_TOKENS = 64

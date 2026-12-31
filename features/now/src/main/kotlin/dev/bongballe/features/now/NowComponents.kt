@@ -6,8 +6,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -26,22 +28,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.bongballe.libs.base.formatByteSize
-import dev.bongballe.libs.base.formatRelativeDate
 import dev.bongballe.libs.base.isRedundantDeadlineSubtitle
-import dev.bongballe.libs.design.SfmBadgeTone
 import dev.bongballe.libs.design.SfmDeadlineCard
 import dev.bongballe.libs.design.SfmDeadlineCardDefaults
-import dev.bongballe.libs.design.SfmFileRowDefaults
-import dev.bongballe.libs.design.SfmFileThumbnail
+import dev.bongballe.libs.design.SfmEmptyStateCard
 import dev.bongballe.libs.design.SfmHeroCard
 import dev.bongballe.libs.design.SfmHeroCardDefaults
-import dev.bongballe.libs.design.SfmListItemCard
+import dev.bongballe.libs.design.SfmOutlinedButton
 import dev.bongballe.libs.design.SfmSectionHeader
 import dev.bongballe.libs.design.SfmSectionHeaderDefaults
-import dev.bongballe.libs.design.SfmStatusBadge
 import dev.bongballe.libs.design.SfmTonalButton
 import dev.bongballe.libs.model.DocumentType
 import dev.bongballe.libs.design.R as DesignR
@@ -114,7 +113,6 @@ internal fun NowStorageSavingsHeroCard(
       val noun = if (savings.staleFileCount == 1) "file" else "files"
       add("${savings.staleFileCount} large untouched $noun")
     }
-    add("Always undoable")
   }.joinToString(" · ")
 
   SfmHeroCard(
@@ -123,7 +121,7 @@ internal fun NowStorageSavingsHeroCard(
     contentColor = colors.onTertiaryContainer,
     eyebrow = { SfmHeroCardDefaults.Eyebrow("Storage cleanup") },
     title = { SfmHeroCardDefaults.Title(title) },
-    subtitle = { SfmHeroCardDefaults.Subtitle(details) },
+    subtitle = details.takeIf { it.isNotEmpty() }?.let { { SfmHeroCardDefaults.Subtitle(it) } },
     supportingContent = savings.topDuplicateFileName?.let { fileName ->
       {
         Surface(
@@ -191,7 +189,7 @@ internal fun NowDossiersStrip(
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
-  val heading = if (hasPinnedDossiers) "Pinned dossiers" else "Living dossiers"
+  val heading = if (hasPinnedDossiers) "Pinned collections" else "Collections"
 
   Column(
     modifier = modifier.fillMaxWidth(),
@@ -272,48 +270,89 @@ internal fun NowDossiersStrip(
 }
 
 @Composable
-internal fun NowRecentActivityRow(
-  item: NowRecentFileUiModel,
-  nowEpochMillis: Long,
-  onClick: () -> Unit,
+internal fun NowIndexingEmptyStateCard(
+  notificationsEnabled: Boolean,
+  onEnableNotifications: () -> Unit,
+  onExploreFiles: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
-  val dateText = formatRelativeDate(item.lastModifiedEpochMillis, nowEpochMillis)
+  val subtitleText = if (notificationsEnabled) {
+    "Deadlines, duplicate cleanup, and collections will appear here once indexing completes. " +
+      "We'll notify you when it's ready. In the meantime, you can explore your files in the Files tab."
+  } else {
+    "Deadlines, duplicate cleanup, and collections will appear here once indexing completes. " +
+      "Enable notifications to know when it's ready, or check back later. " +
+      "In the meantime, you can explore your files in the Files tab."
+  }
 
-  SfmListItemCard(
+  SfmEmptyStateCard(
     modifier = modifier,
-    onClick = onClick,
-    leadingContent = {
-      SfmFileThumbnail(
-        file = item.file,
-        displayName = item.displayName,
-        documentType = item.type,
-        lastModifiedEpochMillis = item.lastModifiedEpochMillis,
-        sizeBytes = item.sizeBytes,
-        modifier = Modifier.size(40.dp),
+    icon = {
+      Icon(
+        painter = painterResource(id = DesignR.drawable.ic_design_sparkle),
+        contentDescription = null,
+        tint = colors.primary,
+        modifier = Modifier.size(32.dp),
       )
     },
-    headlineContent = {
-      SfmFileRowDefaults.Title(text = item.displayName)
-    },
-    supportingContent = {
+    title = {
       Text(
-        text = "${formatByteSize(item.sizeBytes)} · $dateText",
-        style = typography.bodySmall,
-        color = colors.onSurfaceVariant,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
+        text = "Preparing intelligent insights",
+        style = typography.titleMediumEmphasized,
+        textAlign = TextAlign.Center,
       )
     },
-    trailingContent = {
-      SfmStatusBadge(tone = SfmBadgeTone.Neutral) {
-        Text(
-          text = item.sourceLabel,
-          style = typography.labelSmallEmphasized,
-          maxLines = 1,
-        )
+    subtitle = {
+      Text(
+        text = subtitleText,
+        style = typography.bodyMedium,
+        color = colors.onSurfaceVariant,
+        textAlign = TextAlign.Center,
+      )
+    },
+    action = {
+      if (notificationsEnabled) {
+        SfmTonalButton(
+          onClick = onExploreFiles,
+          modifier = Modifier.padding(top = 6.dp),
+        ) {
+          Icon(
+            painter = painterResource(id = DesignR.drawable.ic_design_folder),
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+          )
+          Text(
+            text = "Explore files",
+            style = typography.labelLargeEmphasized,
+          )
+        }
+      } else {
+        FlowRow(
+          modifier = Modifier.padding(top = 6.dp),
+          horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          SfmTonalButton(onClick = onEnableNotifications) {
+            Text(
+              text = "Enable notifications",
+              style = typography.labelLargeEmphasized,
+            )
+          }
+          SfmOutlinedButton(onClick = onExploreFiles) {
+            Icon(
+              painter = painterResource(id = DesignR.drawable.ic_design_folder),
+              contentDescription = null,
+              modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+              text = "Explore files",
+              style = typography.labelLargeEmphasized,
+            )
+          }
+        }
       }
     },
   )

@@ -302,7 +302,7 @@ object SfmDuplicateGroupCardDefaults {
   @Composable
   fun AllCopiesTrashNotice(
     modifier: Modifier = Modifier,
-    text: String = "All copies will move to Trash (always undoable)",
+    text: String = "All copies will move to Trash",
   ) {
     val colors = MaterialTheme.colorScheme
     Surface(

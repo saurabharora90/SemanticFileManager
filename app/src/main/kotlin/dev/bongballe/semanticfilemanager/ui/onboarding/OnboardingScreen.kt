@@ -213,7 +213,7 @@ private fun StorageAccessStepContent(
       Spacer(modifier = Modifier.height(24.dp))
       if (showStepProgress) {
         Text(
-          text = "STEP 1 OF 2 · STORAGE",
+          text = "STEP 1 OF 2",
           style = typography.labelMediumEmphasized,
           color = colors.primary,
           textAlign = TextAlign.Center,
@@ -227,7 +227,7 @@ private fun StorageAccessStepContent(
       )
       Spacer(modifier = Modifier.height(10.dp))
       Text(
-        text = "Needed so you can browse folders and search across downloads, PDFs, and screenshots.",
+        text = "Let the app browse your folders and search inside your PDFs, downloads, and screenshots.",
         style = typography.bodyLarge,
         color = colors.onSurfaceVariant,
         textAlign = TextAlign.Center,
@@ -237,16 +237,16 @@ private fun StorageAccessStepContent(
         iconRes = R.drawable.ic_folder_key,
         iconContainerColor = colors.primary,
         iconTint = colors.onPrimary,
-        title = "All files access",
-        description = "Browse, search, and organize files across your device storage.",
+        title = "All your folders",
+        description = "Browse, search, and organize everything saved on your phone.",
       )
       Spacer(modifier = Modifier.height(12.dp))
       PermissionRationaleCard(
         iconRes = R.drawable.ic_shield_check,
         iconContainerColor = colors.primaryContainer,
         iconTint = colors.onPrimaryContainer,
-        title = "Private on-device AI",
-        description = "Your files and extracted text stay on your device. Never uploaded.",
+        title = "100% on your phone",
+        description = "Your files and search index never leave your phone.",
       )
     }
 
@@ -264,13 +264,13 @@ private fun StorageAccessStepContent(
           .height(56.dp),
       ) {
         Text(
-          text = "Grant file access",
+          text = "Allow file access",
           style = typography.titleMediumEmphasized,
         )
       }
       TextButton(onClick = onLearnMoreClick) {
         Text(
-          text = "Learn how permissions work",
+          text = "About permissions",
           style = typography.labelLargeEmphasized,
         )
       }
@@ -318,14 +318,13 @@ private fun NotificationsRationaleStepContent(
       )
       Spacer(modifier = Modifier.height(8.dp))
       Text(
-        text = "Stay ahead,\nnever spammed.",
+        text = "Helpful reminders,\nno spam",
         style = typography.headlineLargeEmphasized,
         textAlign = TextAlign.Center,
       )
       Spacer(modifier = Modifier.height(10.dp))
       Text(
-        text = "Get timely reminders for renewals, new duplicate copies, and background scan progress. " +
-          "No promos, ever.",
+        text = "Get a heads-up for upcoming renewals, duplicate files, and other intelligent reminders.",
         style = typography.bodyMedium,
         color = colors.onSurfaceVariant,
         textAlign = TextAlign.Center,
@@ -338,11 +337,11 @@ private fun NotificationsRationaleStepContent(
       ) {
         Text(
           text = buildAnnotatedString {
-            append("Skip for now and every alert still waits quietly inside your ")
+            append("Everything also shows up in your ")
             withStyle(SpanStyle(color = colors.onSurface, fontWeight = FontWeight.Bold)) {
               append("Now")
             }
-            append(" tab.")
+            append(" tab whenever you open the app.")
           },
           style = typography.bodySmall,
           color = colors.onSurfaceVariant,
@@ -769,19 +768,18 @@ private fun PermissionsExplainerSheetContent(
       style = typography.headlineSmallEmphasized,
     )
     ExplainerItem(
-      title = "Files on your device",
-      body = "Scans shared storage on your device so you can browse and search all your files, " +
-        "skipping Android/data, Android/obb, and hidden system folders.",
+      title = "Only your personal files",
+      body = "You can browse and search folders like Downloads, Documents, and Photos. " +
+        "Hidden system and app folders are skipped.",
     )
     ExplainerItem(
-      title = "Documents stay on device",
-      body = "Indexing, OCR, search, and redaction run locally on your device. " +
-        "Cloud backup is disabled and your documents are never uploaded.",
+      title = "Everything stays on your phone",
+      body = "Search, reading text in photos, and redaction all run locally. " +
+        "Cloud backup is off, and your files are never uploaded.",
     )
     ExplainerItem(
-      title = "Safe by default",
-      body = "Virtual Dossiers never move files on disk. Moving items to Trash keeps them " +
-        "recoverable for 30 days.",
+      title = "Your folders stay untouched",
+      body = "Collections group related files without moving or changing anything on your phone.",
     )
     Spacer(modifier = Modifier.height(4.dp))
     SfmPrimaryButton(

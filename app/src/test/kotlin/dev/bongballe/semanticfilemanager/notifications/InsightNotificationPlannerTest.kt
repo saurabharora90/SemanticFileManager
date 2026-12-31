@@ -138,6 +138,7 @@ class InsightNotificationPlannerTest {
     )
     assertThat(fired).hasSize(1)
     assertThat(fired.single()).isInstanceOf(PlannedNotification.WeeklyStorageDigest::class.java)
+    assertThat(fired.single().body).isEqualTo("2 duplicate groups · 1 large untouched file")
   }
 
   @Test
@@ -379,7 +380,7 @@ class InsightNotificationPlannerTest {
       zoneId = zoneId,
     ).single() as PlannedNotification.WeeklyStorageDigest
     assertThat(digest.title).isEqualTo("2 large files untouched")
-    assertThat(digest.body).isEqualTo("Always undoable")
+    assertThat(digest.body).isEqualTo("Tap to review and free up space")
   }
 
   private fun deadline(

@@ -46,7 +46,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SheetState
 import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
@@ -79,11 +78,13 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.bongballe.libs.base.formatTrashUndoMessage
 import dev.bongballe.libs.base.openAddToCalendar
 import dev.bongballe.libs.design.SfmChipRow
 import dev.bongballe.libs.design.SfmFilterChip
 import dev.bongballe.libs.design.SfmFilterChipDefaults
 import dev.bongballe.libs.design.SfmModalBottomSheet
+import dev.bongballe.libs.design.SfmSnackbarHost
 import dev.bongballe.libs.design.SfmTopBar
 import dev.bongballe.libs.design.SfmTopBarDefaults
 import dev.bongballe.libs.design.rememberSfmBottomSheetState
@@ -162,11 +163,11 @@ fun FilesScreen(
         snackbarHostState.showSnackbar(message = event.text, duration = SnackbarDuration.Short)
       }
       is FilesSnackbarEvent.UndoTrash -> {
-        val label = if (event.trashedItems.size == 1) {
-          "Moved ${event.trashedItems.first().second} to Trash"
-        } else {
-          "Moved ${event.trashedItems.size} items to Trash"
-        }
+        val label = formatTrashUndoMessage(
+          count = event.trashedItems.size,
+          singleItemName = event.trashedItems.firstOrNull()?.second,
+          pluralNoun = "items",
+        )
         val result = snackbarHostState.showSnackbar(
           message = label,
           actionLabel = "Undo",
@@ -524,7 +525,7 @@ internal fun FilesContent(
         animationSpec = motion.defaultSpatialSpec(),
         label = "snackbarBottomPadding",
       )
-      SnackbarHost(
+      SfmSnackbarHost(
         hostState = snackbarHostState,
         modifier = Modifier
           .align(Alignment.BottomCenter)

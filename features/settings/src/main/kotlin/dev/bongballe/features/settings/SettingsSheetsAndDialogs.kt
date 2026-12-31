@@ -201,7 +201,7 @@ internal fun IndexInspectorSheetContent(
       InspectorStatRow("Text chunks", formatIntegerCount(stats.totalChunkCount))
       SfmGroupedCardDefaults.Divider(color = colors.surfaceContainerLow)
       InspectorStatRow(
-        "Dossiers · Active insights",
+        "Collections · Active insights",
         "${formatIntegerCount(stats.dossierCount)} · ${formatIntegerCount(stats.activeInsightCount)}",
       )
       SfmGroupedCardDefaults.Divider(color = colors.surfaceContainerLow)
@@ -398,7 +398,7 @@ internal fun WipeIndexConfirmDialog(
     title = { Text("Wipe AI index?") },
     text = {
       Text(
-        "Remove $docText, extracted text, embeddings, dossiers, and insights from the local index? " +
+        "Remove $docText, extracted text, embeddings, collections, and insights from the local index? " +
           "Your original files on storage will not be deleted.",
       )
     },

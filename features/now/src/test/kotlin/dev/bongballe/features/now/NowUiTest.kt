@@ -27,14 +27,12 @@ class NowUiTest {
   val composeTestRule = createComposeRule()
 
   @Test
-  fun nowScreen_triggersCalendarSourceDismissReviewDossierAndRecentActions() {
-    val now = 1_793_491_200_000L // Nov 1, 2026
+  fun nowScreen_triggersCalendarSourceDismissReviewAndDossierActions() {
     val deadlineId = InsightId("deadline:lease")
     val leaseDoc = DocumentId("Documents/Lease_2027.pdf")
-    val recentDoc = DocumentId("WhatsApp/Media/Receipt.jpg")
     var calendarClicked = false
     var dismissedId: InsightId? = null
-    var openedDocs = mutableListOf<DocumentId>()
+    val openedDocs = mutableListOf<DocumentId>()
     var reviewClicked = false
     var openedDossierId: String? = null
     var seeAllClicked = false
@@ -74,17 +72,6 @@ class NowUiTest {
           hasActiveAlert = true,
         ),
       ),
-      recentFiles = listOf(
-        NowRecentFileUiModel(
-          documentId = recentDoc,
-          displayName = "Receipt.jpg",
-          type = DocumentType.IMAGE,
-          sizeBytes = 640L * 1_024L,
-          lastModifiedEpochMillis = now,
-          sourceLabel = "WhatsApp",
-        ),
-      ),
-      nowEpochMillis = now,
     )
 
     composeTestRule.setContentWithTheme {
@@ -121,14 +108,13 @@ class NowUiTest {
     composeTestRule.onNodeWithText("Review & clean").performScrollTo().performClick()
     assertThat(reviewClicked).isTrue()
 
+    composeTestRule.onNodeWithText("Always undoable", substring = true, ignoreCase = true).assertDoesNotExist()
+    composeTestRule.onNodeWithText("Pinned collections").performScrollTo().assertIsDisplayed()
     composeTestRule.onNodeWithText("Apartment").performScrollTo().performClick()
     assertThat(openedDossierId).isEqualTo("dos-apt")
 
     composeTestRule.onNodeWithText("See all").performScrollTo().performClick()
     assertThat(seeAllClicked).isTrue()
-
-    composeTestRule.onNodeWithText("Receipt.jpg").performScrollTo().performClick()
-    assertThat(openedDocs).contains(recentDoc)
   }
 
   @Test
@@ -205,5 +191,117 @@ class NowUiTest {
     ).assertIsDisplayed()
     composeTestRule.onNodeWithText("Scan photos now").performClick()
     assertThat(scanClicks).isEqualTo(1)
+  }
+
+  @Test
+  fun indexingWithoutInsights_notificationsEnabled_showsWaitingCardAndExploresFiles() {
+    var exploreClicks = 0
+    val state = NowUiState(
+      loaded = true,
+      indexProgress = IndexProgress.Indexing(processedCount = 12, totalCount = 40, currentDocumentName = "a.pdf"),
+    )
+
+    composeTestRule.setContentWithTheme {
+      NowScreenContent(
+        uiState = state,
+        onOpenSettings = {},
+        onScanPhotosNow = {},
+        onAddDeadlineToCalendar = {},
+        onOpenDocument = {},
+        onDismissDeadline = {},
+        onReviewCleanup = {},
+        onOpenDossier = {},
+        onSeeAllDossiers = {},
+        notificationsEnabled = true,
+        onExploreFiles = { exploreClicks++ },
+      )
+    }
+
+    composeTestRule.onNodeWithText("Preparing intelligent insights").assertIsDisplayed()
+    composeTestRule.onNodeWithText(
+      "Deadlines, duplicate cleanup, and collections will appear here once indexing completes. " +
+        "We'll notify you when it's ready. In the meantime, you can explore your files in the Files tab.",
+    ).assertIsDisplayed()
+    composeTestRule.onNodeWithText("Enable notifications").assertDoesNotExist()
+    composeTestRule.onNodeWithText("Explore files").performClick()
+    assertThat(exploreClicks).isEqualTo(1)
+  }
+
+  @Test
+  fun indexingWithoutInsights_notificationsDisabled_offersEnableAndExploreActions() {
+    var enableClicks = 0
+    var exploreClicks = 0
+    val state = NowUiState(
+      loaded = true,
+      indexProgress = IndexProgress.Indexing(processedCount = 5, totalCount = 20, currentDocumentName = "a.pdf"),
+    )
+
+    composeTestRule.setContentWithTheme {
+      NowScreenContent(
+        uiState = state,
+        onOpenSettings = {},
+        onScanPhotosNow = {},
+        onAddDeadlineToCalendar = {},
+        onOpenDocument = {},
+        onDismissDeadline = {},
+        onReviewCleanup = {},
+        onOpenDossier = {},
+        onSeeAllDossiers = {},
+        notificationsEnabled = false,
+        onEnableNotifications = { enableClicks++ },
+        onExploreFiles = { exploreClicks++ },
+      )
+    }
+
+    composeTestRule.onNodeWithText("Preparing intelligent insights").assertIsDisplayed()
+    composeTestRule.onNodeWithText(
+      "Deadlines, duplicate cleanup, and collections will appear here once indexing completes. " +
+        "Enable notifications to know when it's ready, or check back later. " +
+        "In the meantime, you can explore your files in the Files tab.",
+    ).assertIsDisplayed()
+    composeTestRule.onNodeWithText("Enable notifications").performClick()
+    composeTestRule.onNodeWithText("Explore files").performClick()
+    assertThat(enableClicks).isEqualTo(1)
+    assertThat(exploreClicks).isEqualTo(1)
+  }
+
+  @Test
+  fun indexingWithExistingInsights_keepsInsightsVisible() {
+    val state = NowUiState(
+      loaded = true,
+      indexProgress = IndexProgress.Indexing(processedCount = 3, totalCount = 10, currentDocumentName = "new.pdf"),
+      deadlines = listOf(
+        NowDeadlineCardUiModel(
+          insightId = InsightId("deadline:lease"),
+          title = "Sign apartment lease",
+          dueDateIso = "2026-11-15",
+          monthShort = "NOV",
+          dayOfMonth = "15",
+          relativeDuePhrase = "In 2 weeks",
+          documentId = DocumentId("Documents/Lease_2027.pdf"),
+          sourceFileName = "Lease_2027.pdf",
+          sourceType = DocumentType.PDF,
+          contextSnippet = "Due Nov 15",
+          isHighlighted = false,
+        ),
+      ),
+    )
+
+    composeTestRule.setContentWithTheme {
+      NowScreenContent(
+        uiState = state,
+        onOpenSettings = {},
+        onScanPhotosNow = {},
+        onAddDeadlineToCalendar = {},
+        onOpenDocument = {},
+        onDismissDeadline = {},
+        onReviewCleanup = {},
+        onOpenDossier = {},
+        onSeeAllDossiers = {},
+      )
+    }
+
+    composeTestRule.onNodeWithText("Preparing intelligent insights").assertDoesNotExist()
+    composeTestRule.onNodeWithText("Sign apartment lease").assertIsDisplayed()
   }
 }

@@ -221,4 +221,18 @@ class FormattersTest {
       ),
     ).isEqualTo("Visually or closely matching files, keeping best copy")
   }
+
+  @Test
+  fun formatTrashUndoMessage_handlesSingularPluralAndBlankName() {
+    assertThat(formatTrashUndoMessage(count = 1, singleItemName = "lease.pdf"))
+      .isEqualTo("Moved lease.pdf to Trash · Kept for 30 days")
+    assertThat(formatTrashUndoMessage(count = 3, singleItemName = "lease.pdf"))
+      .isEqualTo("Moved 3 items to Trash · Kept for 30 days")
+    assertThat(formatTrashUndoMessage(count = 2, singleItemName = "lease.pdf", pluralNoun = "files"))
+      .isEqualTo("Moved 2 files to Trash · Kept for 30 days")
+    assertThat(formatTrashUndoMessage(count = 1, singleItemName = "   "))
+      .isEqualTo("Moved 1 items to Trash · Kept for 30 days")
+    assertThat(formatTrashUndoMessage(count = 1, singleItemName = null, pluralNoun = "files"))
+      .isEqualTo("Moved 1 files to Trash · Kept for 30 days")
+  }
 }

@@ -86,7 +86,6 @@ internal interface IndexStore {
   fun replaceDossiers(dossiers: List<Dossier>)
   fun updateDossiers(transform: (List<Dossier>) -> List<Dossier>): List<Dossier>
 
-  fun observeRecentDocuments(limit: Int): Flow<List<DocumentMetadata>>
   fun getDocumentMetadataByIds(ids: Set<DocumentId>): Map<DocumentId, DocumentMetadata>
 
   fun getIndexStats(): IndexStats

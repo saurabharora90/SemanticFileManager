@@ -156,7 +156,7 @@ private fun sampleDossiers(): List<DossierCardUiModel> {
 
 internal fun sampleFilesUiState(
   activeLens: FilesLens = FilesLens.FOLDERS,
-  viewMode: FilesViewMode = FilesViewMode.LIST,
+  viewMode: FilesViewMode = FilesViewMode.GRID,
   selectedPaths: Set<String> = emptySet(),
   activeDossierId: String? = null,
   indexProgress: IndexProgress = IndexProgress.Idle,

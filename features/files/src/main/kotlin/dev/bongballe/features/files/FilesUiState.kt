@@ -10,7 +10,7 @@ import java.io.File
 
 enum class FilesLens(val label: String) {
   FOLDERS("Folders"),
-  DOSSIERS("Dossiers"),
+  DOSSIERS("Collections"),
   TYPES("Types"),
   TRASH("Trash"),
 }
@@ -21,8 +21,8 @@ enum class FilesViewMode {
 }
 
 enum class FilesSortOrder(val label: String) {
-  NAME("Name"),
   NEWEST("Newest"),
+  NAME("Name"),
   LARGEST("Largest"),
 }
 
@@ -184,8 +184,8 @@ sealed interface FilesSnackbarEvent {
 
 data class FilesUiState(
   val activeLens: FilesLens = FilesLens.FOLDERS,
-  val viewMode: FilesViewMode = FilesViewMode.LIST,
-  val sortOrder: FilesSortOrder = FilesSortOrder.NAME,
+  val viewMode: FilesViewMode = FilesViewMode.GRID,
+  val sortOrder: FilesSortOrder = FilesSortOrder.NEWEST,
   val currentDirectory: File? = null,
   val isAtStorageRoot: Boolean = true,
   val breadcrumbs: List<BreadcrumbSegment> = emptyList(),

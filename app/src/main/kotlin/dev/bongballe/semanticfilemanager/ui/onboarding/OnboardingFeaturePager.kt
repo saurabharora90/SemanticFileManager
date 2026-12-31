@@ -82,7 +82,7 @@ internal fun OnboardingFeaturePager(
             modifier = Modifier.size(16.dp),
           )
           Text(
-            text = "On-device",
+            text = "On your phone",
             style = typography.labelMediumEmphasized,
           )
         }
@@ -194,9 +194,9 @@ private fun SearchAndOcrSlideContent(isActive: Boolean) {
     SearchAndOcrPreviewCard(isActive = isActive)
 
     SlideCopyBlock(
-      eyebrow = "HYBRID SEMANTIC + OCR",
-      title = "Search what's inside\nevery file",
-      body = "Find clauses in PDFs and text inside screenshots in milliseconds, even offline.",
+      eyebrow = "INSTANT SEARCH",
+      title = "Search inside\nevery file",
+      body = "Look up words inside PDFs, documents, and screenshots — fast, and completely offline.",
     )
   }
 }
@@ -211,9 +211,9 @@ private fun ShareCleanSlideContent(isActive: Boolean) {
     ShareCleanPreviewCard(isActive = isActive)
 
     SlideCopyBlock(
-      eyebrow = "ON-DEVICE REDACTION",
-      title = "Share Clean protects\nsensitive info",
-      body = "Auto-detect IDs, bank numbers, and phones, burn permanent black boxes, and add a watermark.",
+      eyebrow = "SHARE CLEAN",
+      title = "Hide private details\nbefore you share",
+      body = "Black out IDs, bank details, and phone numbers in a tap, with an optional watermark.",
     )
   }
 }
@@ -228,10 +228,10 @@ private fun LivingDossiersSlideContent(isActive: Boolean) {
     LivingDossiersPreviewCard(isActive = isActive)
 
     SlideCopyBlock(
-      eyebrow = "ZERO-MOVE ORGANIZATION",
-      title = "Living Dossiers without\nmoving files",
-      body = "Scattered downloads, WhatsApp PDFs, and screenshots appear together " +
-        "while original folders stay untouched.",
+      eyebrow = "COLLECTIONS",
+      title = "Related files, grouped\nfor you",
+      body = "Downloads, WhatsApp PDFs, and screenshots come together automatically, " +
+        "while your folders stay just as you left them.",
     )
   }
 }

@@ -246,14 +246,14 @@ class SfmDuplicateGroupCardTest {
     }
 
     composeTestRule.mainClock.advanceTimeBy(500L)
-    composeTestRule.onNodeWithText("All copies will move to Trash (always undoable)").assertIsDisplayed()
+    composeTestRule.onNodeWithText("All copies will move to Trash").assertIsDisplayed()
 
     composeTestRule.runOnUiThread { showNotice = false }
     composeTestRule.mainClock.advanceTimeBy(50L)
-    composeTestRule.onNodeWithText("All copies will move to Trash (always undoable)").assertExists()
+    composeTestRule.onNodeWithText("All copies will move to Trash").assertExists()
 
     composeTestRule.mainClock.advanceTimeBy(1_000L)
-    composeTestRule.onNodeWithText("All copies will move to Trash (always undoable)").assertDoesNotExist()
+    composeTestRule.onNodeWithText("All copies will move to Trash").assertDoesNotExist()
   }
 
   @Test

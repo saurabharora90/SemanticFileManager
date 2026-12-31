@@ -1786,7 +1786,7 @@ internal fun TrashLensList(
         EmptyStateCard(
           iconRes = R.drawable.ic_files_trash,
           title = "Trash is empty",
-          subtitle = "Files and folders moved to Trash stay recoverable here for 30 days.",
+          subtitle = "Files and folders you move to Trash stay here for 30 days.",
           modifier = Modifier.animateItem(
             fadeInSpec = motion.defaultEffectsSpec(),
             placementSpec = motion.defaultSpatialSpec(),

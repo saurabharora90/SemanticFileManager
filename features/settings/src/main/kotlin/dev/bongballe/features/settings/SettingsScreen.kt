@@ -23,7 +23,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -48,6 +47,7 @@ import dev.bongballe.libs.design.SfmNestedScaffold
 import dev.bongballe.libs.design.SfmOutlinedButton
 import dev.bongballe.libs.design.SfmSectionHeader
 import dev.bongballe.libs.design.SfmSectionHeaderDefaults
+import dev.bongballe.libs.design.SfmSnackbarHost
 import dev.bongballe.libs.design.SfmTopBar
 import dev.bongballe.libs.design.SfmTopBarDefaults
 import dev.bongballe.libs.model.IndexProgress
@@ -76,7 +76,7 @@ fun SettingsScreen(
     modifier = modifier.fillMaxSize(),
     containerColor = MaterialTheme.colorScheme.surface,
     contentColor = MaterialTheme.colorScheme.onSurface,
-    snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+    snackbarHost = { SfmSnackbarHost(hostState = snackbarHostState) },
   ) { scaffoldPadding ->
     SettingsScreenContent(
       uiState = uiState,
@@ -179,8 +179,10 @@ internal fun SettingsScreenContent(
         )
         SfmGroupedCardDefaults.Divider()
         SfmGroupedItem(
-          headlineContent = { SfmGroupedItemDefaults.Headline("Smart dossier labels") },
-          supportingContent = { SfmGroupedItemDefaults.SupportingText("Refine auto-named dossiers with Gemini Nano") },
+          headlineContent = { SfmGroupedItemDefaults.Headline("Smart collection names") },
+          supportingContent = {
+            SfmGroupedItemDefaults.SupportingText("Improve auto-named collections with Gemini Nano")
+          },
           trailingContent = {
             SfmGroupedItemDefaults.Switch(
               checked = uiState.preferences.smartDossierLabelsEnabled,

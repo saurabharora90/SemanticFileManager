@@ -366,9 +366,6 @@ internal constructor(
     ioContext = ioContext,
   )
 
-  override fun observeRecentDocuments(limit: Int): Flow<List<DocumentMetadata>> =
-    store.observeRecentDocuments(limit)
-
   override suspend fun getMetadataByIds(ids: Set<DocumentId>): Map<DocumentId, DocumentMetadata> =
     withContext(ioContext) {
       store.getDocumentMetadataByIds(ids)

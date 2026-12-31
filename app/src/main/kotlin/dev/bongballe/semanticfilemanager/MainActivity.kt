@@ -38,6 +38,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
@@ -155,6 +156,21 @@ class MainActivity(
           userPreferencesRepository.setOnboardingCompleted(true)
         }
       }
+      var notificationRationaleBeforeRequest by rememberSaveable { mutableStateOf(false) }
+      val nowNotificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+      ) { granted ->
+        hasNotificationPermission = hasNotificationRuntimePermission(context)
+        notificationsEnabled = areNotificationsEnabled(context)
+        if (!granted &&
+          Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+          !notificationRationaleBeforeRequest &&
+          !shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)
+        ) {
+          openNotificationSettings(context)
+        }
+      }
+      val notificationsAvailable = notificationsEnabled && hasNotificationPermission
 
       LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
         resumeSyncGate.onStop(isChangingConfigurations = isChangingConfigurations)
@@ -347,6 +363,23 @@ class MainActivity(
                         pendingFilesNavigation = PendingFilesNavigation.OpenDossiersLens
                         navigationState.openFilesRoot()
                       },
+                      onExploreFiles = {
+                        logcat(LogPriority.DEBUG) { "Navigating to Files tab from Now indexing state" }
+                        navigationState.openFilesRoot()
+                      },
+                      notificationsEnabled = notificationsAvailable,
+                      onEnableNotifications = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                          !hasNotificationRuntimePermission(context)
+                        ) {
+                          notificationRationaleBeforeRequest =
+                            shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)
+                          logcat(LogPriority.INFO) { "Requesting POST_NOTIFICATIONS runtime permission from Now" }
+                          nowNotificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                          openNotificationSettings(context)
+                        }
+                      },
                       focusRequest = nowFocusRequest,
                       onConsumeFocusRequest = { nowFocusRequest = null },
                       onResolveInsights = insightNotificationPublisher::cancelNotifications,
@@ -383,7 +416,7 @@ class MainActivity(
                   settingsContent = { onBack, settingsModifier ->
                     SettingsScreen(
                       onBack = onBack,
-                      notificationsGranted = notificationsEnabled,
+                      notificationsGranted = notificationsAvailable,
                       onOpenNotificationSettings = { openNotificationSettings(context) },
                       modifier = settingsModifier,
                     )

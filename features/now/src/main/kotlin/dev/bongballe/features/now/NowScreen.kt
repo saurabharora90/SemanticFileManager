@@ -10,7 +10,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -34,8 +33,7 @@ import dev.bongballe.libs.base.openAddToCalendar
 import dev.bongballe.libs.base.openFileNatively
 import dev.bongballe.libs.design.SfmEmptyStateCard
 import dev.bongballe.libs.design.SfmNestedScaffold
-import dev.bongballe.libs.design.SfmSectionHeader
-import dev.bongballe.libs.design.SfmSectionHeaderDefaults
+import dev.bongballe.libs.design.SfmSnackbarHost
 import dev.bongballe.libs.design.SfmTopBar
 import dev.bongballe.libs.design.SfmTopBarDefaults
 import dev.bongballe.libs.model.DocumentId
@@ -50,6 +48,9 @@ fun NowScreen(
   onReviewCleanup: () -> Unit,
   onOpenDossier: (String) -> Unit,
   onSeeAllDossiers: () -> Unit,
+  onExploreFiles: () -> Unit,
+  notificationsEnabled: Boolean,
+  onEnableNotifications: () -> Unit,
   modifier: Modifier = Modifier,
   focusRequest: NowFocusRequest? = null,
   onConsumeFocusRequest: () -> Unit = {},
@@ -110,6 +111,9 @@ fun NowScreen(
     onReviewCleanup = onReviewCleanup,
     onOpenDossier = onOpenDossier,
     onSeeAllDossiers = onSeeAllDossiers,
+    notificationsEnabled = notificationsEnabled,
+    onEnableNotifications = onEnableNotifications,
+    onExploreFiles = onExploreFiles,
     modifier = modifier,
   )
 }
@@ -126,6 +130,9 @@ internal fun NowScreenContent(
   onOpenDossier: (String) -> Unit,
   onSeeAllDossiers: () -> Unit,
   modifier: Modifier = Modifier,
+  notificationsEnabled: Boolean = true,
+  onEnableNotifications: () -> Unit = {},
+  onExploreFiles: () -> Unit = {},
   snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
 ) {
   val colors = MaterialTheme.colorScheme
@@ -151,7 +158,7 @@ internal fun NowScreenContent(
     modifier = modifier.fillMaxSize(),
     containerColor = colors.surface,
     contentColor = colors.onSurface,
-    snackbarHost = { SnackbarHost(snackbarHostState) },
+    snackbarHost = { SfmSnackbarHost(hostState = snackbarHostState) },
   ) { innerPadding ->
     LazyColumn(
       state = listState,
@@ -213,17 +220,12 @@ internal fun NowScreenContent(
         }
       }
 
-      if (uiState.recentFiles.isNotEmpty()) {
-        item(key = "recent_header") {
-          SfmSectionHeader(
-            title = { SfmSectionHeaderDefaults.Title("Recent activity") },
-          )
-        }
-        items(uiState.recentFiles, key = { "recent:${it.documentId.relativePath}" }) { item ->
-          NowRecentActivityRow(
-            item = item,
-            nowEpochMillis = uiState.nowEpochMillis,
-            onClick = { onOpenDocument(item.documentId) },
+      if (uiState.showIndexingEmptyState) {
+        item(key = "now_indexing_empty") {
+          NowIndexingEmptyStateCard(
+            notificationsEnabled = notificationsEnabled,
+            onEnableNotifications = onEnableNotifications,
+            onExploreFiles = onExploreFiles,
           )
         }
       }
@@ -244,7 +246,7 @@ internal fun NowScreenContent(
             },
             subtitle = {
               Text(
-                text = "Deadlines, duplicate cleanup cards, and recent files will appear here " +
+                text = "Deadlines, duplicate cleanup cards, and collections will appear here " +
                   "as your local index updates.",
                 style = typography.bodyMedium,
                 color = colors.onSurfaceVariant,

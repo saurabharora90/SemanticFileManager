@@ -99,6 +99,12 @@ class FilesUiTest {
     composeTestRule.onNodeWithText("Tax Returns").assertIsDisplayed()
     composeTestRule.onNodeWithText("Due in 12d").assertIsDisplayed()
     composeTestRule.onNodeWithText("Duplicate").assertIsDisplayed()
+    composeTestRule.onNodeWithContentDescription("Switch to list view").assertIsDisplayed()
+    composeTestRule.onNodeWithContentDescription("More actions for PayStub_Dec2026.pdf").assertDoesNotExist()
+
+    composeTestRule.onNodeWithContentDescription("Switch to list view").performClick()
+    composeTestRule.onNodeWithContentDescription("Switch to grid view").assertIsDisplayed()
+    composeTestRule.onNodeWithContentDescription("More actions for PayStub_Dec2026.pdf").assertIsDisplayed()
 
     composeTestRule.onNodeWithContentDescription("Switch to grid view").performClick()
     composeTestRule.onNodeWithContentDescription("Switch to list view").assertIsDisplayed()
@@ -112,7 +118,7 @@ class FilesUiTest {
     composeTestRule.onNodeWithText("Rename").assertIsDisplayed()
     composeTestRule.onNodeWithText("Move to folder").assertIsDisplayed()
     composeTestRule.onNodeWithText("Copy to...").assertIsDisplayed()
-    composeTestRule.onNodeWithText("Add to Dossier").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Add to collection").assertIsDisplayed()
     composeTestRule.onNodeWithText("File details").assertIsDisplayed()
     composeTestRule.onNodeWithText("Move to Trash").assertIsDisplayed()
     composeTestRule.onNodeWithText("Rename").performClick()
@@ -143,14 +149,17 @@ class FilesUiTest {
     var trashedItem: FileEntryItem? = null
 
     composeTestRule.setContentWithTheme {
-      TestFilesHost(onTrash = { trashedItem = it })
+      TestFilesHost(
+        initialState = sampleFilesUiState(viewMode = FilesViewMode.LIST),
+        onTrash = { trashedItem = it },
+      )
     }
 
     composeTestRule.onNodeWithContentDescription("More actions for Tax Returns").performClick()
     composeTestRule.onNodeWithText("Open").assertDoesNotExist()
     composeTestRule.onNodeWithText("Share Clean").assertDoesNotExist()
     composeTestRule.onNodeWithText("Share").assertDoesNotExist()
-    composeTestRule.onNodeWithText("Add to Dossier").assertDoesNotExist()
+    composeTestRule.onNodeWithText("Add to collection").assertDoesNotExist()
     composeTestRule.onNodeWithText("Rename").assertIsDisplayed()
     composeTestRule.onNodeWithText("Move to folder").assertIsDisplayed()
     composeTestRule.onNodeWithText("Copy to...").assertIsDisplayed()
@@ -208,7 +217,7 @@ class FilesUiTest {
   @Test
   fun filesContent_longPressPreservesRowHeightsForFoldersAndFiles() {
     composeTestRule.setContentWithTheme {
-      TestFilesHost()
+      TestFilesHost(initialState = sampleFilesUiState(viewMode = FilesViewMode.LIST))
     }
 
     val folderHeightBefore = composeTestRule.onNodeWithText("Tax Returns").getBoundsInRoot().height
@@ -284,13 +293,13 @@ class FilesUiTest {
       TestFilesHost(initialState = state)
     }
 
-    composeTestRule.onNodeWithText("Building your dossiers").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Building your collections").assertIsDisplayed()
     composeTestRule.onNodeWithText(
-      "Please wait for indexing to complete while dossiers are populated. " +
-        "You can also check live progress on the Now tab.",
+      "Related files are being grouped as your phone scans. " +
+        "You can check progress on the Now tab.",
     ).assertIsDisplayed()
     composeTestRule.onNodeWithText("Indexing 12 of 40").assertIsDisplayed()
-    composeTestRule.onNodeWithText("No dossiers yet").assertDoesNotExist()
+    composeTestRule.onNodeWithText("No collections yet").assertDoesNotExist()
   }
 
   @Test
@@ -305,8 +314,8 @@ class FilesUiTest {
       TestFilesHost(initialState = state)
     }
 
-    composeTestRule.onNodeWithText("No dossiers yet").assertIsDisplayed()
-    composeTestRule.onNodeWithText("Building your dossiers").assertDoesNotExist()
+    composeTestRule.onNodeWithText("No collections yet").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Building your collections").assertDoesNotExist()
   }
 
   @Test
@@ -321,13 +330,13 @@ class FilesUiTest {
       )
     }
 
-    composeTestRule.onNodeWithText("Dossiers").performClick()
+    composeTestRule.onNodeWithText("Collections").performClick()
     composeTestRule.onNodeWithText("340.0 MB reclaimable · Review").assertIsDisplayed()
     composeTestRule.onNodeWithText("Apartment").assertIsDisplayed()
     composeTestRule.onNodeWithText("2026 Taxes").assertIsDisplayed()
 
     composeTestRule.onNodeWithText("Apartment").performClick()
-    composeTestRule.onNodeWithText("4 files across 3 folders · Zero files moved").assertIsDisplayed()
+    composeTestRule.onNodeWithText("4 files from 3 folders").assertIsDisplayed()
     composeTestRule.onNodeWithText("Add to calendar").assertIsDisplayed()
     val inChipRow = androidx.compose.ui.test.hasAnyAncestor(
       SemanticsMatcher.keyIsDefined(SemanticsProperties.HorizontalScrollAxisRange),
@@ -337,7 +346,7 @@ class FilesUiTest {
     composeTestRule.onNode(hasText("Images") and inChipRow).assertIsDisplayed()
     composeTestRule.onNode(hasText("Download") and inChipRow).assertDoesNotExist()
     composeTestRule.onNode(hasText("WhatsApp") and inChipRow).assertDoesNotExist()
-    composeTestRule.onNodeWithContentDescription("Unpin dossier").performClick()
+    composeTestRule.onNodeWithContentDescription("Unpin collection").performClick()
     assertThat(pinToggled).isTrue()
 
     composeTestRule.onNodeWithText("Ask about Apartment...").performClick()
@@ -394,7 +403,7 @@ class FilesUiTest {
       hasScrollAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange),
     ).performScrollToNode(hasText("Project 15"))
     composeTestRule.onNodeWithText("Project 15").assertIsDisplayed().performClick()
-    composeTestRule.onNodeWithContentDescription("Back to dossiers").assertIsDisplayed().performClick()
+    composeTestRule.onNodeWithContentDescription("Back to collections").assertIsDisplayed().performClick()
 
     composeTestRule.onNodeWithText("Project 15").assertIsDisplayed()
   }
@@ -406,7 +415,7 @@ class FilesUiTest {
       relativePath = "Android/data",
       sizeBytes = null,
     )
-    val state = sampleFilesUiState().copy(
+    val state = sampleFilesUiState(viewMode = FilesViewMode.LIST).copy(
       folders = listOf(sampleFolders()[0], unknownFolder),
     )
 
@@ -452,7 +461,7 @@ class FilesUiTest {
 
     composeTestRule.onNode(hasText("Folders") and !hasClickAction()).assertIsDisplayed()
     composeTestRule.onAllNodes(hasText("Files")).assertCountEquals(1)
-    composeTestRule.onNodeWithText("Name").performClick()
+    composeTestRule.onNodeWithText("Newest").performClick()
     composeTestRule.onNodeWithText("Largest").performClick()
     assertThat(selectedSort).isEqualTo(FilesSortOrder.LARGEST)
     composeTestRule.onNodeWithText("Largest").assertIsDisplayed()
@@ -472,9 +481,9 @@ class FilesUiTest {
 
     composeTestRule.onNode(hasText("Folders") and !hasClickAction()).assertDoesNotExist()
     composeTestRule.onAllNodes(hasText("Files")).assertCountEquals(2)
-    composeTestRule.onNodeWithText("Name").performClick()
     composeTestRule.onNodeWithText("Newest").performClick()
-    assertThat(selectedSort).isEqualTo(FilesSortOrder.NEWEST)
+    composeTestRule.onNodeWithText("Name").performClick()
+    assertThat(selectedSort).isEqualTo(FilesSortOrder.NAME)
   }
 
   @OptIn(DelicateCoilApi::class)
@@ -546,7 +555,7 @@ class FilesUiTest {
     composeTestRule.onNodeWithText("85.2 GB used of 128.0 GB").assertIsDisplayed()
     composeTestRule.onNodeWithText("42.8 GB free").assertIsDisplayed()
     composeTestRule.onNode(hasText("Folders") and hasClickAction()).assertIsDisplayed()
-    composeTestRule.onNodeWithText("Dossiers").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Collections").assertIsDisplayed()
     composeTestRule.onNodeWithText("Types").assertIsDisplayed()
     composeTestRule.onNodeWithText("Trash").assertIsDisplayed()
   }
@@ -580,7 +589,7 @@ class FilesUiTest {
       )
     }
 
-    composeTestRule.onNodeWithText("Dossiers").assertDoesNotExist()
+    composeTestRule.onNodeWithText("Collections").assertDoesNotExist()
     composeTestRule.onNodeWithText("Types").assertDoesNotExist()
     composeTestRule.onNodeWithText("85.2 GB used of 128.0 GB").assertDoesNotExist()
 
@@ -590,7 +599,7 @@ class FilesUiTest {
     composeTestRule.onNode(hasText("Site 2") and inHorizontalScroll).assertIsDisplayed()
     composeTestRule.onNode(hasText("Site 2") and !inHorizontalScroll).assertIsDisplayed()
 
-    composeTestRule.onNodeWithContentDescription("Sort by Name").performClick()
+    composeTestRule.onNodeWithContentDescription("Sort by Newest").performClick()
     composeTestRule.onNodeWithText("Largest").performClick()
     assertThat(selectedSort).isEqualTo(FilesSortOrder.LARGEST)
 
@@ -657,6 +666,7 @@ class FilesUiTest {
 
     composeTestRule.setContentWithTheme {
       TestFilesHost(
+        initialState = sampleFilesUiState(viewMode = FilesViewMode.LIST),
         onFileClick = { fileClicks.add(it) },
         onBadgeClick = { badgeClicks.add(it) },
         onSheetInsightClick = { insightRowClicks.add(it) },
@@ -714,7 +724,7 @@ class FilesUiTest {
     }
 
     composeTestRule.onNodeWithText("Add to calendar").assertIsDisplayed()
-    composeTestRule.onNodeWithText("All copies will move to Trash (always undoable)").assertIsDisplayed()
+    composeTestRule.onNodeWithText("All copies will move to Trash").assertIsDisplayed()
     composeTestRule.onNodeWithText("Move all 2 copies to Trash (7.6 MB)").assertIsDisplayed()
     composeTestRule.onNodeWithText("Open Review & clean").performClick()
     assertThat(reviewClicked).isEqualTo(1)
@@ -738,7 +748,7 @@ class FilesUiTest {
       )
     }
 
-    composeTestRule.onNodeWithContentDescription("Switch to grid view").performClick()
+    composeTestRule.onNodeWithContentDescription("Switch to list view").assertIsDisplayed()
     composeTestRule.onNodeWithText("Duplicate")
       .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
       .performClick()
@@ -1166,7 +1176,7 @@ class FilesUiTest {
 
     composeTestRule.onNodeWithText("Lease_2027.pdf").assertIsDisplayed()
     composeTestRule.onNodeWithText("Deposit_Receipt.pdf").assertIsDisplayed()
-    composeTestRule.onNodeWithContentDescription("Unpin dossier").assertIsDisplayed()
+    composeTestRule.onNodeWithContentDescription("Unpin collection").assertIsDisplayed()
 
     composeTestRule.mainClock.autoAdvance = false
     try {
@@ -1191,7 +1201,7 @@ class FilesUiTest {
         composeTestRule.onAllNodesWithText("Apartment 2027").assertCountEquals(1)
         composeTestRule.onAllNodesWithText("Apartment").assertCountEquals(0)
         composeTestRule.onAllNodesWithText("Deposit_Receipt.pdf").assertCountEquals(0)
-        composeTestRule.onAllNodesWithContentDescription("Pin dossier").assertCountEquals(1)
+        composeTestRule.onAllNodesWithContentDescription("Pin collection").assertCountEquals(1)
       }
     } finally {
       composeTestRule.mainClock.autoAdvance = true
@@ -1206,7 +1216,7 @@ class FilesUiTest {
       }
       composeTestRule.mainClock.advanceTimeByFrame()
       composeTestRule.mainClock.advanceTimeBy(16L)
-      composeTestRule.onAllNodesWithContentDescription("Back to dossiers").assertCountEquals(1)
+      composeTestRule.onAllNodesWithContentDescription("Back to collections").assertCountEquals(1)
       composeTestRule.onAllNodesWithText("Lease_2027.pdf").assertCountEquals(1)
       composeTestRule.onAllNodesWithText("2026 Taxes").assertCountEquals(1)
     } finally {
@@ -1214,7 +1224,7 @@ class FilesUiTest {
     }
     composeTestRule.waitForIdle()
 
-    composeTestRule.onNodeWithContentDescription("Back to dossiers").assertDoesNotExist()
+    composeTestRule.onNodeWithContentDescription("Back to collections").assertDoesNotExist()
     composeTestRule.onNodeWithText("2026 Taxes").assertIsDisplayed()
   }
 
@@ -1225,6 +1235,7 @@ class FilesUiTest {
 
     composeTestRule.setContentWithTheme {
       TestFilesHost(
+        initialState = sampleFilesUiState(viewMode = FilesViewMode.LIST),
         onFileClick = { fileClicks.add(it.name) },
         onOpenFile = { openedFiles.add(it.name) },
       )
@@ -1249,9 +1260,9 @@ class FilesUiTest {
     assertThat(openedFiles).containsExactly("PayStub_Dec2026.pdf")
     composeTestRule.onNodeWithText("2 selected").assertIsDisplayed()
 
-    // Verify Dossier detail list multi-select behaves identically.
+    // Verify Collection detail list multi-select behaves identically.
     composeTestRule.onNodeWithContentDescription("Clear selection").performClick()
-    composeTestRule.onNodeWithText("Dossiers").performClick()
+    composeTestRule.onNodeWithText("Collections").performClick()
     composeTestRule.onNodeWithText("Apartment").performClick()
     composeTestRule.onNodeWithText("Lease_2027_Final.pdf").performTouchInput { longClick() }
     composeTestRule.onNodeWithText("1 selected").assertIsDisplayed()

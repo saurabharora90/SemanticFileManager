@@ -31,6 +31,7 @@ class MultiSelectScreenshotTest {
         FilesTestHost(
           state = sampleFilesUiState(
             activeLens = FilesLens.FOLDERS,
+            viewMode = FilesViewMode.LIST,
             selectedPaths = setOf(
               "Download/Lease_2027_Final.pdf",
               "Download/PayStub_Dec2026.pdf",

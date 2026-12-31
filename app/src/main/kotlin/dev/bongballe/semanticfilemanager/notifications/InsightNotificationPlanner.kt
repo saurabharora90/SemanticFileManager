@@ -73,10 +73,12 @@ internal object InsightNotificationPlanner {
   const val CHANNEL_DEADLINES = "semantic_deadlines"
   const val CHANNEL_DUPLICATES = "semantic_duplicates"
   const val CHANNEL_STORAGE_DIGEST = "semantic_storage_digest"
+  const val CHANNEL_INDEX_COMPLETE = "semantic_index_complete"
 
   const val BATCHED_DEADLINES_NOTIFICATION_ID = 2_001
   const val BATCHED_DUPLICATES_NOTIFICATION_ID = 2_002
   const val WEEKLY_DIGEST_NOTIFICATION_ID = 2_003
+  const val INDEX_COMPLETE_NOTIFICATION_ID = 2_004
 
   private const val DEADLINE_ID_BASE = 20_000
   private const val DUPLICATE_ID_BASE = 30_000
@@ -263,12 +265,12 @@ internal object InsightNotificationPlanner {
         val noun = if (savings.staleFileCount == 1) "file" else "files"
         add("${savings.staleFileCount} large untouched $noun")
       }
-      add("Always undoable")
     }
+    val body = bodyParts.joinToString(" · ").ifEmpty { "Tap to review and free up space" }
     return PlannedNotification.WeeklyStorageDigest(
       insightId = savings.id,
       title = title,
-      body = bodyParts.joinToString(" · "),
+      body = body,
     )
   }
 }

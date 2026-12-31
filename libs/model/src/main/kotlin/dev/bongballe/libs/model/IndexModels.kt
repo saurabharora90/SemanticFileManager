@@ -45,6 +45,7 @@ sealed interface IndexProgress {
     val removedCount: Int,
     val deferredCameraCount: Int = 0,
     val pendingOcrModelCount: Int = 0,
+    val isInitialIndex: Boolean = false,
   ) : IndexProgress {
     init {
       require(indexedCount >= 0) { "indexedCount must be non-negative." }

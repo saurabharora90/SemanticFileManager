@@ -12,8 +12,6 @@ import dev.bongballe.libs.model.IndexProgress
 import dev.bongballe.libs.model.InsightId
 import dev.bongballe.libs.screenshot.BongBalleRoborazziRule
 import dev.bongballe.libs.theme.SemanticFileManagerTheme
-import java.time.LocalDate
-import java.time.ZoneId
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -30,11 +28,6 @@ class NowScreenScreenshotTest {
 
   @get:Rule
   val roborazziRule = BongBalleRoborazziRule()
-
-  private val nowEpochMillis: Long = LocalDate.of(2026, 11, 1)
-    .atStartOfDay(ZoneId.of("UTC"))
-    .toInstant()
-    .toEpochMilli()
 
   @Test
   fun now_screen_populated() {
@@ -87,25 +80,6 @@ class NowScreenScreenshotTest {
           hasActiveAlert = false,
         ),
       ),
-      recentFiles = listOf(
-        NowRecentFileUiModel(
-          documentId = DocumentId("WhatsApp/Media/Receipt_Pharmacy.jpg"),
-          displayName = "Receipt_Pharmacy.jpg",
-          type = DocumentType.IMAGE,
-          sizeBytes = 620L * 1_024L,
-          lastModifiedEpochMillis = nowEpochMillis,
-          sourceLabel = "Media",
-        ),
-        NowRecentFileUiModel(
-          documentId = DocumentId("Download/StateFarm_Policy_2026.pdf"),
-          displayName = "StateFarm_Policy_2026.pdf",
-          type = DocumentType.PDF,
-          sizeBytes = 3_800_000L,
-          lastModifiedEpochMillis = nowEpochMillis - 86_400_000L,
-          sourceLabel = "Download",
-        ),
-      ),
-      nowEpochMillis = nowEpochMillis,
     )
 
     composeTestRule.setContent {
@@ -138,7 +112,6 @@ class NowScreenScreenshotTest {
         removedCount = 0,
         deferredCameraCount = 47,
       ),
-      nowEpochMillis = nowEpochMillis,
     )
 
     composeTestRule.setContent {
@@ -154,6 +127,70 @@ class NowScreenScreenshotTest {
             onReviewCleanup = {},
             onOpenDossier = {},
             onSeeAllDossiers = {},
+          )
+        }
+      }
+    }
+    composeTestRule.onRoot().captureRoboImage()
+  }
+
+  @Test
+  fun now_screen_indexing_notifications_enabled() {
+    val state = NowUiState(
+      loaded = true,
+      indexProgress = IndexProgress.Indexing(
+        processedCount = 18,
+        totalCount = 42,
+        currentDocumentName = "Lease_2027_Renewal.pdf",
+      ),
+    )
+
+    composeTestRule.setContent {
+      CompositionLocalProvider(LocalInspectionMode provides true) {
+        SemanticFileManagerTheme(dynamicColor = false) {
+          NowScreenContent(
+            uiState = state,
+            onOpenSettings = {},
+            onScanPhotosNow = {},
+            onAddDeadlineToCalendar = {},
+            onOpenDocument = {},
+            onDismissDeadline = {},
+            onReviewCleanup = {},
+            onOpenDossier = {},
+            onSeeAllDossiers = {},
+            notificationsEnabled = true,
+          )
+        }
+      }
+    }
+    composeTestRule.onRoot().captureRoboImage()
+  }
+
+  @Test
+  fun now_screen_indexing_notifications_disabled() {
+    val state = NowUiState(
+      loaded = true,
+      indexProgress = IndexProgress.Indexing(
+        processedCount = 18,
+        totalCount = 42,
+        currentDocumentName = "Lease_2027_Renewal.pdf",
+      ),
+    )
+
+    composeTestRule.setContent {
+      CompositionLocalProvider(LocalInspectionMode provides true) {
+        SemanticFileManagerTheme(dynamicColor = false) {
+          NowScreenContent(
+            uiState = state,
+            onOpenSettings = {},
+            onScanPhotosNow = {},
+            onAddDeadlineToCalendar = {},
+            onOpenDocument = {},
+            onDismissDeadline = {},
+            onReviewCleanup = {},
+            onOpenDossier = {},
+            onSeeAllDossiers = {},
+            notificationsEnabled = false,
           )
         }
       }

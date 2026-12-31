@@ -117,8 +117,8 @@ class SfmGroupedListTest {
           )
           SfmGroupedCardDefaults.Divider()
           SfmGroupedItem(
-            headlineContent = { SfmGroupedItemDefaults.Headline("Smart dossier labels") },
-            supportingContent = { SfmGroupedItemDefaults.SupportingText("Refine auto-named dossiers") },
+            headlineContent = { SfmGroupedItemDefaults.Headline("Smart collection names") },
+            supportingContent = { SfmGroupedItemDefaults.SupportingText("Improve auto-named collections") },
             trailingContent = {
               SfmGroupedItemDefaults.Switch(checked = false, onCheckedChange = {})
             },

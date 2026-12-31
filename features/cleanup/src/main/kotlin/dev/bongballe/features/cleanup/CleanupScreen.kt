@@ -20,7 +20,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
@@ -44,6 +43,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.bongballe.libs.base.formatByteSize
+import dev.bongballe.libs.base.formatTrashUndoMessage
 import dev.bongballe.libs.base.openFileNatively
 import dev.bongballe.libs.design.SfmChipRow
 import dev.bongballe.libs.design.SfmEmptyStateCard
@@ -53,6 +53,7 @@ import dev.bongballe.libs.design.SfmGroupedCardDefaults
 import dev.bongballe.libs.design.SfmNestedScaffold
 import dev.bongballe.libs.design.SfmSectionHeader
 import dev.bongballe.libs.design.SfmSectionHeaderDefaults
+import dev.bongballe.libs.design.SfmSnackbarHost
 import dev.bongballe.libs.design.SfmTonalButton
 import dev.bongballe.libs.design.SfmTopBar
 import dev.bongballe.libs.design.SfmTopBarDefaults
@@ -87,11 +88,11 @@ fun CleanupScreen(
         snackbarHostState.showSnackbar(message = event.text, duration = SnackbarDuration.Short)
       }
       is CleanupSnackbarEvent.UndoTrash -> {
-        val label = if (event.trashedItems.size == 1) {
-          "Moved ${event.trashedItems.first().second} to Trash"
-        } else {
-          "Moved ${event.trashedItems.size} files to Trash"
-        }
+        val label = formatTrashUndoMessage(
+          count = event.trashedItems.size,
+          singleItemName = event.trashedItems.firstOrNull()?.second,
+          pluralNoun = "files",
+        )
         val result = snackbarHostState.showSnackbar(
           message = label,
           actionLabel = "Undo",
@@ -178,7 +179,7 @@ internal fun CleanupScreenContent(
     modifier = modifier.fillMaxSize(),
     containerColor = colors.surface,
     contentColor = colors.onSurface,
-    snackbarHost = { SnackbarHost(snackbarHostState) },
+    snackbarHost = { SfmSnackbarHost(hostState = snackbarHostState) },
     topBar = {
       Surface(
         modifier = Modifier.fillMaxWidth(),

@@ -284,3 +284,13 @@ fun formatDuplicateGroupRationale(kind: DuplicateKind, relativePaths: List<Strin
     DuplicateKind.NEAR -> "Visually or closely matching files, keeping best copy"
   }
 }
+
+fun formatTrashUndoMessage(
+  count: Int,
+  singleItemName: String?,
+  pluralNoun: String = "items",
+): String = if (count == 1 && !singleItemName.isNullOrBlank()) {
+  "Moved $singleItemName to Trash · Kept for 30 days"
+} else {
+  "Moved $count $pluralNoun to Trash · Kept for 30 days"
+}

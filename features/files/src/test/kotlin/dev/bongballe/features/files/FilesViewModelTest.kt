@@ -169,10 +169,17 @@ class FilesViewModelTest {
     assertThat(rootState.isAtStorageRoot).isTrue()
     assertThat(rootState.isSubfolderFocus).isFalse()
     assertThat(rootState.shouldSuppressBottomChrome).isFalse()
+    assertThat(rootState.viewMode).isEqualTo(FilesViewMode.GRID)
+    assertThat(rootState.sortOrder).isEqualTo(FilesSortOrder.NEWEST)
     assertThat(rootState.folders.map { it.name }).doesNotContain(".semantic_file_manager_trash")
     assertThat(rootState.folders.map { it.name }).containsExactly("Documents", "Download", "Pictures")
     assertThat(rootState.storageSummary?.freeLabel).isEqualTo("42.0 GB free")
     assertThat(rootState.storageSummary?.usageLabel).isEqualTo("86.0 GB used of 128.0 GB")
+
+    vm.toggleViewMode()
+    assertThat(vm.uiState.value.viewMode).isEqualTo(FilesViewMode.LIST)
+    vm.toggleViewMode()
+    assertThat(vm.uiState.value.viewMode).isEqualTo(FilesViewMode.GRID)
 
     vm.navigateToDirectory(File(storageRoot, "Download"))
     settle()
@@ -185,7 +192,6 @@ class FilesViewModelTest {
     assertThat(downloadState.folders.map { it.name }).containsExactly("Tax Returns")
     assertThat(downloadState.files.map { it.name })
       .containsExactly("Lease_2027.pdf", "Notes.txt", "Policy_Copy.pdf")
-      .inOrder()
 
     assertThat(vm.navigateUp()).isTrue()
     settle()
@@ -1266,15 +1272,16 @@ class FilesViewModelTest {
     val vm = createViewModel()
     settle()
 
-    // Default NAME sort.
-    assertThat(vm.uiState.value.folders.map { it.name })
-      .containsExactly("Android", "Documents", "Download", "EmptyFolder", "Pictures")
-      .inOrder()
-
-    // NEWEST sort with alphabetical tie-breaker (Documents before Download).
-    vm.setSortOrder(FilesSortOrder.NEWEST)
+    // Default NEWEST sort with alphabetical tie-breaker (Documents before Download).
+    assertThat(vm.uiState.value.sortOrder).isEqualTo(FilesSortOrder.NEWEST)
     assertThat(vm.uiState.value.folders.map { it.name })
       .containsExactly("Documents", "Download", "EmptyFolder", "Android", "Pictures")
+      .inOrder()
+
+    // NAME sort orders folders alphabetically.
+    vm.setSortOrder(FilesSortOrder.NAME)
+    assertThat(vm.uiState.value.folders.map { it.name })
+      .containsExactly("Android", "Documents", "Download", "EmptyFolder", "Pictures")
       .inOrder()
 
     // LARGEST sort places known sizes descending and breaks 0L ties alphabetically (Android before EmptyFolder).
@@ -1296,6 +1303,32 @@ class FilesViewModelTest {
     vm.navigateToDirectory(File(storageRoot, "Download"))
     settle()
     assertThat(vm.uiState.value.folders.map { it.name }).containsExactly("Tax Returns", "Receipts").inOrder()
+  }
+
+  @Test
+  fun defaultNewestSort_ordersDirectoryFilesAndTypeFilesByModifiedTimeDescending() {
+    val downloadDir = File(storageRoot, "Download")
+    File(downloadDir, "Lease_2027.pdf").setLastModified(1_000L)
+    File(downloadDir, "Notes.txt").setLastModified(5_000L)
+    File(downloadDir, "Policy_Copy.pdf").setLastModified(3_000L)
+    File(storageRoot, "Documents/Policy_Original.pdf").setLastModified(4_000L)
+
+    val vm = createViewModel()
+    vm.navigateToDirectory(downloadDir)
+    settle()
+
+    assertThat(vm.uiState.value.sortOrder).isEqualTo(FilesSortOrder.NEWEST)
+    assertThat(vm.uiState.value.files.map { it.name })
+      .containsExactly("Notes.txt", "Policy_Copy.pdf", "Lease_2027.pdf")
+      .inOrder()
+
+    vm.selectLens(FilesLens.TYPES)
+    vm.selectType(FileTypeCategory.PDFS)
+    settle()
+
+    assertThat(vm.uiState.value.typeFiles.map { it.name })
+      .containsExactly("Policy_Original.pdf", "Policy_Copy.pdf", "Lease_2027.pdf")
+      .inOrder()
   }
 
   @Test
