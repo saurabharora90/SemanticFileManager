@@ -166,7 +166,14 @@ private fun disambiguateParentLabels(canonicalParents: Map<String, List<String>>
         suffixLen++
       }
       val suffixByKey = bucketParents.mapValues { (_, segments) -> segments.takeLast(suffixLen) }
-      resolved.putAll(ensureUniqueLabels(rawByKey = suffixByKey, fullByKey = bucketParents))
+      val reservedLower = initialByKey.values.mapTo(HashSet()) { it.lowercase(Locale.ROOT) }
+      resolved.putAll(
+        ensureUniqueLabels(
+          rawByKey = suffixByKey,
+          fullByKey = bucketParents,
+          reservedLower = reservedLower,
+        ),
+      )
     }
   }
   return resolved
@@ -193,6 +200,7 @@ private fun formatCompactSegments(segments: List<String>): String = when {
 private fun ensureUniqueLabels(
   rawByKey: Map<String, List<String>>,
   fullByKey: Map<String, List<String>>,
+  reservedLower: Set<String> = emptySet(),
 ): Map<String, String> {
   val compacted = rawByKey.mapValues { (_, segments) -> formatCompactSegments(segments) }
   val collidingNormalized = compacted.values
@@ -201,14 +209,27 @@ private fun ensureUniqueLabels(
     .filterValues { it > 1 }
     .keys
   if (collidingNormalized.isEmpty()) return compacted
+  val occupiedLower = buildSet {
+    addAll(reservedLower)
+    compacted.values.forEach { add(it.lowercase(Locale.ROOT)) }
+    fullByKey.values.forEach { segments ->
+      if (segments.isNotEmpty()) add(segments.joinToString("/").lowercase(Locale.ROOT))
+    }
+  }
   return compacted.mapValues { (key, label) ->
     if (label.lowercase(Locale.ROOT) in collidingNormalized) {
       val full = fullByKey.getValue(key)
-      if (full.isEmpty()) "Storage" else full.joinToString("/")
+      if (full.isEmpty()) disambiguatedRootLabel(occupiedLower) else full.joinToString("/")
     } else {
       label
     }
   }
+}
+
+private fun disambiguatedRootLabel(occupiedLower: Set<String>): String = when {
+  "internal storage" !in occupiedLower -> "Internal storage"
+  "storage root" !in occupiedLower -> "Storage root"
+  else -> "/"
 }
 
 fun formatDuplicateGroupTitle(kind: DuplicateKind, memberCount: Int): String {

@@ -50,7 +50,7 @@ class CleanupUiTest {
     }
 
     composeTestRule.onNodeWithText("Review & clean").assertIsDisplayed()
-    composeTestRule.onNodeWithText("3 duplicate groups · Review card by card · Always undoable").assertIsDisplayed()
+    composeTestRule.onNodeWithText("3 duplicate groups · 1 large untouched file · Always undoable").assertIsDisplayed()
     assertThat(
       composeTestRule.onAllNodesWithText("will be freed", substring = true, ignoreCase = true)
         .fetchSemanticsNodes(),
@@ -100,6 +100,46 @@ class CleanupUiTest {
 
     composeTestRule.onNodeWithText("Move 1 large file to Trash (48.0 MB)").assertIsDisplayed().performClick()
     assertThat(movedLarge).isEqualTo(1)
+  }
+
+  @Test
+  fun cleanupScreen_largeFilesBottomBarRetainsLabelAndDisablesDuringExit() {
+    composeTestRule.mainClock.autoAdvance = false
+    val unselected = samplePopulatedState().copy(activeFilter = CleanupFilter.LargeAndOld)
+    val selected = unselected.copy(
+      largeFiles = unselected.largeFiles.map { it.copy(isSelectedForTrash = true) },
+    )
+    var uiState by mutableStateOf(selected)
+    var moveClicks = 0
+
+    composeTestRule.setContentWithTheme {
+      CleanupScreenContent(
+        uiState = uiState,
+        onBack = {},
+        onSelectFilter = {},
+        onToggleDuplicateMember = { _, _ -> },
+        onToggleLargeFile = {},
+        onOpenDocument = {},
+        onIgnoreDuplicateGroup = {},
+        onTrashDuplicateGroup = {},
+        onMoveSelectedLargeFilesToTrash = { moveClicks++ },
+      )
+    }
+
+    composeTestRule.mainClock.advanceTimeBy(500L)
+    composeTestRule.onNodeWithText("Move 1 large file to Trash (48.0 MB)").assertIsDisplayed()
+
+    composeTestRule.runOnUiThread { uiState = unselected }
+    composeTestRule.mainClock.advanceTimeBy(50L)
+    composeTestRule.onNodeWithText("Move 1 large file to Trash (48.0 MB)").assertExists().performClick()
+    assertThat(moveClicks).isEqualTo(0)
+    assertThat(
+      composeTestRule.onAllNodesWithText("0 large files", substring = true, ignoreCase = true)
+        .fetchSemanticsNodes(),
+    ).isEmpty()
+
+    composeTestRule.mainClock.advanceTimeBy(1_000L)
+    composeTestRule.onNodeWithText("Move 1 large file to Trash (48.0 MB)").assertDoesNotExist()
   }
 
   @Test

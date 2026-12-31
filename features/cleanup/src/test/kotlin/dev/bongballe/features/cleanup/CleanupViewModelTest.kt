@@ -327,6 +327,115 @@ class CleanupViewModelTest {
     assertThat(insightRepo.statusById[sampleDuplicateInsight.id]).isEqualTo(InsightStatus.SEEN)
   }
 
+  @Test
+  fun setFocusInsightId_resetsFilterOnceAndAllowsUserFilterChangesAfterward() = runTest(testDispatcher) {
+    val insightRepo = FakeInsightRepository(listOf(sampleDuplicateInsight, sampleExactInsight, sampleSimilarInsight))
+    val cleanupRepo = FakeCleanupRepository(listOf(sampleLargeFile))
+    val vm = createViewModel(insightRepo = insightRepo, cleanupRepo = cleanupRepo)
+    advanceUntilIdle()
+
+    vm.selectFilter(CleanupFilter.Exact)
+    vm.setFocusInsightId(sampleSimilarInsight.id.value)
+    assertThat(vm.uiState.value.activeFilter).isEqualTo(CleanupFilter.All)
+
+    // After switching away, toggling a member must not bounce back to All.
+    vm.selectFilter(CleanupFilter.Similar)
+    vm.toggleDuplicateMemberForTrash(sampleSimilarInsight.id, simA.id)
+    assertThat(vm.uiState.value.activeFilter).isEqualTo(CleanupFilter.Similar)
+
+    // Re-emitting the same focusInsightId must not force a reset either.
+    vm.setFocusInsightId(sampleSimilarInsight.id.value)
+    assertThat(vm.uiState.value.activeFilter).isEqualTo(CleanupFilter.Similar)
+  }
+
+  @Test
+  fun hiddenFilterChips_resetActiveFilterToAllWhenSingleBucketRemains() = runTest(testDispatcher) {
+    val insightRepo = FakeInsightRepository(listOf(sampleExactInsight, sampleSimilarInsight))
+    val vm = createViewModel(insightRepo = insightRepo)
+    advanceUntilIdle()
+
+    vm.selectFilter(CleanupFilter.Exact)
+    assertThat(vm.uiState.value.showFilterChips).isTrue()
+
+    vm.ignoreDuplicateGroup(sampleSimilarInsight.id)
+    advanceUntilIdle()
+
+    assertThat(vm.uiState.value.showFilterChips).isFalse()
+    assertThat(vm.uiState.value.activeFilter).isEqualTo(CleanupFilter.All)
+  }
+
+  @Test
+  fun busyLocking_blocksConcurrentIgnoreTrashAndToggles() = runTest(testDispatcher) {
+    val updateGate = CompletableDeferred<Unit>()
+    val insightRepo = FakeInsightRepository(listOf(sampleDuplicateInsight), updateGate = updateGate)
+    val fileStorage = FakeFileStorageRepository()
+    val vm = createViewModel(insightRepo = insightRepo, fileStorage = fileStorage)
+    advanceUntilIdle()
+
+    // While ignore is in flight, isBusy is true and toggles/trash/duplicate ignores are blocked.
+    vm.ignoreDuplicateGroup(sampleDuplicateInsight.id)
+    assertThat(vm.uiState.value.duplicateGroups.single().isBusy).isTrue()
+    vm.toggleDuplicateMemberForTrash(sampleDuplicateInsight.id, docKeep.id)
+    assertThat(
+      vm.uiState.value.duplicateGroups.single().members.first { it.documentId == docKeep.id }.isSelectedForTrash,
+    ).isFalse()
+    vm.trashDuplicateGroup(sampleDuplicateInsight.id)
+    vm.ignoreDuplicateGroup(sampleDuplicateInsight.id)
+    updateGate.complete(Unit)
+    advanceUntilIdle()
+    assertThat(insightRepo.updateCalls).isEqualTo(1)
+    assertThat(fileStorage.trashedIds).isEmpty()
+
+    // While trashDuplicateGroup is in flight, ignore and member toggles are blocked.
+    val trashGate = CompletableDeferred<Unit>()
+    val gatedStorage = FakeFileStorageRepository(trashGate = trashGate)
+    val dupRepo = FakeInsightRepository(listOf(sampleDuplicateInsight))
+    val cleanupRepo = FakeCleanupRepository(listOf(sampleLargeFile))
+    val vm2 = createViewModel(insightRepo = dupRepo, cleanupRepo = cleanupRepo, fileStorage = gatedStorage)
+    advanceUntilIdle()
+
+    vm2.trashDuplicateGroup(sampleDuplicateInsight.id)
+    assertThat(vm2.uiState.value.duplicateGroups.single().isBusy).isTrue()
+    vm2.toggleDuplicateMemberForTrash(sampleDuplicateInsight.id, docKeep.id)
+    assertThat(
+      vm2.uiState.value.duplicateGroups.single().members.first { it.documentId == docKeep.id }.isSelectedForTrash,
+    ).isFalse()
+    vm2.ignoreDuplicateGroup(sampleDuplicateInsight.id)
+    trashGate.complete(Unit)
+    advanceUntilIdle()
+    assertThat(dupRepo.statusById[sampleDuplicateInsight.id]).isEqualTo(InsightStatus.DONE)
+
+    // While moveSelectedLargeFilesToTrash is in flight, large-file toggles are blocked.
+    val largeGate = CompletableDeferred<Unit>()
+    val largeStorage = FakeFileStorageRepository(trashGate = largeGate)
+    val vm3 = createViewModel(cleanupRepo = FakeCleanupRepository(listOf(sampleLargeFile)), fileStorage = largeStorage)
+    advanceUntilIdle()
+    vm3.toggleLargeFileForTrash(sampleLargeFile.id)
+    vm3.moveSelectedLargeFilesToTrash()
+    assertThat(vm3.uiState.value.isBusyLargeTrash).isTrue()
+    vm3.toggleLargeFileForTrash(sampleLargeFile.id)
+    assertThat(vm3.uiState.value.largeFiles.single().isSelectedForTrash).isTrue()
+    largeGate.complete(Unit)
+    advanceUntilIdle()
+  }
+
+  @Test
+  fun visibleReclaimableBytes_tracksNonKeepDuplicateBytesAndSwitchesToLargeTotal() = runTest(testDispatcher) {
+    val insightRepo = FakeInsightRepository(listOf(sampleDuplicateInsight))
+    val cleanupRepo = FakeCleanupRepository(listOf(sampleLargeFile))
+    val vm = createViewModel(insightRepo = insightRepo, cleanupRepo = cleanupRepo)
+    advanceUntilIdle()
+
+    val expectedDupReclaimable = docCopyA.sizeBytes + docCopyB.sizeBytes
+    assertThat(vm.uiState.value.visibleReclaimableBytes).isEqualTo(expectedDupReclaimable)
+
+    vm.toggleDuplicateMemberForTrash(sampleDuplicateInsight.id, docCopyA.id)
+    assertThat(vm.uiState.value.visibleReclaimableBytes).isEqualTo(expectedDupReclaimable)
+
+    vm.selectFilter(CleanupFilter.LargeAndOld)
+    assertThat(vm.uiState.value.visibleReclaimableBytes).isEqualTo(sampleLargeFile.sizeBytes)
+  }
+
   private fun createViewModel(
     insightRepo: FakeInsightRepository = FakeInsightRepository(),
     cleanupRepo: FakeCleanupRepository = FakeCleanupRepository(),
@@ -344,9 +453,13 @@ class CleanupViewModelTest {
     autoLoad = true,
   )
 
-  private class FakeInsightRepository(initial: List<Insight> = emptyList()) : InsightRepository {
+  private class FakeInsightRepository(
+    initial: List<Insight> = emptyList(),
+    private val updateGate: CompletableDeferred<Unit>? = null,
+  ) : InsightRepository {
     private val state = MutableStateFlow(initial)
     val statusById = mutableMapOf<InsightId, InsightStatus>()
+    var updateCalls = 0
 
     init {
       initial.forEach { statusById[it.id] = it.status }
@@ -362,6 +475,8 @@ class CleanupViewModelTest {
       }
 
     override suspend fun updateStatus(id: InsightId, status: InsightStatus) {
+      updateCalls++
+      updateGate?.await()
       statusById[id] = status
       state.update { list ->
         list.map { insight ->

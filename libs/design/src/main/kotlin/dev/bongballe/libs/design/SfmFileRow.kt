@@ -113,7 +113,7 @@ fun SfmFileThumbnail(
     FileVisualKind.resolve(displayName, documentType)
   }
   val showAsyncPreview = !isPreview && file != null && visualKind.supportsThumbnailPreview
-  var previewLoaded by remember(file?.path, lastModifiedEpochMillis, sizeBytes) {
+  var previewLoaded by remember(file?.path, visualKind, lastModifiedEpochMillis, sizeBytes, cacheTier) {
     mutableStateOf(false)
   }
   val borderModifier = if (previewLoaded && visualKind.isDocumentPaperPreview) {

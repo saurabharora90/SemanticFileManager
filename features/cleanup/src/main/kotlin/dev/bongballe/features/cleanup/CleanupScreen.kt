@@ -182,6 +182,21 @@ internal fun CleanupScreenContent(
       }
     },
     bottomBar = {
+      val lastNonZeroLargeTrash = remember { LargeTrashSnapshot() }
+      if (uiState.selectedLargeCount > 0) {
+        lastNonZeroLargeTrash.count = uiState.selectedLargeCount
+        lastNonZeroLargeTrash.bytes = uiState.selectedLargeBytes
+      }
+      val displayCount = if (uiState.selectedLargeCount > 0) {
+        uiState.selectedLargeCount
+      } else {
+        lastNonZeroLargeTrash.count
+      }
+      val displayBytes = if (uiState.selectedLargeCount > 0) {
+        uiState.selectedLargeBytes
+      } else {
+        lastNonZeroLargeTrash.bytes
+      }
       AnimatedVisibility(
         visible = uiState.loaded && !uiState.isEmpty && uiState.selectedLargeCount > 0,
         enter = slideInVertically(motion.defaultSpatialSpec()) { it } + fadeIn(motion.fastEffectsSpec()),
@@ -193,16 +208,13 @@ internal fun CleanupScreenContent(
           color = colors.surface,
           shadowElevation = 6.dp,
         ) {
-          val ctaLabel = when (uiState.selectedLargeCount) {
-            1 -> "Move 1 large file to Trash (${formatByteSize(uiState.selectedLargeBytes)})"
-            else ->
-              "Move ${uiState.selectedLargeCount} large files to Trash (${
-                formatByteSize(uiState.selectedLargeBytes)
-              })"
+          val ctaLabel = when (displayCount) {
+            1 -> "Move 1 large file to Trash (${formatByteSize(displayBytes)})"
+            else -> "Move $displayCount large files to Trash (${formatByteSize(displayBytes)})"
           }
           SfmTonalButton(
             onClick = onMoveSelectedLargeFilesToTrash,
-            enabled = !uiState.isBusyLargeTrash,
+            enabled = uiState.selectedLargeCount > 0 && !uiState.isBusyLargeTrash,
             containerColor = colors.tertiary,
             contentColor = colors.onTertiary,
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
@@ -260,7 +272,6 @@ internal fun CleanupScreenContent(
             reclaimableBytes = uiState.visibleReclaimableBytes,
             duplicateGroupCount = uiState.visibleDuplicateGroups.size,
             largeFileCount = uiState.visibleLargeFiles.size,
-            activeFilter = uiState.activeFilter,
             modifier = Modifier.padding(bottom = 12.dp),
           )
         }
@@ -328,6 +339,7 @@ internal fun CleanupScreenContent(
               shape = SfmGroupedCardDefaults.itemShape(index, uiState.visibleLargeFiles.size),
               onToggle = { onToggleLargeFile(item.documentId) },
               onOpen = { onOpenDocument(item.documentId) },
+              enabled = !uiState.isBusyLargeTrash,
               modifier = Modifier
                 .padding(bottom = bottomGap)
                 .animateItem(
@@ -342,3 +354,5 @@ internal fun CleanupScreenContent(
     }
   }
 }
+
+private class LargeTrashSnapshot(var count: Int = 0, var bytes: Long = 0L)

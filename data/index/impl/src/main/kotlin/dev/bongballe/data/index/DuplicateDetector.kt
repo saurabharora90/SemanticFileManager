@@ -58,6 +58,7 @@ internal class DuplicateDetector {
         members = members,
         isImage = isImage,
         representative = representative,
+        parentFolders = members.mapTo(LinkedHashSet()) { it.metadata.parentFolder },
         dHash = members.firstNotNullOfOrNull { it.metadata.dHash },
         documentVector = members.firstNotNullOfOrNull { it.documentVector },
         extractedNumbers = members.flatMapTo(LinkedHashSet()) { it.extractedNumbers },
@@ -115,11 +116,11 @@ internal class DuplicateDetector {
     emitted: MutableSet<Int>,
     groups: MutableList<DuplicateGroup>,
   ) {
-    val remaining = buckets.filter { it.index !in emitted }
+    val remaining = buckets.filter { it.index !in emitted && !it.isImage }
     val byBaseName = remaining.groupBy { normalizeVersionBaseName(it.representative.metadata.displayName) }
     for ((base, candidates) in byBaseName) {
       if (base.length >= MIN_VERSION_BASE_LEN && candidates.size >= 2) {
-        // Verify candidates share real content similarity when vectors exist, or share the same
+        // Verify candidates share real content similarity when vectors exist, or share a member
         // parent folder when vectors are absent (keyword-only mode or metadata-only files).
         for (verified in groupContentRelatedBuckets(candidates)) {
           if (verified.size >= 2) {
@@ -152,10 +153,34 @@ internal class DuplicateDetector {
       }
       return if (matched.size >= 2) listOf(matched) else emptyList()
     }
-    return candidates
-      .groupBy { it.representative.metadata.parentFolder }
-      .values
-      .filter { it.size >= 2 }
+    return groupBucketsBySharedFolder(candidates)
+  }
+
+  private fun groupBucketsBySharedFolder(candidates: List<ExactBucket>): List<List<ExactBucket>> {
+    val visited = mutableSetOf<Int>()
+    val components = mutableListOf<List<ExactBucket>>()
+    for (start in candidates) {
+      if (start.index in visited) continue
+      val component = mutableListOf<ExactBucket>()
+      val queue = ArrayDeque<ExactBucket>()
+      queue.add(start)
+      visited.add(start.index)
+      while (queue.isNotEmpty()) {
+        val current = queue.removeFirst()
+        component.add(current)
+        for (other in candidates) {
+          if (other.index in visited) continue
+          if (current.parentFolders.any { it in other.parentFolders }) {
+            visited.add(other.index)
+            queue.add(other)
+          }
+        }
+      }
+      if (component.size >= 2) {
+        components.add(component)
+      }
+    }
+    return components
   }
 
   private fun detectSemanticNearDuplicateClusters(
@@ -250,6 +275,7 @@ internal class DuplicateDetector {
     val members: List<IndexedDocument>,
     val isImage: Boolean,
     val representative: IndexedDocument,
+    val parentFolders: Set<String>,
     val dHash: Long?,
     val documentVector: FloatArray?,
     val extractedNumbers: Set<String>,

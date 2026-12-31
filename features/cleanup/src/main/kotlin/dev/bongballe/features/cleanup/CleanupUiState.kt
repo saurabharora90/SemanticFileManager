@@ -49,8 +49,22 @@ data class CleanupDuplicateGroupUiModel(
   val selectedBytes: Long
     get() = members.filter { it.isSelectedForTrash }.sumOf { it.sizeBytes }
 
+  val reclaimableBytes: Long
+    get() = members.filterNot { it.isSuggestedKeep }.sumOf { it.sizeBytes }
+
   val allSelectedForTrash: Boolean
     get() = members.isNotEmpty() && members.all { it.isSelectedForTrash }
+}
+
+internal fun computeAvailableCleanupFilters(
+  duplicateGroups: List<CleanupDuplicateGroupUiModel>,
+  largeFiles: List<CleanupLargeFileUiModel>,
+): List<CleanupFilter> = buildList {
+  add(CleanupFilter.All)
+  if (duplicateGroups.any { it.kind == DuplicateKind.EXACT }) add(CleanupFilter.Exact)
+  if (duplicateGroups.any { it.kind == DuplicateKind.NEAR }) add(CleanupFilter.Similar)
+  if (duplicateGroups.any { it.kind == DuplicateKind.VERSION_CHAIN }) add(CleanupFilter.Versions)
+  if (largeFiles.isNotEmpty()) add(CleanupFilter.LargeAndOld)
 }
 
 data class CleanupLargeFileUiModel(
@@ -87,13 +101,7 @@ data class CleanupUiState(
   val snackbarQueue: List<CleanupSnackbarEvent> = emptyList(),
 ) {
   val availableFilters: List<CleanupFilter>
-    get() = buildList {
-      add(CleanupFilter.All)
-      if (duplicateGroups.any { it.kind == DuplicateKind.EXACT }) add(CleanupFilter.Exact)
-      if (duplicateGroups.any { it.kind == DuplicateKind.NEAR }) add(CleanupFilter.Similar)
-      if (duplicateGroups.any { it.kind == DuplicateKind.VERSION_CHAIN }) add(CleanupFilter.Versions)
-      if (largeFiles.isNotEmpty()) add(CleanupFilter.LargeAndOld)
-    }
+    get() = computeAvailableCleanupFilters(duplicateGroups, largeFiles)
 
   val showFilterChips: Boolean
     get() = availableFilters.size > 2
@@ -118,7 +126,7 @@ data class CleanupUiState(
 
   val visibleReclaimableBytes: Long
     get() = if (visibleDuplicateGroups.isNotEmpty()) {
-      visibleDuplicateGroups.sumOf { it.selectedBytes }
+      visibleDuplicateGroups.sumOf { it.reclaimableBytes }
     } else {
       visibleLargeFiles.sumOf { it.sizeBytes }
     }

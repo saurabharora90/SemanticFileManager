@@ -3,7 +3,6 @@ package dev.bongballe.libs.design
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -30,7 +29,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.contentColorFor
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -54,6 +56,12 @@ fun SfmDuplicateGroupCard(
   membersContent: @Composable ColumnScope.() -> Unit,
 ) {
   val motion = MaterialTheme.motionScheme
+  val cachedFooterNotice = remember { SlotCache<(@Composable () -> Unit)?>(null) }
+  if (footerNotice != null) {
+    cachedFooterNotice.value = footerNotice
+  }
+  val latestFooterNotice by rememberUpdatedState(footerNotice)
+
   Surface(
     modifier = modifier.fillMaxWidth(),
     shape = MaterialTheme.shapes.extraLarge,
@@ -64,7 +72,6 @@ fun SfmDuplicateGroupCard(
     Column(
       modifier = Modifier
         .fillMaxWidth()
-        .animateContentSize(motion.defaultSpatialSpec())
         .padding(16.dp),
       verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -82,22 +89,38 @@ fun SfmDuplicateGroupCard(
         }
         headerAction?.invoke()
       }
-      Column(
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        content = membersContent,
-      )
-      AnimatedVisibility(
-        visible = footerNotice != null,
-        enter = expandVertically(motion.fastSpatialSpec()) + fadeIn(motion.fastEffectsSpec()),
-        exit = shrinkVertically(motion.fastSpatialSpec()) + fadeOut(motion.fastEffectsSpec()),
-        label = "duplicateCardFooterNotice",
-      ) {
-        footerNotice?.invoke()
+      Column(modifier = Modifier.fillMaxWidth()) {
+        Column(
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+          content = membersContent,
+        )
+        AnimatedVisibility(
+          visible = footerNotice != null,
+          enter = expandVertically(motion.fastSpatialSpec()) + fadeIn(motion.fastEffectsSpec()),
+          exit = shrinkVertically(motion.fastSpatialSpec()) + fadeOut(motion.fastEffectsSpec()),
+          label = "duplicateCardFooterNotice",
+        ) {
+          val activeNotice = cachedFooterNotice.value
+          if (activeNotice != null) {
+            Box(modifier = Modifier.padding(top = 10.dp)) {
+              activeNotice()
+            }
+          }
+          DisposableEffect(Unit) {
+            onDispose {
+              if (latestFooterNotice == null) {
+                cachedFooterNotice.value = null
+              }
+            }
+          }
+        }
       }
       actionContent?.invoke()
     }
   }
 }
+
+private class SlotCache<T>(var value: T)
 
 /** Default slot composables for [SfmDuplicateGroupCard]. */
 object SfmDuplicateGroupCardDefaults {
@@ -130,10 +153,12 @@ object SfmDuplicateGroupCardDefaults {
   fun IgnoreAction(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     label: String = "Ignore",
   ) {
     TextButton(
       onClick = onClick,
+      enabled = enabled,
       modifier = modifier,
     ) {
       Text(text = label, style = MaterialTheme.typography.labelLargeEmphasized)
@@ -148,6 +173,7 @@ object SfmDuplicateGroupCardDefaults {
     onToggle: () -> Unit,
     onOpen: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     keepBadgeLabel: String = "Keep",
     leadingContent: (@Composable () -> Unit)? = null,
   ) {
@@ -165,12 +191,13 @@ object SfmDuplicateGroupCardDefaults {
 
     SfmListItemCard(
       modifier = modifier,
-      onClick = onToggle,
+      onClick = if (enabled) onToggle else null,
       shape = RoundedCornerShape(16.dp),
       containerColor = containerColor,
       contentColor = contentColor,
       border = BorderStroke(1.dp, borderColor),
-      contentPadding = PaddingValues(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+      contentPadding = PaddingValues(start = 12.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
+      minHeight = 60.dp,
       leadingContent = leadingContent,
       headlineContent = {
         SfmFileRowDefaults.Title(text = displayName)
@@ -186,6 +213,7 @@ object SfmDuplicateGroupCardDefaults {
           )
           AnimatedContent(
             targetState = isKept,
+            contentAlignment = Alignment.Center,
             transitionSpec = {
               (
                 fadeIn(motion.fastEffectsSpec()) +
@@ -199,7 +227,7 @@ object SfmDuplicateGroupCardDefaults {
           ) { kept ->
             if (kept) {
               Box(
-                modifier = Modifier.size(width = 48.dp, height = 36.dp),
+                modifier = Modifier.size(48.dp),
                 contentAlignment = Alignment.Center,
               ) {
                 SfmStatusBadge(tone = SfmBadgeTone.Secondary) {
@@ -209,6 +237,7 @@ object SfmDuplicateGroupCardDefaults {
             } else {
               Checkbox(
                 checked = true,
+                enabled = enabled,
                 onCheckedChange = { onToggle() },
                 colors = CheckboxDefaults.colors(
                   checkedColor = colors.tertiary,

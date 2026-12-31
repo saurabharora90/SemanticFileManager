@@ -1200,10 +1200,20 @@ class DocumentIndexPipelineTest {
 
     val initial = indexer.sync(nowEpochMillis = 1_000L)
     assertThat(initial.indexedCount).isEqualTo(2)
-    assertThat(store.readFingerprint()?.insightVersion).isEqualTo(DefaultDocumentIndexer.CURRENT_INSIGHT_VERSION)
+    val initialFingerprint = checkNotNull(store.readFingerprint())
+    assertThat(initialFingerprint.insightVersion).isEqualTo(DefaultDocumentIndexer.CURRENT_INSIGHT_VERSION)
 
-    val legacyFingerprint = checkNotNull(store.readFingerprint()).copy(insightVersion = 1)
-    store.writeFingerprint(legacyFingerprint)
+    val legacyJson =
+      "{\"indexVersion\":${initialFingerprint.indexVersion}," +
+        "\"embedderSignature\":\"${initialFingerprint.embedderSignature}\"," +
+        "\"embeddingDimension\":${initialFingerprint.embeddingDimension}," +
+        "\"dossierVersion\":${initialFingerprint.dossierVersion}}"
+    val decodedLegacy = kotlinx.serialization.json.Json.decodeFromString<dev.bongballe.libs.model.IndexFingerprint>(
+      legacyJson,
+    )
+    assertThat(decodedLegacy.insightVersion).isEqualTo(1)
+
+    store.writeFingerprint(decodedLegacy)
     store.replaceInsights(emptyList())
     assertThat(store.getAllInsights()).isEmpty()
 

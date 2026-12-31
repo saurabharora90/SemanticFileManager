@@ -16,7 +16,6 @@ import dev.bongballe.libs.base.qualifier.WithDispatcherType
 import dev.bongballe.libs.base.qualifier.WithScope
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
-import dev.bongballe.libs.model.DuplicateKind
 import dev.bongballe.libs.model.IndexProgress
 import dev.bongballe.libs.model.Insight
 import dev.bongballe.libs.model.InsightId
@@ -90,6 +89,7 @@ class CleanupViewModel internal constructor(
   private var largeFileSelections: Set<DocumentId> = emptySet()
   private var optimisticallyTrashedIds: Set<DocumentId> = emptySet()
   private var busyInsightIds: Set<InsightId> = emptySet()
+  private var pendingFocusFilterReset: Boolean = false
   private var latestDuplicateInsights: List<Insight.Duplicate> = emptyList()
   private var latestLargeFiles: List<DocumentMetadata> = emptyList()
   private var insightsLoaded = false
@@ -235,23 +235,23 @@ class CleanupViewModel internal constructor(
           file = fileStorage.resolveFile(meta.id),
         )
       }
-    val nextAvailableFilters = buildList {
-      add(CleanupFilter.All)
-      if (duplicateModels.any { it.kind == DuplicateKind.EXACT }) add(CleanupFilter.Exact)
-      if (duplicateModels.any { it.kind == DuplicateKind.NEAR }) add(CleanupFilter.Similar)
-      if (duplicateModels.any { it.kind == DuplicateKind.VERSION_CHAIN }) add(CleanupFilter.Versions)
-      if (largeModels.isNotEmpty()) add(CleanupFilter.LargeAndOld)
+    val nextAvailableFilters = computeAvailableCleanupFilters(duplicateModels, largeModels)
+    val isLoaded = insightsLoaded && largeFilesLoaded
+    val focusedGroup = focusId?.let { id -> duplicateModels.firstOrNull { it.insightId.value == id } }
+    val shouldResetForFocus = pendingFocusFilterReset && insightsLoaded &&
+      focusedGroup != null && !focusedGroup.kind.matchesCleanupFilter(_uiState.value.activeFilter)
+    if (pendingFocusFilterReset && insightsLoaded) {
+      pendingFocusFilterReset = false
     }
     _uiState.update { state ->
-      val focusedGroup = focusId?.let { id -> duplicateModels.firstOrNull { it.insightId.value == id } }
-      val focusedHiddenByFilter = focusedGroup != null && !focusedGroup.kind.matchesCleanupFilter(state.activeFilter)
       val nextFilter = when {
-        focusedHiddenByFilter -> CleanupFilter.All
+        shouldResetForFocus -> CleanupFilter.All
+        isLoaded && nextAvailableFilters.size <= 2 -> CleanupFilter.All
         state.activeFilter != CleanupFilter.All && state.activeFilter !in nextAvailableFilters -> CleanupFilter.All
         else -> state.activeFilter
       }
       state.copy(
-        loaded = insightsLoaded && largeFilesLoaded,
+        loaded = isLoaded,
         activeFilter = nextFilter,
         duplicateGroups = duplicateModels,
         largeFiles = largeModels,
@@ -261,15 +261,19 @@ class CleanupViewModel internal constructor(
   }
 
   fun setFocusInsightId(insightId: String?) {
+    if (insightId == _uiState.value.focusInsightId) return
+    pendingFocusFilterReset = insightId != null
     _uiState.update { it.copy(focusInsightId = insightId) }
     publishState()
   }
 
   fun selectFilter(filter: CleanupFilter) {
+    pendingFocusFilterReset = false
     _uiState.update { it.copy(activeFilter = filter) }
   }
 
   fun toggleDuplicateMemberForTrash(insightId: InsightId, documentId: DocumentId) {
+    if (insightId in busyInsightIds) return
     val group = _uiState.value.duplicateGroups.firstOrNull { it.insightId == insightId } ?: return
     val visibleMemberIds = group.members.map { it.documentId }.toSet()
     val currentSelected = duplicateSelections[insightId].orEmpty().intersect(visibleMemberIds)
@@ -283,6 +287,7 @@ class CleanupViewModel internal constructor(
   }
 
   fun toggleLargeFileForTrash(documentId: DocumentId) {
+    if (_uiState.value.isBusyLargeTrash) return
     largeFileSelections = if (documentId in largeFileSelections) {
       largeFileSelections - documentId
     } else {
@@ -293,13 +298,20 @@ class CleanupViewModel internal constructor(
 
   fun ignoreDuplicateGroup(insightId: InsightId, onResolved: (Collection<InsightId>) -> Unit = {}) {
     if (insightId in busyInsightIds) return
+    busyInsightIds = busyInsightIds + insightId
+    publishState()
     viewModelScope.launch {
-      appScope.async {
-        insightRepository.updateStatus(insightId, InsightStatus.DISMISSED)
-        onResolved(listOf(insightId))
-        logcat(LOG_TAG, LogPriority.INFO) { "Dismissed duplicate insight group: id=${insightId.value}" }
-      }.await()
-      showMessage("Ignored duplicate group")
+      try {
+        appScope.async {
+          insightRepository.updateStatus(insightId, InsightStatus.DISMISSED)
+          onResolved(listOf(insightId))
+          logcat(LOG_TAG, LogPriority.INFO) { "Dismissed duplicate insight group: id=${insightId.value}" }
+        }.await()
+        showMessage("Ignored duplicate group")
+      } finally {
+        busyInsightIds = busyInsightIds - insightId
+        publishState()
+      }
     }
   }
 

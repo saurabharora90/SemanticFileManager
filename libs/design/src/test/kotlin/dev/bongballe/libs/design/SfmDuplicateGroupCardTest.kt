@@ -11,6 +11,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -171,7 +172,7 @@ class SfmDuplicateGroupCardTest {
             leadingContent = {
               SfmFileTypeIconBadge(
                 type = DocumentType.PDF,
-                fileName = "StateFarm_Policy_2025.pdf",
+                fileName = "StateFarm_Policy_2026.pdf",
                 modifier = Modifier.size(40.dp),
               )
             },
@@ -180,5 +181,117 @@ class SfmDuplicateGroupCardTest {
       }
     }
     composeTestRule.onRoot().captureRoboImage()
+  }
+
+  @Test
+  fun memberRow_maintainsEqualHeightBetweenKeepAndCheckedStates() {
+    var keepHeightPx = -1
+    var checkedHeightPx = -1
+
+    composeTestRule.setContentWithTheme {
+      Column {
+        SfmDuplicateGroupCardDefaults.MemberRow(
+          displayName = "IMG-20250830-WA0001.jpg",
+          metaText = "1000 KB · Folder A",
+          isSelectedForTrash = false,
+          onToggle = {},
+          onOpen = {},
+          modifier = Modifier.onSizeChanged { keepHeightPx = it.height },
+          leadingContent = {
+            SfmFileTypeIconBadge(
+              type = DocumentType.IMAGE,
+              fileName = "IMG-20250830-WA0001.jpg",
+              modifier = Modifier.size(40.dp),
+            )
+          },
+        )
+        SfmDuplicateGroupCardDefaults.MemberRow(
+          displayName = "IMG-20250830-WA0002.jpg",
+          metaText = "1000 KB · Folder B",
+          isSelectedForTrash = true,
+          onToggle = {},
+          onOpen = {},
+          modifier = Modifier.onSizeChanged { checkedHeightPx = it.height },
+          leadingContent = {
+            SfmFileTypeIconBadge(
+              type = DocumentType.IMAGE,
+              fileName = "IMG-20250830-WA0002.jpg",
+              modifier = Modifier.size(40.dp),
+            )
+          },
+        )
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    assertThat(keepHeightPx).isGreaterThan(0)
+    assertThat(keepHeightPx).isEqualTo(checkedHeightPx)
+  }
+
+  @Test
+  fun footerNotice_remainsComposedDuringExitAnimation() {
+    composeTestRule.mainClock.autoAdvance = false
+    var showNotice by mutableStateOf(true)
+
+    composeTestRule.setContentWithTheme {
+      SfmDuplicateGroupCard(
+        title = { SfmDuplicateGroupCardDefaults.Title("Exact duplicate · 2 files") },
+        footerNotice = if (showNotice) {
+          { SfmDuplicateGroupCardDefaults.AllCopiesTrashNotice() }
+        } else {
+          null
+        },
+      ) {
+        SfmDuplicateGroupCardDefaults.MemberRow(
+          displayName = "a.pdf",
+          metaText = "1 MB · Documents",
+          isSelectedForTrash = showNotice,
+          onToggle = {},
+          onOpen = {},
+        )
+      }
+    }
+
+    composeTestRule.mainClock.advanceTimeBy(500L)
+    composeTestRule.onNodeWithText("All copies will move to Trash (always undoable)").assertIsDisplayed()
+
+    composeTestRule.runOnUiThread { showNotice = false }
+    composeTestRule.mainClock.advanceTimeBy(50L)
+    composeTestRule.onNodeWithText("All copies will move to Trash (always undoable)").assertExists()
+
+    composeTestRule.mainClock.advanceTimeBy(1_000L)
+    composeTestRule.onNodeWithText("All copies will move to Trash (always undoable)").assertDoesNotExist()
+  }
+
+  @Test
+  fun disabledIgnoreAndMemberRow_ignoreClicks() {
+    var ignoreClicks = 0
+    var toggleClicks = 0
+
+    composeTestRule.setContentWithTheme {
+      SfmDuplicateGroupCard(
+        title = { SfmDuplicateGroupCardDefaults.Title("Exact duplicate · 2 files") },
+        headerAction = {
+          SfmDuplicateGroupCardDefaults.IgnoreAction(
+            onClick = { ignoreClicks++ },
+            enabled = false,
+          )
+        },
+      ) {
+        SfmDuplicateGroupCardDefaults.MemberRow(
+          displayName = "locked.pdf",
+          metaText = "1 MB · Documents",
+          isSelectedForTrash = true,
+          onToggle = { toggleClicks++ },
+          onOpen = {},
+          enabled = false,
+        )
+      }
+    }
+
+    composeTestRule.onNodeWithText("Ignore").performClick()
+    composeTestRule.onNodeWithText("locked.pdf").performClick()
+    assertThat(ignoreClicks).isEqualTo(0)
+    assertThat(toggleClicks).isEqualTo(0)
   }
 }

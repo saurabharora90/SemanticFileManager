@@ -140,6 +140,23 @@ class FormattersTest {
         "A/Z/W/Leaf/f.jpg" to "A/Z/W/Leaf",
       ),
     )
+
+    assertThat(formatDuplicateLocationLabels(listOf("a.jpg", "Storage/a.jpg"))).containsExactlyEntriesIn(
+      mapOf(
+        "a.jpg" to "Internal storage",
+        "Storage/a.jpg" to "Storage",
+      ),
+    )
+
+    assertThat(
+      formatDuplicateLocationLabels(listOf("a.jpg", "Storage/a.jpg", "Internal storage/a.jpg")),
+    ).containsExactlyEntriesIn(
+      mapOf(
+        "a.jpg" to "Storage root",
+        "Storage/a.jpg" to "Storage",
+        "Internal storage/a.jpg" to "Internal storage",
+      ),
+    )
   }
 
   @Test

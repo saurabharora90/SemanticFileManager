@@ -34,18 +34,16 @@ internal fun CleanupSummaryHeroCard(
   reclaimableBytes: Long,
   duplicateGroupCount: Int,
   largeFileCount: Int,
-  activeFilter: CleanupFilter,
   modifier: Modifier = Modifier,
 ) {
   val colors = MaterialTheme.colorScheme
   val motion = MaterialTheme.motionScheme
+  val dupLabel = if (duplicateGroupCount == 1) "1 duplicate group" else "$duplicateGroupCount duplicate groups"
+  val largeLabel = if (largeFileCount == 1) "1 large untouched file" else "$largeFileCount large untouched files"
   val subtitle = when {
-    activeFilter == CleanupFilter.LargeAndOld || (duplicateGroupCount == 0 && largeFileCount > 0) -> {
-      val noun = if (largeFileCount == 1) "file" else "files"
-      "$largeFileCount large untouched $noun · Always undoable"
-    }
-    duplicateGroupCount == 1 -> "1 duplicate group · Review card by card · Always undoable"
-    duplicateGroupCount > 1 -> "$duplicateGroupCount duplicate groups · Review card by card · Always undoable"
+    duplicateGroupCount > 0 && largeFileCount > 0 -> "$dupLabel · $largeLabel · Always undoable"
+    duplicateGroupCount > 0 -> "$dupLabel · Review card by card · Always undoable"
+    largeFileCount > 0 -> "$largeLabel · Always undoable"
     else -> "Review items below · Always undoable"
   }
   SfmHeroCard(
@@ -92,7 +90,12 @@ internal fun CleanupDuplicateGroupCard(
     border = border,
     title = { SfmDuplicateGroupCardDefaults.Title(group.title) },
     rationale = { SfmDuplicateGroupCardDefaults.Rationale(group.rationale) },
-    headerAction = { SfmDuplicateGroupCardDefaults.IgnoreAction(onClick = onIgnoreGroup) },
+    headerAction = {
+      SfmDuplicateGroupCardDefaults.IgnoreAction(
+        onClick = onIgnoreGroup,
+        enabled = !group.isBusy,
+      )
+    },
     footerNotice = if (group.allSelectedForTrash) {
       { SfmDuplicateGroupCardDefaults.AllCopiesTrashNotice() }
     } else {
@@ -117,6 +120,7 @@ internal fun CleanupDuplicateGroupCard(
         isSelectedForTrash = member.isSelectedForTrash,
         onToggle = { onToggleMember(member) },
         onOpen = { onOpenMember(member) },
+        enabled = !group.isBusy,
         leadingContent = {
           SfmFileThumbnail(
             file = member.file,
@@ -139,6 +143,7 @@ internal fun CleanupLargeFileRow(
   onToggle: () -> Unit,
   onOpen: () -> Unit,
   modifier: Modifier = Modifier,
+  enabled: Boolean = true,
   shape: Shape = MaterialTheme.shapes.largeIncreased,
 ) {
   val colors = MaterialTheme.colorScheme
@@ -146,7 +151,7 @@ internal fun CleanupLargeFileRow(
 
   SfmListItemCard(
     modifier = modifier,
-    onClick = onToggle,
+    onClick = if (enabled) onToggle else null,
     shape = shape,
     containerColor = if (item.isSelectedForTrash) {
       colors.tertiaryContainer.copy(alpha = 0.65f)
@@ -154,7 +159,8 @@ internal fun CleanupLargeFileRow(
       colors.surfaceContainerLow
     },
     contentColor = colors.onSurface,
-    contentPadding = PaddingValues(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+    contentPadding = PaddingValues(start = 12.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
+    minHeight = 60.dp,
     leadingContent = {
       SfmFileThumbnail(
         file = item.file,
@@ -183,6 +189,7 @@ internal fun CleanupLargeFileRow(
         )
         Checkbox(
           checked = item.isSelectedForTrash,
+          enabled = enabled,
           onCheckedChange = { onToggle() },
           colors = CheckboxDefaults.colors(
             checkedColor = colors.tertiary,

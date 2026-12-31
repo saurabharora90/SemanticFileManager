@@ -265,6 +265,64 @@ class DeadlineAndDuplicateTest {
     assertThat(groups.single().suggestedKeepId).isEqualTo(newerVersion.metadata.id)
   }
 
+  @Test
+  fun duplicateDetector_doesNotMergeUnrelatedImagesIntoVersionChain() {
+    val exact1 = IndexedDocument(
+      metadata = imageMeta("DCIM/photo.jpg", "sha_p1", 1_500_000L, dHash = 0x0000L, widthPx = 1200, heightPx = 900),
+      documentVector = null,
+    )
+    val exact2 = IndexedDocument(
+      metadata = imageMeta(
+        "Download/photo.jpg",
+        "sha_p1",
+        1_500_000L,
+        dHash = 0x0000L,
+        widthPx = 1200,
+        heightPx = 900,
+      ),
+      documentVector = null,
+    )
+    val unrelated = IndexedDocument(
+      metadata = imageMeta(
+        "DCIM/photo (1).jpg",
+        "sha_p2",
+        1_600_000L,
+        dHash = 0x0000_FFFF_FFFF_0000L,
+        widthPx = 1200,
+        heightPx = 900,
+        modified = 2_000L,
+      ),
+      documentVector = null,
+    )
+
+    val groups = duplicateDetector.detect(listOf(exact1, exact2, unrelated))
+    assertThat(groups).hasSize(1)
+    assertThat(groups.single().kind).isEqualTo(DuplicateKind.EXACT)
+    assertThat(groups.single().members.map { it.id.relativePath })
+      .containsExactly("DCIM/photo.jpg", "Download/photo.jpg")
+  }
+
+  @Test
+  fun duplicateDetector_chainsTextlessExactPairWithVersionInAnyMemberFolder() {
+    val exactDocs = IndexedDocument(meta("Documents/lease.pdf", sha256 = "sha_l1", modified = 1_000L), null)
+    val exactDownload = IndexedDocument(meta("Download/lease.pdf", sha256 = "sha_l1", modified = 1_000L), null)
+    val newerDownload = IndexedDocument(
+      meta("Download/lease_final.pdf", sha256 = "sha_l2", modified = 2_000L),
+      documentVector = null,
+    )
+    val unrelatedArchive = IndexedDocument(
+      meta("Archive/lease (2).pdf", sha256 = "sha_l3", modified = 3_000L),
+      documentVector = null,
+    )
+
+    val groups = duplicateDetector.detect(listOf(exactDocs, exactDownload, newerDownload, unrelatedArchive))
+    assertThat(groups).hasSize(1)
+    assertThat(groups.single().kind).isEqualTo(DuplicateKind.VERSION_CHAIN)
+    assertThat(groups.single().members.map { it.id.relativePath })
+      .containsExactly("Documents/lease.pdf", "Download/lease.pdf", "Download/lease_final.pdf")
+    assertThat(groups.single().suggestedKeepId).isEqualTo(newerDownload.metadata.id)
+  }
+
   private fun meta(
     relativePath: String,
     sha256: String,
