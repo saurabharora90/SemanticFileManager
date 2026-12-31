@@ -25,7 +25,8 @@ class FormattersTest {
     assertThat(formatDueDateMonthDay("2026-11-15")).isEqualTo("NOV" to "15")
     assertThat(formatDueDateMonthDay("not-a-date")).isNull()
 
-    assertThat(formatRelativeDuePhrase("2026-12-28", nowMillis, ZoneOffset.UTC)).isEqualTo("Overdue")
+    assertThat(formatRelativeDuePhrase("2026-12-28", nowMillis, ZoneOffset.UTC)).isNull()
+    assertThat(formatRelativeDuePhrase("2024-01-15", nowMillis, ZoneOffset.UTC)).isNull()
     assertThat(formatRelativeDuePhrase("2026-12-30", nowMillis, ZoneOffset.UTC)).isEqualTo("Due today")
     assertThat(formatRelativeDuePhrase("2026-12-31", nowMillis, ZoneOffset.UTC)).isEqualTo("Due tomorrow")
     assertThat(formatRelativeDuePhrase("2027-01-05", nowMillis, ZoneOffset.UTC)).isEqualTo("In 6 days")
@@ -36,10 +37,34 @@ class FormattersTest {
 
   @Test
   fun formatDeadlineBadge_matchesWindowRules() {
-    assertThat(formatDeadlineBadge("2026-12-29", nowMillis, ZoneOffset.UTC)).isEqualTo("Overdue")
+    assertThat(formatDeadlineBadge("2026-12-29", nowMillis, ZoneOffset.UTC)).isNull()
+    assertThat(formatDeadlineBadge("2024-01-15", nowMillis, ZoneOffset.UTC)).isNull()
     assertThat(formatDeadlineBadge("2026-12-30", nowMillis, ZoneOffset.UTC)).isEqualTo("Due today")
     assertThat(formatDeadlineBadge("2027-01-11", nowMillis, ZoneOffset.UTC)).isEqualTo("Due in 12d")
     assertThat(formatDeadlineBadge("2027-04-15", nowMillis, ZoneOffset.UTC)).isNull()
+  }
+
+  @Test
+  fun deadlinePredicatesAndRedundancy_enforceDateBoundsAndNormalizedEquality() {
+    val today = java.time.LocalDate.of(2026, 12, 30)
+    assertThat(parseDeadlineDateOrNull("2026-12-30")).isEqualTo(today)
+    assertThat(parseDeadlineDateOrNull("not-a-date")).isNull()
+
+    assertThat(isFutureOrTodayDeadline("2026-12-29", today)).isFalse()
+    assertThat(isFutureOrTodayDeadline("2026-12-30", today)).isTrue()
+    assertThat(isFutureOrTodayDeadline("2027-05-01", today)).isTrue()
+    assertThat(isFutureOrTodayDeadline("bad", today)).isFalse()
+
+    assertThat(isUpcomingDeadline("2026-12-29", today)).isFalse()
+    assertThat(isUpcomingDeadline("2026-12-30", today)).isTrue()
+    assertThat(isUpcomingDeadline(today.plusDays(60).toString(), today)).isTrue()
+    assertThat(isUpcomingDeadline(today.plusDays(61).toString(), today)).isFalse()
+    assertThat(isUpcomingDeadline("bad", today)).isFalse()
+
+    assertThat(isRedundantDeadlineSubtitle("Payment due", "  payment due.  ")).isTrue()
+    assertThat(isRedundantDeadlineSubtitle("Payment due", "PAYMENT DUE!:")).isTrue()
+    assertThat(isRedundantDeadlineSubtitle("Payment due", "   ")).isTrue()
+    assertThat(isRedundantDeadlineSubtitle("Pacific Power · Payment due", "Amount Due: \$84.20")).isFalse()
   }
 
   @Test

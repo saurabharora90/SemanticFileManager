@@ -83,6 +83,7 @@ fun buildAddToCalendarIntent(
   dueDateIso: String,
   zoneId: ZoneId = ZoneId.systemDefault(),
   isActivityContext: Boolean = true,
+  description: String? = null,
 ): Intent? {
   val beginMillis = try {
     LocalDate.parse(dueDateIso)
@@ -96,6 +97,9 @@ fun buildAddToCalendarIntent(
   return Intent(Intent.ACTION_INSERT).apply {
     data = CalendarContract.Events.CONTENT_URI
     putExtra(CalendarContract.Events.TITLE, title)
+    if (!description.isNullOrBlank()) {
+      putExtra(CalendarContract.Events.DESCRIPTION, description)
+    }
     putExtra(CalendarContract.EXTRA_EVENT_ALL_DAY, true)
     putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, beginMillis)
     if (!isActivityContext) {
@@ -104,11 +108,17 @@ fun buildAddToCalendarIntent(
   }
 }
 
-fun openAddToCalendar(context: Context, title: String, dueDateIso: String): Boolean {
+fun openAddToCalendar(
+  context: Context,
+  title: String,
+  dueDateIso: String,
+  description: String? = null,
+): Boolean {
   val intent = buildAddToCalendarIntent(
     title = title,
     dueDateIso = dueDateIso,
     isActivityContext = context.findActivity() != null,
+    description = description,
   ) ?: return false
   return try {
     context.startActivity(intent)
