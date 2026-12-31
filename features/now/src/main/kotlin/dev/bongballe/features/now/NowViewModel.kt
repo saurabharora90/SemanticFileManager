@@ -257,14 +257,19 @@ class NowViewModel internal constructor(
     }
     val topDuplicateLocations = topDuplicate?.let { dup ->
       val keep = topDuplicateKeep ?: dup.group.members.first()
-      val newestCopy = dup.group.members
+      val copies = dup.group.members
         .filter { it.id != keep.id }
-        .maxByOrNull { it.lastModifiedEpochMillis }
+        .sortedWith(
+          compareByDescending<DocumentMetadata> { it.lastModifiedEpochMillis }
+            .thenBy { it.id.relativePath },
+        )
       val locationLabels = formatDuplicateLocationLabels(dup.group.members.map { it.id.relativePath })
       val keepLoc = locationLabels[keep.id.relativePath] ?: deriveSourceLabel(keep.id.relativePath)
-      val copyLoc = newestCopy?.let { locationLabels[it.id.relativePath] ?: deriveSourceLabel(it.id.relativePath) }
-      val baseLoc = if (copyLoc != null && copyLoc != keepLoc) {
-        "$copyLoc & $keepLoc"
+      val distinctCopyLoc = copies
+        .map { locationLabels[it.id.relativePath] ?: deriveSourceLabel(it.id.relativePath) }
+        .firstOrNull { it != keepLoc }
+      val baseLoc = if (distinctCopyLoc != null) {
+        "$distinctCopyLoc & $keepLoc"
       } else {
         "${dup.group.members.size} copies in $keepLoc"
       }

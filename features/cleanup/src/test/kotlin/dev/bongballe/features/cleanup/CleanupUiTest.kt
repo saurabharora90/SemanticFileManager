@@ -97,9 +97,11 @@ class CleanupUiTest {
       )
     }
 
+    var uiState by mutableStateOf(samplePopulatedState())
+
     composeTestRule.setContentWithTheme {
       CleanupScreenContent(
-        uiState = allCheckedState,
+        uiState = uiState,
         onBack = {},
         onSelectFilter = {},
         onToggleDuplicateMember = { _, _ -> },
@@ -109,6 +111,10 @@ class CleanupUiTest {
         onMoveSelectedToTrash = {},
       )
     }
+
+    composeTestRule.onNodeWithText("All copies will move to Trash (always undoable)").assertDoesNotExist()
+
+    composeTestRule.runOnIdle { uiState = allCheckedState }
 
     composeTestRule.onNodeWithText("All copies will move to Trash (always undoable)").assertIsDisplayed()
   }

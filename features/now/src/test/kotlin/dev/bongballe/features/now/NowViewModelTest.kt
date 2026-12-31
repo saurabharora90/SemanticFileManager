@@ -356,6 +356,46 @@ class NowViewModelTest {
     assertThat(resolved).containsExactly(dismissId, calendarId)
   }
 
+  @Test
+  fun resolveStorageSavings_threeCopyGroupFindsDistinctFolderAndFallsBackWhenSameFolder() {
+    val keep = metadata("Documents/policy.pdf", "policy.pdf", 2_000_000L, DocumentType.PDF)
+    val newerSameFolder = metadata("Documents/policy (1).pdf", "policy (1).pdf", 2_000_000L, DocumentType.PDF)
+      .copy(lastModifiedEpochMillis = nowEpochMillis + 5_000L)
+    val olderDifferentFolder = metadata("Download/policy.pdf", "policy.pdf", 2_000_000L, DocumentType.PDF)
+      .copy(lastModifiedEpochMillis = nowEpochMillis - 5_000L)
+
+    fakeInsights.insightsFlow.value = listOf(
+      Insight.Duplicate(
+        id = InsightId("dup:mixed-3"),
+        status = InsightStatus.NEW,
+        createdAtEpochMillis = nowEpochMillis,
+        group = DuplicateGroup(
+          kind = DuplicateKind.EXACT,
+          suggestedKeepId = keep.id,
+          members = listOf(keep, newerSameFolder, olderDifferentFolder),
+        ),
+      ),
+    )
+
+    val vm = createViewModel()
+    assertThat(vm.uiState.value.storageSavings?.topDuplicateLocations).isEqualTo("Downloads & Documents")
+
+    val thirdSameFolder = metadata("Documents/policy (2).pdf", "policy (2).pdf", 2_000_000L, DocumentType.PDF)
+    fakeInsights.insightsFlow.value = listOf(
+      Insight.Duplicate(
+        id = InsightId("dup:same-3"),
+        status = InsightStatus.NEW,
+        createdAtEpochMillis = nowEpochMillis,
+        group = DuplicateGroup(
+          kind = DuplicateKind.EXACT,
+          suggestedKeepId = keep.id,
+          members = listOf(keep, newerSameFolder, thirdSameFolder),
+        ),
+      ),
+    )
+    assertThat(vm.uiState.value.storageSavings?.topDuplicateLocations).isEqualTo("3 copies in Documents")
+  }
+
   private fun metadata(
     path: String,
     name: String,
