@@ -1,0 +1,343 @@
+package dev.bongballe.semanticfilemanager.notifications
+
+import android.Manifest
+import android.app.NotificationManager
+import android.content.BroadcastReceiver
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import android.os.Looper
+import com.google.common.truth.Truth.assertThat
+import dev.bongballe.data.index.InsightRepository
+import dev.bongballe.data.preferences.UserPreferencesRepository
+import dev.bongballe.libs.model.DocumentId
+import dev.bongballe.libs.model.DocumentMetadata
+import dev.bongballe.libs.model.DocumentType
+import dev.bongballe.libs.model.DuplicateGroup
+import dev.bongballe.libs.model.DuplicateKind
+import dev.bongballe.libs.model.Insight
+import dev.bongballe.libs.model.InsightId
+import dev.bongballe.libs.model.InsightStatus
+import dev.bongballe.libs.model.UserPreferences
+import dev.bongballe.semanticfilemanager.SemanticFileManagerApp
+import java.time.LocalDate
+import java.time.ZoneId
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Runnable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.shadow.api.Shadow
+import org.robolectric.shadows.ShadowBroadcastPendingResult
+import org.robolectric.shadows.ShadowBroadcastReceiver
+import org.robolectric.util.ReflectionHelpers
+
+@RunWith(RobolectricTestRunner::class)
+@Config(application = SemanticFileManagerApp::class)
+class InsightNotifierAndReceiverTest {
+
+  private lateinit var app: SemanticFileManagerApp
+  private lateinit var notificationManager: NotificationManager
+  private lateinit var insightRepo: FakeInsightRepository
+  private lateinit var prefsRepo: FakeUserPreferencesRepository
+  private lateinit var testScope: CoroutineScope
+  private lateinit var ioDispatches: AtomicInteger
+  private lateinit var trackingIoDispatcher: CoroutineDispatcher
+  private val today = LocalDate.of(2026, 11, 1)
+  private val nowEpochMillis = today.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+
+  @Before
+  fun setUp() {
+    app = RuntimeEnvironment.getApplication() as SemanticFileManagerApp
+    notificationManager = app.getSystemService(NotificationManager::class.java)
+    insightRepo = FakeInsightRepository()
+    prefsRepo = FakeUserPreferencesRepository()
+    ioDispatches = AtomicInteger(0)
+    trackingIoDispatcher = object : CoroutineDispatcher() {
+      override fun dispatch(context: CoroutineContext, block: Runnable) {
+        ioDispatches.incrementAndGet()
+        block.run()
+      }
+    }
+    testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+    }
+    shadowOf(notificationManager).setNotificationsEnabled(true)
+  }
+
+  @After
+  fun tearDown() {
+    testScope.cancel()
+  }
+
+  @Test
+  fun publishNewInsights_createsChannelsPostsExpectedActionsDeepLinksAndDeleteIntents(): Unit = runBlocking {
+    val dueDateIso = today.plusDays(4).toString()
+    val deadline = Insight.Deadline(
+      id = InsightId("deadline:lease"),
+      status = InsightStatus.NEW,
+      documentIds = listOf(DocumentId("Documents/Lease.pdf")),
+      createdAtEpochMillis = nowEpochMillis,
+      title = "Sign lease",
+      dueDateIso = dueDateIso,
+      contextSnippet = "Sign soon",
+    )
+    val dupKeep = DocumentMetadata(
+      id = DocumentId("Documents/Policy.pdf"),
+      displayName = "Policy.pdf",
+      type = DocumentType.PDF,
+      sizeBytes = 2_000_000L,
+      lastModifiedEpochMillis = nowEpochMillis,
+    )
+    val duplicate = Insight.Duplicate(
+      id = InsightId("dup:policy"),
+      status = InsightStatus.NEW,
+      createdAtEpochMillis = nowEpochMillis,
+      group = DuplicateGroup(
+        kind = DuplicateKind.EXACT,
+        suggestedKeepId = dupKeep.id,
+        members = listOf(dupKeep, dupKeep.copy(id = DocumentId("Download/Policy.pdf"))),
+      ),
+    )
+    insightRepo.insightsFlow.value = listOf(deadline, duplicate)
+
+    val notifier = InsightNotifier(app, insightRepo, prefsRepo, trackingIoDispatcher, testScope)
+    val posted = notifier.publishNewInsights(nowEpochMillis)
+    assertThat(posted).isEqualTo(2)
+    assertThat(ioDispatches.get()).isGreaterThan(0)
+
+    val channels = shadowOf(notificationManager).notificationChannels.associateBy { it.id }
+    assertThat(channels.keys).containsAtLeast(
+      InsightNotificationPlanner.CHANNEL_DEADLINES,
+      InsightNotificationPlanner.CHANNEL_DUPLICATES,
+      InsightNotificationPlanner.CHANNEL_STORAGE_DIGEST,
+    )
+    assertThat(channels[InsightNotificationPlanner.CHANNEL_DEADLINES]?.importance)
+      .isEqualTo(NotificationManager.IMPORTANCE_DEFAULT)
+    assertThat(channels[InsightNotificationPlanner.CHANNEL_DUPLICATES]?.importance)
+      .isEqualTo(NotificationManager.IMPORTANCE_LOW)
+    assertThat(channels[InsightNotificationPlanner.CHANNEL_STORAGE_DIGEST]?.importance)
+      .isEqualTo(NotificationManager.IMPORTANCE_LOW)
+
+    val deadlineNotifId = InsightNotificationPlanner.deadlineNotificationId(deadline.id)
+    val deadlineNotif = shadowOf(notificationManager).getNotification(deadlineNotifId)
+    assertThat(deadlineNotif.actions.map { it.title.toString() }).containsExactly("Add to calendar")
+    assertThat(deadlineNotif.deleteIntent).isNotNull()
+    val deadlineDeepLink = InsightDeepLinkCodec.fromIntent(shadowOf(deadlineNotif.contentIntent).savedIntent)
+    assertThat(deadlineDeepLink).isEqualTo(
+      InsightDeepLink(InsightDeepLinkTarget.NOW, deadline.id.value, notificationId = deadlineNotifId),
+    )
+    val calendarActionDeepLink = InsightDeepLinkCodec.fromIntent(
+      shadowOf(deadlineNotif.actions.single().actionIntent).savedIntent,
+    )
+    assertThat(calendarActionDeepLink).isEqualTo(
+      InsightDeepLink(
+        target = InsightDeepLinkTarget.ADD_DEADLINE_TO_CALENDAR,
+        insightId = deadline.id.value,
+        notificationId = deadlineNotifId,
+        calendarTitle = "Sign lease",
+        calendarDueDateIso = dueDateIso,
+      ),
+    )
+
+    val dupNotifId = InsightNotificationPlanner.duplicateNotificationId(duplicate.id)
+    val dupNotif = shadowOf(notificationManager).getNotification(dupNotifId)
+    assertThat(dupNotif.actions.map { it.title.toString() }).containsExactly("Review")
+    assertThat(dupNotif.deleteIntent).isNotNull()
+    val dupDeepLink = InsightDeepLinkCodec.fromIntent(shadowOf(dupNotif.contentIntent).savedIntent)
+    assertThat(dupDeepLink).isEqualTo(
+      InsightDeepLink(InsightDeepLinkTarget.CLEANUP, duplicate.id.value, notificationId = dupNotifId),
+    )
+    val reviewActionDeepLink = InsightDeepLinkCodec.fromIntent(
+      shadowOf(dupNotif.actions.single().actionIntent).savedIntent,
+    )
+    assertThat(reviewActionDeepLink).isEqualTo(dupDeepLink)
+
+    assertThat(insightRepo.notifiedTimestamps).containsEntry(deadline.id, nowEpochMillis)
+    assertThat(insightRepo.notifiedTimestamps).containsEntry(duplicate.id, nowEpochMillis)
+
+    notifier.cancelNotifications(listOf(deadline.id, duplicate.id))
+    assertThat(shadowOf(notificationManager).allNotifications).isEmpty()
+  }
+
+  @Test
+  fun publishNewInsights_batchedAndDigestOmitDeleteIntentAndCancelByIdAndSummary(): Unit = runBlocking {
+    val deadlines = (1..3).map { idx ->
+      Insight.Deadline(
+        id = InsightId("deadline:$idx"),
+        status = InsightStatus.NEW,
+        documentIds = listOf(DocumentId("Documents/doc$idx.pdf")),
+        createdAtEpochMillis = nowEpochMillis,
+        title = "Deadline $idx",
+        dueDateIso = today.plusDays(idx.toLong()).toString(),
+        contextSnippet = "Due",
+      )
+    }
+    val savings = Insight.StorageSavings(
+      id = InsightId("savings:global"),
+      status = InsightStatus.NEW,
+      documentIds = listOf(DocumentId("Download/old.mp4")),
+      createdAtEpochMillis = nowEpochMillis,
+      reclaimableBytes = 40_000_000L,
+      duplicateGroupCount = 0,
+      staleFileCount = 2,
+    )
+    insightRepo.insightsFlow.value = deadlines + savings
+
+    val notifier = InsightNotifier(app, insightRepo, prefsRepo, trackingIoDispatcher, testScope)
+    assertThat(notifier.publishNewInsights(nowEpochMillis)).isEqualTo(2)
+
+    val batchedNotif = shadowOf(notificationManager).getNotification(
+      InsightNotificationPlanner.BATCHED_DEADLINES_NOTIFICATION_ID,
+    )
+    assertThat(batchedNotif.deleteIntent).isNull()
+    assertThat(batchedNotif.actions).isNull()
+
+    val digestNotif = shadowOf(notificationManager).getNotification(
+      InsightNotificationPlanner.WEEKLY_DIGEST_NOTIFICATION_ID,
+    )
+    assertThat(digestNotif.deleteIntent).isNull()
+    assertThat(digestNotif.actions.map { it.title.toString() }).containsExactly("Review")
+    val digestReviewDeepLink = InsightDeepLinkCodec.fromIntent(
+      shadowOf(digestNotif.actions.single().actionIntent).savedIntent,
+    )
+    assertThat(digestReviewDeepLink?.notificationId).isEqualTo(
+      InsightNotificationPlanner.WEEKLY_DIGEST_NOTIFICATION_ID,
+    )
+    assertThat(prefsRepo.getPreferences().lastStorageDigestNotifiedEpochMillis).isEqualTo(nowEpochMillis)
+
+    // Resolving a deadline cancels the batched summary; resolving savings cancels the weekly digest.
+    notifier.cancelNotifications(listOf(InsightId("deadline:1")))
+    assertThat(
+      shadowOf(notificationManager).getNotification(InsightNotificationPlanner.BATCHED_DEADLINES_NOTIFICATION_ID),
+    ).isNull()
+    assertThat(
+      shadowOf(notificationManager).getNotification(InsightNotificationPlanner.WEEKLY_DIGEST_NOTIFICATION_ID),
+    ).isNotNull()
+
+    notifier.cancelNotification(InsightNotificationPlanner.WEEKLY_DIGEST_NOTIFICATION_ID)
+    assertThat(shadowOf(notificationManager).allNotifications).isEmpty()
+  }
+
+  @Test
+  fun publishNewInsights_skipsWithoutMarkingNotifiedWhenPermissionOrToggleDisabled(): Unit = runBlocking {
+    val deadline = Insight.Deadline(
+      id = InsightId("deadline:perm"),
+      status = InsightStatus.NEW,
+      documentIds = listOf(DocumentId("Documents/Lease.pdf")),
+      createdAtEpochMillis = nowEpochMillis,
+      title = "Sign lease",
+      dueDateIso = today.plusDays(2).toString(),
+      contextSnippet = "Sign soon",
+    )
+    insightRepo.insightsFlow.value = listOf(deadline)
+    shadowOf(notificationManager).setNotificationsEnabled(false)
+
+    val notifier = InsightNotifier(app, insightRepo, prefsRepo, trackingIoDispatcher, testScope)
+    assertThat(notifier.publishNewInsights(nowEpochMillis)).isEqualTo(0)
+    assertThat(insightRepo.notifiedTimestamps).isEmpty()
+    assertThat(shadowOf(notificationManager).allNotifications).isEmpty()
+  }
+
+  @Test
+  fun dismissHandlerAndReceiver_syncSwipeDismissedIdsAndMarkDone() {
+    val idA = InsightId("deadline:a")
+    val idB = InsightId("dup:b")
+    val idC = InsightId("deadline:cal")
+    val handler = InsightDismissHandler(insightRepo, testScope)
+    var completed = false
+
+    handler.handleSwipeDismiss(listOf(idA, idB)) { completed = true }
+    assertThat(completed).isTrue()
+    assertThat(insightRepo.statusUpdates).containsEntry(idA, InsightStatus.DISMISSED)
+    assertThat(insightRepo.statusUpdates).containsEntry(idB, InsightStatus.DISMISSED)
+
+    handler.markDone(idC)
+    assertThat(insightRepo.statusUpdates).containsEntry(idC, InsightStatus.DONE)
+
+    val dismissIntent = InsightDeepLinkCodec.createDismissBroadcastIntent(app, listOf(idA))
+    assertThat(InsightDeepLinkCodec.parseDismissInsightIds(dismissIntent)).containsExactly(idA)
+    assertThat(InsightDeepLinkCodec.parseDismissInsightIds(Intent("other.action"))).isEmpty()
+
+    val receiver = InsightDismissReceiver()
+    receiver.onReceive(app, Intent("other.action"))
+    assertThat(Shadow.extract<ShadowBroadcastReceiver>(receiver).wentAsync()).isFalse()
+
+    val pendingResult = ReflectionHelpers.callStaticMethod<BroadcastReceiver.PendingResult>(
+      ShadowBroadcastPendingResult::class.java,
+      "create",
+      ReflectionHelpers.ClassParameter.from(Int::class.javaPrimitiveType, 0),
+      ReflectionHelpers.ClassParameter.from(String::class.java, null),
+      ReflectionHelpers.ClassParameter.from(Bundle::class.java, null),
+      ReflectionHelpers.ClassParameter.from(Boolean::class.javaPrimitiveType, false),
+    )
+    val shadowPendingResult = Shadow.extract<ShadowBroadcastPendingResult>(pendingResult)
+    ReflectionHelpers.callInstanceMethod<Unit>(
+      receiver,
+      "setPendingResult",
+      ReflectionHelpers.ClassParameter.from(BroadcastReceiver.PendingResult::class.java, pendingResult),
+    )
+    receiver.onReceive(app, dismissIntent)
+    assertThat(Shadow.extract<ShadowBroadcastReceiver>(receiver).wentAsync()).isTrue()
+
+    runBlocking {
+      withTimeout(5_000L) {
+        while (!shadowPendingResult.future.isDone) {
+          shadowOf(Looper.getMainLooper()).idle()
+          delay(10L)
+        }
+      }
+    }
+    assertThat(shadowPendingResult.future.isDone).isTrue()
+  }
+
+  private class FakeInsightRepository : InsightRepository {
+    val insightsFlow = MutableStateFlow<List<Insight>>(emptyList())
+    val statusUpdates = mutableMapOf<InsightId, InsightStatus>()
+    val notifiedTimestamps = mutableMapOf<InsightId, Long>()
+
+    override fun observeInsights(includeDismissed: Boolean): Flow<List<Insight>> = insightsFlow
+
+    override suspend fun updateStatus(id: InsightId, status: InsightStatus) {
+      statusUpdates[id] = status
+    }
+
+    override suspend fun markNotified(id: InsightId, notifiedAtEpochMillis: Long) {
+      notifiedTimestamps[id] = notifiedAtEpochMillis
+    }
+  }
+
+  private class FakeUserPreferencesRepository : UserPreferencesRepository {
+    private val state = MutableStateFlow(UserPreferences())
+    override val preferences: Flow<UserPreferences> = state
+    override suspend fun getPreferences(): UserPreferences = state.value
+    override suspend fun addExcludedDir(relativeDir: String) = Unit
+    override suspend fun removeExcludedDir(relativeDir: String) = Unit
+    override suspend fun setOcrEnabled(enabled: Boolean) = Unit
+    override suspend fun setSmartDossierLabelsEnabled(enabled: Boolean) = Unit
+    override suspend fun setDeadlineRemindersEnabled(enabled: Boolean) = Unit
+    override suspend fun setDuplicateAlertsEnabled(enabled: Boolean) = Unit
+    override suspend fun setWeeklyStorageDigestEnabled(enabled: Boolean) = Unit
+    override suspend fun setOnboardingCompleted(completed: Boolean) = Unit
+    override suspend fun setLastStorageDigestNotifiedEpochMillis(epochMillis: Long) {
+      state.value = state.value.copy(lastStorageDigestNotifiedEpochMillis = epochMillis)
+    }
+  }
+}

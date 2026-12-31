@@ -3,6 +3,7 @@ package dev.bongballe.semanticfilemanager
 import android.Manifest
 import android.app.Activity
 import android.content.Context
+import android.content.pm.ActivityInfo
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import androidx.work.ForegroundInfo
@@ -37,9 +38,13 @@ import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.Dossier
 import dev.bongballe.libs.model.IndexProgress
 import dev.bongballe.libs.model.IndexSyncMode
+import dev.bongballe.libs.model.InsightId
 import dev.bongballe.libs.model.LlmAvailability
 import dev.bongballe.libs.model.TrashedDocument
 import dev.bongballe.libs.model.UserPreferences
+import dev.bongballe.semanticfilemanager.notifications.InsightDismissReceiver
+import dev.bongballe.semanticfilemanager.notifications.InsightNotificationPublisher
+import dev.bongballe.semanticfilemanager.notifications.NoOpInsightNotificationPublisher
 import dev.bongballe.semanticfilemanager.work.IndexWorkScheduler
 import dev.bongballe.semanticfilemanager.work.IndexWorker
 import java.io.File
@@ -82,7 +87,10 @@ class AppGraphAndWorkTest {
     @Suppress("DEPRECATION")
     val pkgInfo = app.packageManager.getPackageInfo(
       app.packageName,
-      PackageManager.GET_PERMISSIONS or PackageManager.GET_SERVICES or PackageManager.GET_RECEIVERS,
+      PackageManager.GET_PERMISSIONS or
+        PackageManager.GET_SERVICES or
+        PackageManager.GET_RECEIVERS or
+        PackageManager.GET_ACTIVITIES,
     )
     val permissions = pkgInfo.requestedPermissions?.toSet().orEmpty()
     val componentNames = buildSet {
@@ -90,12 +98,16 @@ class AppGraphAndWorkTest {
       pkgInfo.receivers?.forEach { add(it.name) }
     }
     val flags = app.applicationInfo.flags
+    val mainActivity = pkgInfo.activities?.first { it.name == MainActivity::class.java.name }
+    val dismissReceiver = pkgInfo.receivers?.first { it.name == InsightDismissReceiver::class.java.name }
 
     assertThat(permissions).contains(Manifest.permission.INTERNET)
     assertThat(permissions).contains(Manifest.permission.MANAGE_EXTERNAL_STORAGE)
     assertThat(permissions).contains("android.permission.FOREGROUND_SERVICE_DATA_SYNC")
     assertThat(flags and ApplicationInfo.FLAG_ALLOW_BACKUP).isEqualTo(0)
     assertThat(flags and ApplicationInfo.FLAG_SUPPORTS_RTL).isNotEqualTo(0)
+    assertThat(mainActivity?.launchMode).isEqualTo(ActivityInfo.LAUNCH_SINGLE_TOP)
+    assertThat(dismissReceiver?.exported).isFalse()
     assertThat(componentNames).doesNotContain(
       "com.google.android.datatransport.runtime.backends.TransportBackendDiscovery",
     )
@@ -113,6 +125,7 @@ class AppGraphAndWorkTest {
     assertThat(graph.appLifecycleMonitor).isNotNull()
     assertThat(graph.logcatInitializer).isNotNull()
     assertThat(graph.bugReportHost).isNotNull()
+    assertThat(graph.insightDismissHandler).isNotNull()
     assertThat(graph.workerFactory).isNotNull()
   }
 
@@ -214,6 +227,15 @@ class AppGraphAndWorkTest {
     val storage = FakeFileStorageRepository()
     var observerRescheduled = false
     var observerEnsured = false
+    var publishCalls = 0
+    val publisher = object : InsightNotificationPublisher {
+      override suspend fun publishNewInsights(nowEpochMillis: Long): Int {
+        publishCalls += 1
+        return 1
+      }
+      override fun cancelNotification(notificationId: Int) = Unit
+      override fun cancelNotifications(insightIds: Collection<InsightId>) = Unit
+    }
 
     val worker = buildWorker(
       indexer = indexer,
@@ -223,6 +245,7 @@ class AppGraphAndWorkTest {
       ensureObserver = true,
       onReschedule = { observerRescheduled = true },
       onEnsure = { observerEnsured = true },
+      notificationPublisher = publisher,
     )
 
     val result = worker.doWork()
@@ -230,6 +253,7 @@ class AppGraphAndWorkTest {
     assertThat(indexer.syncCount).isEqualTo(1)
     assertThat(indexer.lastSyncMode).isEqualTo(IndexSyncMode.IMMEDIATE)
     assertThat(storage.purgeCount).isEqualTo(1)
+    assertThat(publishCalls).isEqualTo(1)
     assertThat(observerRescheduled).isTrue()
     assertThat(observerEnsured).isFalse()
   }
@@ -498,6 +522,7 @@ class AppGraphAndWorkTest {
     syncMode: IndexSyncMode = IndexSyncMode.IMMEDIATE,
     onReschedule: suspend () -> Unit,
     onEnsure: suspend () -> Unit = {},
+    notificationPublisher: InsightNotificationPublisher = NoOpInsightNotificationPublisher,
     foregroundUpdater: ForegroundUpdater? = null,
     clockMillis: () -> Long = { 1_750_000_000_000L },
   ): IndexWorker {
@@ -515,6 +540,7 @@ class AppGraphAndWorkTest {
           userPreferences = userPreferences,
           onRescheduleObserver = onReschedule,
           onEnsureObserver = onEnsure,
+          notificationPublisher = notificationPublisher,
           permissionChecker = { hasPermission },
           clockMillis = clockMillis,
         )

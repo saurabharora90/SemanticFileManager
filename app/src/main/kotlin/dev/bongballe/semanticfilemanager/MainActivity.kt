@@ -35,6 +35,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -53,15 +54,23 @@ import dev.bongballe.data.preferences.UserPreferencesRepository
 import dev.bongballe.features.cleanup.CleanupScreen
 import dev.bongballe.features.files.FilesScreen
 import dev.bongballe.features.files.PendingFilesNavigation
+import dev.bongballe.features.now.NowFocusRequest
 import dev.bongballe.features.now.NowScreen
 import dev.bongballe.features.settings.SettingsScreen
+import dev.bongballe.libs.base.openAddToCalendar
 import dev.bongballe.libs.design.SfmModalBottomSheet
 import dev.bongballe.libs.model.DocumentId
+import dev.bongballe.libs.model.InsightId
 import dev.bongballe.libs.theme.SemanticFileManagerTheme
 import dev.bongballe.semanticfilemanager.bugreport.BugReportHost
 import dev.bongballe.semanticfilemanager.navigation.AppRoute
 import dev.bongballe.semanticfilemanager.navigation.TopLevelTab
 import dev.bongballe.semanticfilemanager.navigation.rememberAppNavigationState
+import dev.bongballe.semanticfilemanager.notifications.InsightDeepLink
+import dev.bongballe.semanticfilemanager.notifications.InsightDeepLinkCodec
+import dev.bongballe.semanticfilemanager.notifications.InsightDeepLinkTarget
+import dev.bongballe.semanticfilemanager.notifications.InsightDismissHandler
+import dev.bongballe.semanticfilemanager.notifications.InsightNotificationPublisher
 import dev.bongballe.semanticfilemanager.ui.onboarding.AppEntryDestination
 import dev.bongballe.semanticfilemanager.ui.onboarding.OnboardingScreen
 import dev.bongballe.semanticfilemanager.ui.onboarding.resolveAppEntryDestination
@@ -88,11 +97,25 @@ class MainActivity(
   private val workScheduler: IndexWorkScheduler,
   private val dossierLabelEnricher: DossierLabelEnricher,
   private val bugReportHost: BugReportHost,
+  private val insightNotificationPublisher: InsightNotificationPublisher,
+  private val insightDismissHandler: InsightDismissHandler,
 ) : ComponentActivity() {
+
+  private var pendingDeepLink by mutableStateOf<InsightDeepLink?>(null)
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    InsightDeepLinkCodec.fromIntent(intent)?.let { deepLink ->
+      logcat(LogPriority.DEBUG) { "Received notification deep link onNewIntent: target=${deepLink.target}" }
+      pendingDeepLink = deepLink
+    }
+  }
 
   @OptIn(ExperimentalMaterial3Api::class)
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    pendingDeepLink = InsightDeepLinkCodec.fromIntent(intent)
     enableEdgeToEdge(
       statusBarStyle = SystemBarStyle.light(
         scrim = android.graphics.Color.TRANSPARENT,
@@ -228,6 +251,8 @@ class MainActivity(
                 val navigationState = rememberAppNavigationState()
                 var filesReselectTick by remember { mutableIntStateOf(0) }
                 var pendingFilesNavigation by remember { mutableStateOf<PendingFilesNavigation?>(null) }
+                var nowFocusRequest by remember { mutableStateOf<NowFocusRequest?>(null) }
+                var nextNowFocusRequestId by remember { mutableLongStateOf(1L) }
 
                 LaunchedEffect(navigationState) {
                   navigationState.reselectEvents.collect { tab ->
@@ -235,6 +260,47 @@ class MainActivity(
                       filesReselectTick++
                     }
                   }
+                }
+
+                LaunchedEffect(pendingDeepLink) {
+                  val deepLink = pendingDeepLink ?: return@LaunchedEffect
+                  showCommandSheet = false
+                  commandSheetContext = null
+                  shareCleanTarget = null
+                  deepLink.notificationId?.let(insightNotificationPublisher::cancelNotification)
+                  when (deepLink.target) {
+                    InsightDeepLinkTarget.NOW -> {
+                      nowFocusRequest = NowFocusRequest(
+                        id = nextNowFocusRequestId++,
+                        insightId = deepLink.insightId,
+                      )
+                      navigationState.openNowRoot()
+                    }
+                    InsightDeepLinkTarget.CLEANUP -> {
+                      nowFocusRequest = NowFocusRequest(
+                        id = nextNowFocusRequestId++,
+                        insightId = null,
+                      )
+                      navigationState.openCleanup(deepLink.insightId)
+                    }
+                    InsightDeepLinkTarget.ADD_DEADLINE_TO_CALENDAR -> {
+                      nowFocusRequest = NowFocusRequest(
+                        id = nextNowFocusRequestId++,
+                        insightId = deepLink.insightId,
+                      )
+                      navigationState.openNowRoot()
+                      val title = deepLink.calendarTitle
+                      val dueDateIso = deepLink.calendarDueDateIso
+                      if (title != null && dueDateIso != null) {
+                        val opened = openAddToCalendar(context, title, dueDateIso)
+                        if (opened && deepLink.insightId != null) {
+                          insightDismissHandler.markDone(InsightId(deepLink.insightId))
+                        }
+                      }
+                    }
+                  }
+                  pendingDeepLink = null
+                  InsightDeepLinkCodec.clearExtras(intent)
                 }
 
                 AppShell(
@@ -261,6 +327,9 @@ class MainActivity(
                         pendingFilesNavigation = PendingFilesNavigation.OpenDossiersLens
                         navigationState.openFilesRoot()
                       },
+                      focusRequest = nowFocusRequest,
+                      onConsumeFocusRequest = { nowFocusRequest = null },
+                      onResolveInsights = insightNotificationPublisher::cancelNotifications,
                       modifier = nowModifier,
                     )
                   },
@@ -300,6 +369,7 @@ class MainActivity(
                     CleanupScreen(
                       focusInsightId = focusInsightId,
                       onBack = onBack,
+                      onResolveInsights = insightNotificationPublisher::cancelNotifications,
                       modifier = cleanupModifier,
                     )
                   },

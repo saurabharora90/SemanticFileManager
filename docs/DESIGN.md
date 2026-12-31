@@ -111,7 +111,7 @@ Tapping the floating pill expands a focused bottom-sheet / overlay that responds
 ### 4.2 Notification -> `Now` Deep Link Flow
 1. `POST_NOTIFICATIONS` is requested once at runtime on API 33+ after storage access is granted.
 2. Background `IndexWorker` only shows a foreground progress notification when `totalCount > 0` (no-op scans stay silent).
-3. Tapping a deadline/duplicate notification deep-links into `Now` carrying only `insightId`; acting or dismissing updates `InsightStatus` in sync across both surfaces.
+3. Tapping a deadline notification deep-links into `Now` carrying only `insightId`; tapping a duplicate or weekly storage digest notification deep-links into `Review & clean` (`Cleanup`). Acting on an insight or swiping away an individual notification updates `InsightStatus` in sync across both surfaces.
 
 ### 4.3 Onboarding & On-Device Privacy Flow
 - **Feature slides (swipeable 3-page pager with `Skip` and no visible Back button):**

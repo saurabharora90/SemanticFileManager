@@ -114,6 +114,25 @@ class AppNavigationState(
     logcat(LogPriority.DEBUG) { "Navigation openFilesRoot" }
   }
 
+  fun openNowRoot() {
+    selectedTab = TopLevelTab.Now
+    val nowStack = checkNotNull(backStacks[TopLevelTab.Now]) { "Missing back stack for Now" }
+    while (nowStack.size > 1) {
+      nowStack.removeAt(nowStack.lastIndex)
+    }
+    logcat(LogPriority.DEBUG) { "Navigation openNowRoot" }
+  }
+
+  fun openCleanup(focusInsightId: String? = null) {
+    selectedTab = TopLevelTab.Now
+    val nowStack = checkNotNull(backStacks[TopLevelTab.Now]) { "Missing back stack for Now" }
+    while (nowStack.size > 1) {
+      nowStack.removeAt(nowStack.lastIndex)
+    }
+    nowStack.add(AppRoute.Cleanup(focusInsightId = focusInsightId))
+    logcat(LogPriority.DEBUG) { "Navigation openCleanup: hasFocus=${focusInsightId != null}" }
+  }
+
   fun goBack(): Boolean {
     val stack = activeStack()
     if (stack.size > 1) {

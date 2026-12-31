@@ -19,6 +19,8 @@ import dev.bongballe.data.preferences.UserPreferencesRepository
 import dev.bongballe.libs.model.IndexProgress
 import dev.bongballe.libs.model.IndexSyncMode
 import dev.bongballe.semanticfilemanager.R
+import dev.bongballe.semanticfilemanager.notifications.InsightNotificationPublisher
+import dev.bongballe.semanticfilemanager.notifications.NoOpInsightNotificationPublisher
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
@@ -30,8 +32,9 @@ import logcat.logcat
 
 /**
  * Background indexing worker that reads live user preferences, syncs primary external storage into
- * ObjectBox, purges expired trash, promotes itself lazily to a `dataSync` foreground service only
- * when there is work to index, and re-arms or ensures the MediaStore content observer on completion.
+ * ObjectBox, purges expired trash, publishes proactive notifications for newly detected insights,
+ * promotes itself lazily to a `dataSync` foreground service only when there is work to index, and
+ * re-arms or ensures the MediaStore content observer on completion.
  */
 class IndexWorker(
   appContext: Context,
@@ -41,6 +44,7 @@ class IndexWorker(
   private val userPreferences: UserPreferencesRepository,
   private val onRescheduleObserver: suspend () -> Unit,
   private val onEnsureObserver: suspend () -> Unit = {},
+  private val notificationPublisher: InsightNotificationPublisher = NoOpInsightNotificationPublisher,
   private val permissionChecker: () -> Boolean = { Environment.isExternalStorageManager() },
   private val clockMillis: () -> Long = { System.currentTimeMillis() },
 ) : CoroutineWorker(appContext, workerParams) {
@@ -90,6 +94,11 @@ class IndexWorker(
       }
 
       val purged = fileStorage.purgeExpiredTrash(nowEpochMillis = clockMillis())
+      val publishedNotifications = if (!isStopped) {
+        notificationPublisher.publishNewInsights(nowEpochMillis = clockMillis())
+      } else {
+        0
+      }
       if (!isStopped) {
         when {
           shouldRescheduleObserver -> onRescheduleObserver()
@@ -97,7 +106,7 @@ class IndexWorker(
         }
       }
       logcat(LogPriority.INFO) {
-        "IndexWorker completed: mode=$syncMode, purged=$purged, " +
+        "IndexWorker completed: mode=$syncMode, purged=$purged, notifications=$publishedNotifications, " +
           "rescheduledObserver=${shouldRescheduleObserver && !isStopped}, " +
           "ensuredObserver=${!shouldRescheduleObserver && shouldEnsureObserver && !isStopped}, " +
           "elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"

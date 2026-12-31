@@ -76,7 +76,7 @@ slot cleanly into the same architecture and 2-tab UI shell (see [DESIGN](DESIGN.
    - Foreground notifications are deferred until indexing actually has items to process (`totalCount > 0`), and `POST_NOTIFICATIONS` is requested at runtime on API 33+.
    - **Deadlines:** locale-aware parsing (ISO, month-first, day-first, month-year, and DMY/MDY disambiguated numeric dates with clause-level cue/negation binding) detects renewals, expiries, due dates, and appointments, offering 1-tap **`Add to calendar`** (`CalendarContract.Events` `ACTION_INSERT`, zero calendar permission needed).
    - **Duplicates & Version Chains:** exact SHA-256 + near-duplicate perceptual/embedding matches + content- or same-folder-verified filename chains (`lease.pdf`, `lease-final.pdf`), plus real large/stale file counts in `StorageSavings`.
-   - **Unified surfaces:** tapping any notification deep-links to the exact interactive card in `Now`; acting or dismissing syncs across both.
+   - **Unified surfaces:** tapping a deadline notification deep-links to the exact card in `Now`, while duplicate and weekly storage digest notifications open `Review & clean` (`Cleanup`); acting on a card or swiping away an individual notification syncs `InsightStatus` across both surfaces.
 7. **On-Device Privacy Controls**
    - Settings highlights that files, OCR text, and the local index stay on-device with cloud backup disabled (`android:allowBackup="false"` and exclude-all rules), alongside on-device model/OCR/overnight-enrichment controls, per-folder AI exclusions, an Index Inspector with full scan and 1-tap wipe, and proactive notification preference toggles.
 

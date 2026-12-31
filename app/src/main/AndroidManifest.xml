@@ -21,6 +21,7 @@
     <activity
       android:name=".MainActivity"
       android:exported="true"
+      android:launchMode="singleTop"
       android:theme="@style/Theme.SemanticFileManager"
       android:windowSoftInputMode="adjustResize">
       <intent-filter>
@@ -29,6 +30,10 @@
         <category android:name="android.intent.category.LAUNCHER" />
       </intent-filter>
     </activity>
+
+    <receiver
+      android:name=".notifications.InsightDismissReceiver"
+      android:exported="false" />
 
     <provider
       android:name="androidx.core.content.FileProvider"

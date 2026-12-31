@@ -1,0 +1,243 @@
+package dev.bongballe.semanticfilemanager.notifications
+
+import dev.bongballe.libs.base.formatByteSize
+import dev.bongballe.libs.base.formatRelativeDuePhrase
+import dev.bongballe.libs.model.Insight
+import dev.bongballe.libs.model.InsightId
+import dev.bongballe.libs.model.InsightStatus
+import dev.bongballe.libs.model.UserPreferences
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeParseException
+import java.time.temporal.ChronoUnit
+import java.util.concurrent.TimeUnit
+
+internal sealed interface PlannedNotification {
+  val notificationId: Int
+  val channelId: String
+  val insightIds: List<InsightId>
+  val title: String
+  val body: String
+
+  data class SingleDeadline(
+    val insightId: InsightId,
+    override val title: String,
+    override val body: String,
+    val dueDateIso: String,
+    val calendarTitle: String,
+  ) : PlannedNotification {
+    override val notificationId: Int = InsightNotificationPlanner.deadlineNotificationId(insightId)
+    override val channelId: String = InsightNotificationPlanner.CHANNEL_DEADLINES
+    override val insightIds: List<InsightId> = listOf(insightId)
+  }
+
+  data class BatchedDeadlines(
+    override val insightIds: List<InsightId>,
+    override val title: String,
+    override val body: String,
+  ) : PlannedNotification {
+    override val notificationId: Int = InsightNotificationPlanner.BATCHED_DEADLINES_NOTIFICATION_ID
+    override val channelId: String = InsightNotificationPlanner.CHANNEL_DEADLINES
+  }
+
+  data class SingleDuplicate(val insightId: InsightId, override val title: String, override val body: String) :
+    PlannedNotification {
+    override val notificationId: Int = InsightNotificationPlanner.duplicateNotificationId(insightId)
+    override val channelId: String = InsightNotificationPlanner.CHANNEL_DUPLICATES
+    override val insightIds: List<InsightId> = listOf(insightId)
+  }
+
+  data class BatchedDuplicates(
+    override val insightIds: List<InsightId>,
+    override val title: String,
+    override val body: String,
+  ) : PlannedNotification {
+    override val notificationId: Int = InsightNotificationPlanner.BATCHED_DUPLICATES_NOTIFICATION_ID
+    override val channelId: String = InsightNotificationPlanner.CHANNEL_DUPLICATES
+  }
+
+  data class WeeklyStorageDigest(val insightId: InsightId, override val title: String, override val body: String) :
+    PlannedNotification {
+    override val notificationId: Int = InsightNotificationPlanner.WEEKLY_DIGEST_NOTIFICATION_ID
+    override val channelId: String = InsightNotificationPlanner.CHANNEL_STORAGE_DIGEST
+    override val insightIds: List<InsightId> = listOf(insightId)
+  }
+}
+
+internal object InsightNotificationPlanner {
+  const val CHANNEL_DEADLINES = "semantic_deadlines"
+  const val CHANNEL_DUPLICATES = "semantic_duplicates"
+  const val CHANNEL_STORAGE_DIGEST = "semantic_storage_digest"
+
+  const val BATCHED_DEADLINES_NOTIFICATION_ID = 2_001
+  const val BATCHED_DUPLICATES_NOTIFICATION_ID = 2_002
+  const val WEEKLY_DIGEST_NOTIFICATION_ID = 2_003
+
+  private const val DEADLINE_ID_BASE = 20_000
+  private const val DUPLICATE_ID_BASE = 30_000
+  private const val ID_HASH_MASK = 0x1FFF
+  private const val DEADLINE_WINDOW_DAYS = 30L
+  private const val INDIVIDUAL_DEADLINE_LIMIT = 2
+  private const val INDIVIDUAL_DUPLICATE_LIMIT = 1
+  val WEEKLY_DIGEST_COOLDOWN_MS: Long = TimeUnit.DAYS.toMillis(7)
+
+  fun deadlineNotificationId(insightId: InsightId): Int =
+    DEADLINE_ID_BASE + (insightId.value.hashCode() and ID_HASH_MASK)
+
+  fun duplicateNotificationId(insightId: InsightId): Int =
+    DUPLICATE_ID_BASE + (insightId.value.hashCode() and ID_HASH_MASK)
+
+  fun plan(
+    insights: List<Insight>,
+    preferences: UserPreferences,
+    nowEpochMillis: Long,
+    zoneId: ZoneId = ZoneId.systemDefault(),
+  ): List<PlannedNotification> = buildList {
+    if (preferences.deadlineRemindersEnabled) {
+      addAll(planDeadlines(insights, nowEpochMillis, zoneId))
+    }
+
+    val duplicateNotifications = if (preferences.duplicateAlertsEnabled) {
+      planDuplicates(insights)
+    } else {
+      emptyList()
+    }
+    addAll(duplicateNotifications)
+
+    if (preferences.weeklyStorageDigestEnabled && duplicateNotifications.isEmpty()) {
+      planWeeklyDigest(insights, preferences, nowEpochMillis)?.let(::add)
+    }
+  }
+
+  private fun planDeadlines(
+    insights: List<Insight>,
+    nowEpochMillis: Long,
+    zoneId: ZoneId,
+  ): List<PlannedNotification> {
+    val today = Instant.ofEpochMilli(nowEpochMillis).atZone(zoneId).toLocalDate()
+    val eligible = insights
+      .filterIsInstance<Insight.Deadline>()
+      .filter { it.status == InsightStatus.NEW && it.notifiedAtEpochMillis == null }
+      .mapNotNull { deadline ->
+        val dueDate = parseIsoDateOrNull(deadline.dueDateIso) ?: return@mapNotNull null
+        val daysUntil = ChronoUnit.DAYS.between(today, dueDate)
+        if (daysUntil in 0L..DEADLINE_WINDOW_DAYS) dueDate to deadline else null
+      }
+      .sortedWith(
+        compareBy<Pair<LocalDate, Insight.Deadline>> { it.first }
+          .thenBy { it.second.createdAtEpochMillis },
+      )
+      .map { it.second }
+
+    if (eligible.isEmpty()) return emptyList()
+    return if (eligible.size <= INDIVIDUAL_DEADLINE_LIMIT) {
+      eligible.map { deadline ->
+        val relative = formatRelativeDuePhrase(deadline.dueDateIso, nowEpochMillis, zoneId) ?: deadline.dueDateIso
+        val fileName = deadline.documentIds.first().relativePath.substringAfterLast('/')
+        PlannedNotification.SingleDeadline(
+          insightId = deadline.id,
+          title = deadline.title,
+          body = "$relative · $fileName",
+          dueDateIso = deadline.dueDateIso,
+          calendarTitle = deadline.title,
+        )
+      }
+    } else {
+      val first = eligible.first()
+      val relative = formatRelativeDuePhrase(first.dueDateIso, nowEpochMillis, zoneId) ?: first.dueDateIso
+      listOf(
+        PlannedNotification.BatchedDeadlines(
+          insightIds = eligible.map { it.id },
+          title = "${eligible.size} upcoming deadlines",
+          body = "Next: ${first.title} ($relative)",
+        ),
+      )
+    }
+  }
+
+  private fun planDuplicates(insights: List<Insight>): List<PlannedNotification> {
+    val eligible = insights
+      .filterIsInstance<Insight.Duplicate>()
+      .filter {
+        it.status == InsightStatus.NEW &&
+          it.notifiedAtEpochMillis == null &&
+          it.group.reclaimableBytes > 0L
+      }
+      .sortedByDescending { it.group.reclaimableBytes }
+
+    if (eligible.isEmpty()) return emptyList()
+    return if (eligible.size <= INDIVIDUAL_DUPLICATE_LIMIT) {
+      val dup = eligible.single()
+      val fileName = (dup.group.members.firstOrNull { it.id == dup.group.suggestedKeepId } ?: dup.group.members.first())
+        .displayName
+      listOf(
+        PlannedNotification.SingleDuplicate(
+          insightId = dup.id,
+          title = "Duplicate file found",
+          body = "$fileName · Save ${formatByteSize(dup.group.reclaimableBytes)}",
+        ),
+      )
+    } else {
+      val totalBytes = eligible.sumOf { it.group.reclaimableBytes }
+      listOf(
+        PlannedNotification.BatchedDuplicates(
+          insightIds = eligible.map { it.id },
+          title = "${eligible.size} duplicate groups found",
+          body = "Free up ${formatByteSize(totalBytes)} · Always undoable",
+        ),
+      )
+    }
+  }
+
+  private fun planWeeklyDigest(
+    insights: List<Insight>,
+    preferences: UserPreferences,
+    nowEpochMillis: Long,
+  ): PlannedNotification.WeeklyStorageDigest? {
+    val savings = insights
+      .filterIsInstance<Insight.StorageSavings>()
+      .firstOrNull {
+        it.status != InsightStatus.DISMISSED &&
+          it.status != InsightStatus.DONE &&
+          (it.reclaimableBytes > 0L || it.staleFileCount > 0)
+      } ?: return null
+
+    val lastDigestAt = listOfNotNull(
+      preferences.lastStorageDigestNotifiedEpochMillis,
+      savings.notifiedAtEpochMillis,
+    ).maxOrNull()
+    if (lastDigestAt != null && nowEpochMillis - lastDigestAt < WEEKLY_DIGEST_COOLDOWN_MS) {
+      return null
+    }
+
+    val title = if (savings.reclaimableBytes > 0L) {
+      "Free up ${formatByteSize(savings.reclaimableBytes)}"
+    } else {
+      val noun = if (savings.staleFileCount == 1) "file" else "files"
+      "${savings.staleFileCount} large $noun untouched"
+    }
+    val bodyParts = buildList {
+      if (savings.duplicateGroupCount > 0) {
+        val noun = if (savings.duplicateGroupCount == 1) "group" else "groups"
+        add("${savings.duplicateGroupCount} duplicate $noun")
+      }
+      if (savings.staleFileCount > 0 && savings.reclaimableBytes > 0L) {
+        val noun = if (savings.staleFileCount == 1) "file" else "files"
+        add("${savings.staleFileCount} large untouched $noun")
+      }
+      add("Always undoable")
+    }
+    return PlannedNotification.WeeklyStorageDigest(
+      insightId = savings.id,
+      title = title,
+      body = bodyParts.joinToString(" · "),
+    )
+  }
+
+  private fun parseIsoDateOrNull(isoDate: String): LocalDate? = try {
+    LocalDate.parse(isoDate)
+  } catch (_: DateTimeParseException) {
+    null
+  }
+}
