@@ -82,13 +82,62 @@ sealed interface A2uiAction {
 }
 
 @Serializable
-data class A2uiCard(
+data class A2uiTimelineItem(
+  val dateLabel: String,
   val title: String,
-  val summary: String,
-  val highlights: List<String> = emptyList(),
-  val citations: List<Int> = emptyList(),
-  val actions: List<A2uiAction> = emptyList(),
+  val isoDate: String? = null,
+  val detail: String = "",
 )
+
+@Serializable
+data class A2uiComparisonRow(val label: String, val valueA: String, val valueB: String)
+
+@Serializable
+sealed interface A2uiCard {
+  val title: String
+  val citations: List<Int>
+  val actions: List<A2uiAction>
+
+  @Serializable
+  @SerialName("summary")
+  data class Summary(
+    override val title: String,
+    val summary: String,
+    val highlights: List<String> = emptyList(),
+    override val citations: List<Int> = emptyList(),
+    override val actions: List<A2uiAction> = emptyList(),
+  ) : A2uiCard
+
+  @Serializable
+  @SerialName("fact_callout")
+  data class FactCallout(
+    override val title: String,
+    val value: String,
+    val subtitle: String = "",
+    override val citations: List<Int> = emptyList(),
+    override val actions: List<A2uiAction> = emptyList(),
+  ) : A2uiCard
+
+  @Serializable
+  @SerialName("timeline")
+  data class Timeline(
+    override val title: String,
+    val items: List<A2uiTimelineItem>,
+    override val citations: List<Int> = emptyList(),
+    override val actions: List<A2uiAction> = emptyList(),
+  ) : A2uiCard
+
+  @Serializable
+  @SerialName("comparison_table")
+  data class ComparisonTable(
+    override val title: String,
+    val columnA: String,
+    val columnB: String,
+    val rows: List<A2uiComparisonRow>,
+    override val citations: List<Int> = emptyList(),
+    override val actions: List<A2uiAction> = emptyList(),
+  ) : A2uiCard
+}
 
 @Serializable
 data class AskUiResponse(val answer: String, val cards: List<A2uiCard> = emptyList())

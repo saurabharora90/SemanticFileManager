@@ -1,12 +1,17 @@
 package dev.bongballe.data.llm
 
+import dev.bongballe.data.files.DocumentTypeResolver
 import dev.bongballe.data.files.FileStorageRepository
 import dev.bongballe.data.index.DossierNamingRules
 import dev.bongballe.data.index.SearchRepository
 import dev.bongballe.libs.base.DispatcherType
 import dev.bongballe.libs.base.qualifier.WithDispatcherType
 import dev.bongballe.libs.extract.DocumentExtractor
+import dev.bongballe.libs.extract.OcrUnavailableException
+import dev.bongballe.libs.model.A2uiAction
 import dev.bongballe.libs.model.A2uiCard
+import dev.bongballe.libs.model.A2uiComparisonRow
+import dev.bongballe.libs.model.A2uiTimelineItem
 import dev.bongballe.libs.model.AskAnswer
 import dev.bongballe.libs.model.AskUiResponse
 import dev.bongballe.libs.model.Citation
@@ -19,10 +24,14 @@ import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.ContributesBinding
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
+import java.io.IOException
+import java.util.Locale
 import kotlin.coroutines.CoroutineContext
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import logcat.LogPriority
 import logcat.asLog
@@ -31,9 +40,10 @@ import logcat.logcat
 /**
  * Grounded on-device RAG repository backed by [SearchRepository] and [LlmEngine].
  *
- * Enforces strict prompt character budgets, requests structured A2UI-lite JSON cards with graceful
- * plain-text fallback, supports multi-citation brackets (`[1, 2]`), and surfaces distinct error
- * reasons without swallowing [CancellationException].
+ * Enforces strict prompt character budgets, prefers ML Kit GenAI structured output with hardened
+ * JSON repair and plain-text retry fallback so raw JSON never leaks to the UI, supports
+ * multi-citation brackets (`[1, 2]`), synthesizes grounded [A2uiAction] chips from retrieved
+ * citations, and surfaces distinct error reasons without swallowing [CancellationException].
  */
 @SingleIn(AppScope::class)
 @ContributesBinding(AppScope::class)
@@ -109,23 +119,55 @@ class DefaultDocumentAskRepository(
             excerpt = hit.snippet.take(MAX_CITATION_EXCERPT_CHARS),
           )
         }
-      val prompt = buildAskPrompt(trimmed, allCitations)
 
       try {
-        val rawOutput = llmEngine.generate(prompt)
-        val parsed = parseAskUiResponse(rawOutput)
-        val referencedIndices = extractReferencedCitationIndices(parsed.answer, parsed.cards)
+        val structured = llmEngine.generateStructuredAsk(
+          prompt = buildStructuredAskPrompt(trimmed, allCitations),
+          maxOutputTokens = ASK_MAX_OUTPUT_TOKENS,
+        )
+        val parsed = when (structured) {
+          is StructuredAskResult.Success -> structured.response
+          StructuredAskResult.Unsupported -> {
+            val rawOutput = llmEngine.generate(
+              prompt = buildAskPrompt(trimmed, allCitations),
+              maxOutputTokens = ASK_MAX_OUTPUT_TOKENS,
+            )
+            parseAskUiResponseOrNull(rawOutput) ?: run {
+              logcat(LogPriority.WARN) { "Ask JSON fallback returned unrecoverable JSON; retrying plain text" }
+              val plainOutput = llmEngine.generate(
+                prompt = buildPlainTextAskPrompt(trimmed, allCitations),
+                maxOutputTokens = DEFAULT_PLAIN_TEXT_MAX_TOKENS,
+              )
+              AskUiResponse(answer = sanitizePlainTextAnswer(plainOutput), cards = emptyList())
+            }
+          }
+          StructuredAskResult.Failed -> {
+            logcat(LogPriority.WARN) { "Structured Ask failed; retrying once with plain text prompt" }
+            val plainOutput = llmEngine.generate(
+              prompt = buildPlainTextAskPrompt(trimmed, allCitations),
+              maxOutputTokens = DEFAULT_PLAIN_TEXT_MAX_TOKENS,
+            )
+            AskUiResponse(answer = sanitizePlainTextAnswer(plainOutput), cards = emptyList())
+          }
+        }
+        val groundedCards = enrichCardsWithGroundedActions(parsed.cards, allCitations)
+        val referencedIndices = extractReferencedCitationIndices(parsed.answer, groundedCards)
         val matchedCitations = allCitations.filter { it.index in referencedIndices }
         val usedCitations = matchedCitations.ifEmpty { allCitations }
         val isGrounded = matchedCitations.isNotEmpty()
+        val finalAnswer = parsed.answer.ifBlank {
+          groundedCards.firstNotNullOfOrNull { it.title.takeIf(String::isNotBlank) }
+            ?: UNREADABLE_ANSWER_FALLBACK
+        }
         logcat(LogPriority.INFO) {
-          "Ask completed: citations=${usedCitations.size}, cards=${parsed.cards.size}, " +
-            "grounded=$isGrounded, elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
+          "Ask completed: structured=${structured::class.simpleName}, citations=${usedCitations.size}, " +
+            "cards=${groundedCards.size}, grounded=$isGrounded, " +
+            "elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
         }
         AskAnswer(
-          answer = parsed.answer.ifBlank { rawOutput.trim() },
+          answer = finalAnswer,
           citations = usedCitations,
-          cards = parsed.cards,
+          cards = groundedCards,
           isGrounded = isGrounded,
         )
       } catch (ce: CancellationException) {
@@ -166,8 +208,35 @@ class DefaultDocumentAskRepository(
         )
       }
 
-      val prevText = extractBoundedDocumentText(previousId)
-      val latestText = extractBoundedDocumentText(latestId)
+      val (prevText, latestText) = try {
+        extractBoundedDocumentText(previousId) to extractBoundedDocumentText(latestId)
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (e: IOException) {
+        logcat(LogPriority.WARN) { "Version comparison could not read files (${e::class.simpleName})" }
+        return@withContext failedComparison(
+          previousId,
+          latestId,
+          emptyList(),
+          "Could not read one or both documents from storage.",
+        )
+      } catch (e: SecurityException) {
+        logcat(LogPriority.WARN) { "Version comparison denied storage/PDF access (${e::class.simpleName})" }
+        return@withContext failedComparison(
+          previousId,
+          latestId,
+          emptyList(),
+          "One of the documents is locked or inaccessible.",
+        )
+      } catch (e: OcrUnavailableException) {
+        logcat(LogPriority.WARN) { "Version comparison OCR unavailable (script=${e.scriptName})" }
+        return@withContext failedComparison(
+          previousId,
+          latestId,
+          emptyList(),
+          "Text recognition is currently unavailable for one of these documents.",
+        )
+      }
       val citations =
         listOf(
           Citation(
@@ -185,6 +254,15 @@ class DefaultDocumentAskRepository(
             excerpt = latestText.take(MAX_CITATION_EXCERPT_CHARS),
           ),
         )
+      if (prevText.isBlank() || latestText.isBlank()) {
+        logcat(LogPriority.INFO) { "Version comparison skipped because extracted text was blank" }
+        return@withContext failedComparison(
+          previousId,
+          latestId,
+          citations,
+          "Could not extract readable text from both documents to compare.",
+        )
+      }
 
       val prompt = buildComparePrompt(citations[0].displayName, prevText, citations[1].displayName, latestText)
       try {
@@ -315,14 +393,63 @@ class DefaultDocumentAskRepository(
     return pages.joinToString("\n") { it.text }.trim().take(MAX_COMPARE_DOC_CHARS)
   }
 
-  internal fun buildAskPrompt(question: String, citations: List<Citation>): String {
+  internal fun buildStructuredAskPrompt(question: String, citations: List<Citation>): String =
+    buildSourcesPrompt(
+      instructions = buildString {
+        appendLine("You are an offline personal document assistant. Answer ONLY from the sources below.")
+        appendLine("Cite sources inline using brackets like [1] or [1, 2].")
+        appendLine("Include up to 2 structured cards when helpful:")
+        appendLine("- kind='fact': single key value/amount/date (primaryText=value, secondaryText=short note).")
+        appendLine("- kind='timeline': deadlines/events (items: label=readable date, value=event, extra=YYYY-MM-DD).")
+        appendLine(
+          "- kind='comparison': comparing 2 sources (secondaryText=col A, tertiaryText=col B, " +
+            "items: label=field, value=A, extra=B).",
+        )
+        appendLine("- kind='summary': brief summary (primaryText) and bullet highlights (items: label=bullet).")
+      },
+      question = question,
+      citations = citations,
+    )
+
+  internal fun buildAskPrompt(question: String, citations: List<Citation>): String =
+    buildSourcesPrompt(
+      instructions = buildString {
+        appendLine("You are an offline personal document assistant. Answer ONLY from the sources below.")
+        appendLine("Cite sources inline using brackets like [1] or [1, 2].")
+        appendLine(
+          "Return strict JSON matching: " +
+            """{"answer":"...","cards":[{"kind":"summary|fact|timeline|comparison","title":"...",""" +
+            """"primaryText":"...","secondaryText":"...","tertiaryText":"...",""" +
+            """"items":[{"label":"...","value":"...","extra":"..."}],"citations":[1]}]}""",
+        )
+        appendLine("- kind='fact': primaryText=value, secondaryText=short note.")
+        appendLine("- kind='timeline': items label=readable date, value=event, extra=YYYY-MM-DD.")
+        appendLine(
+          "- kind='comparison': secondaryText=col A, tertiaryText=col B, items label=field, value=A, extra=B.",
+        )
+        appendLine("- kind='summary': primaryText=brief summary, items label=bullet.")
+      },
+      question = question,
+      citations = citations,
+    )
+
+  internal fun buildPlainTextAskPrompt(question: String, citations: List<Citation>): String =
+    buildSourcesPrompt(
+      instructions = buildString {
+        appendLine("You are an offline personal document assistant. Answer ONLY from the sources below.")
+        appendLine("Reply in 1 to 3 plain sentences citing sources like [1]. Do NOT output JSON or markdown.")
+      },
+      question = question,
+      citations = citations,
+    )
+
+  private fun buildSourcesPrompt(
+    instructions: String,
+    question: String,
+    citations: List<Citation>,
+  ): String {
     val header = buildString {
-      appendLine("You are an offline personal document assistant. Answer ONLY from the sources below.")
-      appendLine("Cite sources inline using brackets like [1] or [1, 2].")
-      appendLine(
-        "Return strict JSON matching: " +
-          """{"answer":"...","cards":[{"title":"...","summary":"...","highlights":["..."],"citations":[1]}]}""",
-      )
+      append(instructions)
       appendLine()
       appendLine("## Question")
       appendLine(question.take(MAX_QUESTION_CHARS))
@@ -363,28 +490,231 @@ class DefaultDocumentAskRepository(
       appendLine(latestText.take(MAX_COMPARE_DOC_CHARS))
     }.take(MAX_PROMPT_CHARS)
 
-  internal fun parseAskUiResponse(rawOutput: String): AskUiResponse {
-    val trimmed = rawOutput.trim()
-    val unfenced =
-      trimmed
-        .removePrefix("```json")
-        .removePrefix("```")
-        .removeSuffix("```")
-        .trim()
+  internal fun parseAskUiResponse(rawOutput: String): AskUiResponse =
+    parseAskUiResponseOrNull(rawOutput)
+      ?: AskUiResponse(answer = UNREADABLE_ANSWER_FALLBACK, cards = emptyList())
+
+  internal fun parseAskUiResponseOrNull(rawOutput: String): AskUiResponse? {
+    val unfenced = stripMarkdownFence(rawOutput)
+    if (unfenced.isEmpty()) {
+      return null
+    }
     val jsonStart = unfenced.indexOf('{')
     val jsonEnd = unfenced.lastIndexOf('}')
     if (jsonStart >= 0 && jsonEnd > jsonStart) {
       val candidate = unfenced.substring(jsonStart, jsonEnd + 1)
-      val decoded = runCatching { json.decodeFromString<AskUiResponse>(candidate) }
-        .onFailure { e ->
-          logcat(LogPriority.WARN) { "Ask JSON decode failed; falling back to plain text: ${e.asLog()}" }
+      val decoded = try {
+        json.decodeFromString<FallbackAskResponseDto>(candidate)
+      } catch (e: SerializationException) {
+        logcat(LogPriority.WARN) {
+          "Ask JSON decode failed (${e::class.simpleName}, chars=${candidate.length}); attempting answer salvage"
         }
-        .getOrNull()
-      if (decoded != null && decoded.answer.isNotBlank()) {
-        return decoded
+        null
+      }
+      if (decoded != null) {
+        val mapped = decoded.toAskUiResponseOrNull()
+        if (mapped != null) {
+          return mapped
+        }
       }
     }
-    return AskUiResponse(answer = trimmed, cards = emptyList())
+    val salvaged = extractJsonStringField(unfenced, "answer")?.trim()
+    if (!salvaged.isNullOrBlank() && !looksLikeRawJson(salvaged)) {
+      return AskUiResponse(answer = salvaged, cards = emptyList())
+    }
+    if (looksLikeRawJson(unfenced)) {
+      return null
+    }
+    return AskUiResponse(answer = unfenced, cards = emptyList())
+  }
+
+  private fun sanitizePlainTextAnswer(rawOutput: String): String {
+    val unfenced = stripMarkdownFence(rawOutput)
+    val salvaged = extractJsonStringField(unfenced, "answer")?.trim()
+    return when {
+      !salvaged.isNullOrBlank() && !looksLikeRawJson(salvaged) -> salvaged
+      unfenced.isBlank() || looksLikeRawJson(unfenced) -> UNREADABLE_ANSWER_FALLBACK
+      else -> unfenced
+    }
+  }
+
+  private fun stripMarkdownFence(rawOutput: String): String {
+    val trimmed = rawOutput.trim()
+    if (!trimmed.startsWith("```")) return trimmed
+    val newlineIndex = trimmed.indexOf('\n')
+    val afterOpen = if (newlineIndex >= 0) {
+      trimmed.substring(newlineIndex + 1)
+    } else {
+      trimmed.removePrefix("```").trimStart()
+    }
+    return afterOpen.removeSuffix("```").trim()
+  }
+
+  internal fun looksLikeRawJson(text: String): Boolean {
+    val trimmed = text.trim()
+    if (trimmed.isEmpty()) return false
+    if (trimmed.startsWith("{") || trimmed.startsWith("[")) return true
+    return RAW_JSON_KEY_REGEX.containsMatchIn(trimmed)
+  }
+
+  internal fun extractJsonStringField(raw: String, fieldName: String): String? {
+    val keyPattern = Regex("\"${Regex.escape(fieldName)}\"\\s*:\\s*\"")
+    val match = keyPattern.find(raw) ?: return null
+    val result = StringBuilder()
+    var i = match.range.last + 1
+    while (i < raw.length) {
+      val ch = raw[i]
+      if (ch == '"') {
+        return result.toString()
+      }
+      if (ch == '\\') {
+        if (i + 1 >= raw.length) {
+          return result.toString().takeIf { it.isNotBlank() }
+        }
+        val next = raw[i + 1]
+        when (next) {
+          '"', '\\', '/' -> {
+            result.append(next)
+            i += 2
+          }
+          'n' -> {
+            result.append('\n')
+            i += 2
+          }
+          'r' -> {
+            result.append('\r')
+            i += 2
+          }
+          't' -> {
+            result.append('\t')
+            i += 2
+          }
+          'b' -> {
+            result.append('\b')
+            i += 2
+          }
+          'f' -> {
+            result.append('\u000C')
+            i += 2
+          }
+          'u' -> {
+            if (i + 5 < raw.length) {
+              val codePoint = raw.substring(i + 2, i + 6).toIntOrNull(16)
+              if (codePoint != null) {
+                result.append(codePoint.toChar())
+              }
+              i += 6
+            } else {
+              return result.toString().takeIf { it.isNotBlank() }
+            }
+          }
+          else -> {
+            result.append(next)
+            i += 2
+          }
+        }
+      } else {
+        result.append(ch)
+        i += 1
+      }
+    }
+    return result.toString().takeIf { it.isNotBlank() }
+  }
+
+  private fun enrichCardsWithGroundedActions(
+    cards: List<A2uiCard>,
+    allCitations: List<Citation>,
+  ): List<A2uiCard> {
+    if (allCitations.isEmpty()) return cards
+    val citationByIndex = allCitations.associateBy { it.index }
+    val validRange = 1..allCitations.size
+    val allDistinctDocs = allCitations.distinctBy { it.documentId }
+    return cards.map { card ->
+      val explicitIndices = card.citations.filter { it in validRange }.distinct()
+      val resolvedIndices = when {
+        explicitIndices.isNotEmpty() -> explicitIndices
+        else -> {
+          val inline = extractCardInlineCitationIndices(card).filter { it in validRange }.distinct()
+          when {
+            inline.isNotEmpty() -> inline
+            allCitations.size == 1 -> listOf(1)
+            else -> emptyList()
+          }
+        }
+      }
+      val cardCitations = resolvedIndices.mapNotNull { citationByIndex[it] }
+      val primaryCitation = cardCitations.firstOrNull()
+      val actions = buildList {
+        if (card is A2uiCard.Timeline && primaryCitation != null) {
+          val datedItem = card.items.firstOrNull { !it.isoDate.isNullOrBlank() }
+          val dueDateIso = datedItem?.isoDate
+          if (datedItem != null && dueDateIso != null) {
+            add(
+              A2uiAction.AddDeadlineReminder(
+                title = datedItem.title,
+                dueDateIso = dueDateIso,
+                documentId = primaryCitation.documentId,
+                label = "Add to calendar",
+              ),
+            )
+          }
+        }
+        if (card is A2uiCard.ComparisonTable) {
+          val citedDocs = cardCitations.distinctBy { it.documentId }
+          val candidateDocs = when {
+            citedDocs.size >= 2 -> citedDocs.take(2)
+            allDistinctDocs.size == 2 -> allDistinctDocs
+            else -> emptyList()
+          }
+          if (candidateDocs.size == 2) {
+            val (previousDoc, latestDoc) = orderDocumentsChronologically(candidateDocs[0], candidateDocs[1])
+            add(
+              A2uiAction.CompareDocuments(
+                previousDocumentId = previousDoc.documentId,
+                latestDocumentId = latestDoc.documentId,
+                label = "Compare versions",
+              ),
+            )
+          }
+        } else if (primaryCitation != null) {
+          val docType = DocumentTypeResolver.resolve(primaryCitation.displayName)
+          if (docType == DocumentType.PDF || docType == DocumentType.IMAGE) {
+            add(
+              A2uiAction.RedactAndShare(
+                documentId = primaryCitation.documentId,
+                label = "Share clean",
+              ),
+            )
+          }
+        }
+        if (isEmpty() && primaryCitation != null) {
+          add(
+            A2uiAction.OpenDocument(
+              documentId = primaryCitation.documentId,
+              pageNumber = primaryCitation.pageNumber,
+              label = primaryCitation.pageNumber?.let { "Open p.$it" } ?: "Open source",
+            ),
+          )
+        }
+      }.distinct().take(MAX_ACTIONS_PER_CARD)
+
+      when (card) {
+        is A2uiCard.Summary -> card.copy(citations = resolvedIndices, actions = actions)
+        is A2uiCard.FactCallout -> card.copy(citations = resolvedIndices, actions = actions)
+        is A2uiCard.Timeline -> card.copy(citations = resolvedIndices, actions = actions)
+        is A2uiCard.ComparisonTable -> card.copy(citations = resolvedIndices, actions = actions)
+      }
+    }
+  }
+
+  private fun orderDocumentsChronologically(first: Citation, second: Citation): Pair<Citation, Citation> {
+    val firstMod = fileStorage.resolveFile(first.documentId).lastModified()
+    val secondMod = fileStorage.resolveFile(second.documentId).lastModified()
+    return if (firstMod > 0L && secondMod > 0L && firstMod != secondMod) {
+      if (firstMod < secondMod) first to second else second to first
+    } else {
+      first to second
+    }
   }
 
   internal fun extractReferencedCitationIndices(
@@ -392,21 +722,52 @@ class DefaultDocumentAskRepository(
     cards: List<A2uiCard>,
   ): Set<Int> {
     val indices = LinkedHashSet<Int>()
-    for (match in CITATION_BRACKET_REGEX.findAll(answer)) {
-      val inside = match.groupValues[1]
-      inside.split(',').forEach { token ->
-        token.trim().toIntOrNull()?.let { indices.add(it) }
-      }
-    }
+    collectCitationIndicesFromText(answer, indices)
     cards.forEach { card ->
       indices.addAll(card.citations)
-      for (match in CITATION_BRACKET_REGEX.findAll(card.summary)) {
-        match.groupValues[1].split(',').forEach { token ->
-          token.trim().toIntOrNull()?.let { indices.add(it) }
+      indices.addAll(extractCardInlineCitationIndices(card))
+    }
+    return indices
+  }
+
+  private fun extractCardInlineCitationIndices(card: A2uiCard): Set<Int> {
+    val indices = LinkedHashSet<Int>()
+    collectCitationIndicesFromText(card.title, indices)
+    when (card) {
+      is A2uiCard.Summary -> {
+        collectCitationIndicesFromText(card.summary, indices)
+        card.highlights.forEach { collectCitationIndicesFromText(it, indices) }
+      }
+      is A2uiCard.FactCallout -> {
+        collectCitationIndicesFromText(card.value, indices)
+        collectCitationIndicesFromText(card.subtitle, indices)
+      }
+      is A2uiCard.Timeline -> {
+        card.items.forEach { item ->
+          collectCitationIndicesFromText(item.dateLabel, indices)
+          collectCitationIndicesFromText(item.title, indices)
+          collectCitationIndicesFromText(item.detail, indices)
+        }
+      }
+      is A2uiCard.ComparisonTable -> {
+        collectCitationIndicesFromText(card.columnA, indices)
+        collectCitationIndicesFromText(card.columnB, indices)
+        card.rows.forEach { row ->
+          collectCitationIndicesFromText(row.label, indices)
+          collectCitationIndicesFromText(row.valueA, indices)
+          collectCitationIndicesFromText(row.valueB, indices)
         }
       }
     }
     return indices
+  }
+
+  private fun collectCitationIndicesFromText(text: String, out: MutableSet<Int>) {
+    for (match in CITATION_BRACKET_REGEX.findAll(text)) {
+      match.groupValues[1].split(',').forEach { token ->
+        token.trim().toIntOrNull()?.let { out.add(it) }
+      }
+    }
   }
 
   private fun LlmAvailability.toReasonString(): String =
@@ -418,8 +779,171 @@ class DefaultDocumentAskRepository(
       is LlmAvailability.Error -> reason
     }
 
+  @Serializable
+  private data class FallbackAskResponseDto(
+    val answer: String = "",
+    val cards: List<FallbackAskCardDto> = emptyList(),
+  ) {
+    fun toAskUiResponseOrNull(): AskUiResponse? {
+      val trimmedAnswer = answer.trim()
+      val mappedCards = cards.mapNotNull { it.toA2uiCardOrNull() }
+      if (trimmedAnswer.isBlank() && mappedCards.isEmpty()) return null
+      return AskUiResponse(answer = trimmedAnswer, cards = mappedCards)
+    }
+  }
+
+  @Serializable
+  private data class FallbackAskCardDto(
+    val kind: String = "summary",
+    val title: String = "",
+    val summary: String = "",
+    val highlights: List<String> = emptyList(),
+    val value: String = "",
+    val subtitle: String = "",
+    val primaryText: String = "",
+    val secondaryText: String = "",
+    val tertiaryText: String = "",
+    val columnA: String = "",
+    val columnB: String = "",
+    val items: List<FallbackAskItemDto> = emptyList(),
+    val rows: List<FallbackAskRowDto> = emptyList(),
+    val citations: List<Int> = emptyList(),
+  ) {
+    fun toA2uiCardOrNull(): A2uiCard? {
+      val cleanTitle = title.trim()
+      val positiveCitations = citations.filter { it >= 1 }.distinct()
+      return when (kind.trim().lowercase(Locale.ROOT)) {
+        "fact", "fact_callout" -> {
+          val resolvedValue = value.ifBlank { primaryText }.ifBlank { summary }.trim()
+          if (resolvedValue.isBlank()) {
+            null
+          } else {
+            A2uiCard.FactCallout(
+              title = cleanTitle.ifBlank { "Key fact" },
+              value = resolvedValue,
+              subtitle = subtitle.ifBlank { secondaryText }.trim(),
+              citations = positiveCitations,
+            )
+          }
+        }
+        "timeline" -> {
+          val timelineItems = items.mapNotNull { item ->
+            val dateLabel = item.dateLabel.ifBlank { item.label }.trim()
+            val itemTitle = item.title.ifBlank { item.value }.trim()
+            val isoDate = normalizeIsoDate(item.isoDate ?: item.extra)
+            when {
+              dateLabel.isNotBlank() && itemTitle.isNotBlank() -> A2uiTimelineItem(
+                dateLabel = dateLabel,
+                title = itemTitle,
+                isoDate = isoDate,
+                detail = item.detail.trim(),
+              )
+              dateLabel.isNotBlank() && isoDate != null -> A2uiTimelineItem(
+                dateLabel = isoDate,
+                title = dateLabel,
+                isoDate = isoDate,
+                detail = item.detail.trim(),
+              )
+              else -> null
+            }
+          }
+          if (timelineItems.isEmpty()) {
+            toSummaryCardOrNull(cleanTitle, positiveCitations)
+          } else {
+            A2uiCard.Timeline(
+              title = cleanTitle.ifBlank { "Key dates" },
+              items = timelineItems,
+              citations = positiveCitations,
+            )
+          }
+        }
+        "comparison", "comparison_table" -> {
+          val comparisonRows = if (rows.isNotEmpty()) {
+            rows.mapNotNull { row ->
+              val label = row.label.trim()
+              val valueA = row.valueA.trim()
+              val valueB = row.valueB.trim()
+              if (label.isBlank() || (valueA.isBlank() && valueB.isBlank())) {
+                null
+              } else {
+                A2uiComparisonRow(label = label, valueA = valueA, valueB = valueB)
+              }
+            }
+          } else {
+            items.mapNotNull { item ->
+              val label = item.label.trim()
+              val valueA = item.value.trim()
+              val valueB = item.extra?.trim().orEmpty()
+              if (label.isBlank() || (valueA.isBlank() && valueB.isBlank())) {
+                null
+              } else {
+                A2uiComparisonRow(label = label, valueA = valueA, valueB = valueB)
+              }
+            }
+          }
+          if (comparisonRows.isEmpty()) {
+            toSummaryCardOrNull(cleanTitle, positiveCitations)
+          } else {
+            A2uiCard.ComparisonTable(
+              title = cleanTitle.ifBlank { "Comparison" },
+              columnA = columnA.ifBlank { secondaryText }.trim().ifBlank { "Version A" },
+              columnB = columnB.ifBlank { tertiaryText }.trim().ifBlank { "Version B" },
+              rows = comparisonRows,
+              citations = positiveCitations,
+            )
+          }
+        }
+        else -> toSummaryCardOrNull(cleanTitle, positiveCitations)
+      }
+    }
+
+    private fun toSummaryCardOrNull(cleanTitle: String, positiveCitations: List<Int>): A2uiCard.Summary? {
+      val resolvedSummary = summary.ifBlank { primaryText }.trim()
+      val resolvedHighlights = if (highlights.isNotEmpty()) {
+        highlights.map { it.trim() }.filter { it.isNotEmpty() }
+      } else {
+        items.mapNotNull { item ->
+          val label = item.label.trim()
+          val itemValue = item.value.trim()
+          when {
+            label.isBlank() -> null
+            itemValue.isNotBlank() -> "$label: $itemValue"
+            else -> label
+          }
+        }
+      }
+      return if (resolvedSummary.isBlank() && resolvedHighlights.isEmpty()) {
+        null
+      } else {
+        A2uiCard.Summary(
+          title = cleanTitle,
+          summary = resolvedSummary,
+          highlights = resolvedHighlights,
+          citations = positiveCitations,
+        )
+      }
+    }
+  }
+
+  @Serializable
+  private data class FallbackAskItemDto(
+    val label: String = "",
+    val value: String = "",
+    val extra: String? = null,
+    val dateLabel: String = "",
+    val title: String = "",
+    val isoDate: String? = null,
+    val detail: String = "",
+  )
+
+  @Serializable
+  private data class FallbackAskRowDto(val label: String = "", val valueA: String = "", val valueB: String = "")
+
   companion object {
     const val MAX_PROMPT_CHARS = 8_000
+    internal const val ASK_MAX_OUTPUT_TOKENS = 768
+    private const val DEFAULT_PLAIN_TEXT_MAX_TOKENS = 256
+    private const val MAX_ACTIONS_PER_CARD = 3
     private const val MAX_QUESTION_CHARS = 500
     private const val MAX_CHUNK_CHARS = 900
     private const val MAX_CITATION_EXCERPT_CHARS = 600
@@ -429,8 +953,11 @@ class DefaultDocumentAskRepository(
     private const val MAX_LABEL_EXCERPTS = 4
     private const val MAX_LABEL_CHARS = 48
     private const val MIN_APPEND_CHARS = 40
+    private const val UNREADABLE_ANSWER_FALLBACK =
+      "Could not format the answer from your matching files. Open the cited files below to read the exact text."
 
     // Matches single ([1]) and multi-citation brackets ([1, 2], [1, 3, 4]).
     private val CITATION_BRACKET_REGEX = Regex("\\[(\\d+(?:\\s*,\\s*\\d+)*)]")
+    private val RAW_JSON_KEY_REGEX = Regex("\"(?:answer|cards|kind)\"\\s*:")
   }
 }

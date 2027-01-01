@@ -74,6 +74,7 @@ metrox-viewmodel = { group = "dev.zacsweers.metro", name = "metrox-viewmodel", v
 metrox-viewmodel-compose = { group = "dev.zacsweers.metro", name = "metrox-viewmodel-compose", version.ref = "metro" }
 mlkit-genai-embedding = { group = "com.google.mlkit", name = "genai-embedding", version.ref = "mlkitGenAiEmbedding" }
 mlkit-genai-prompt = { group = "com.google.mlkit", name = "genai-prompt", version.ref = "mlkitGenAiPrompt" }
+mlkit-genai-schema-compiler = { group = "com.google.mlkit", name = "genai-schema-compiler", version.ref = "mlkitGenAiPrompt" }
 objectbox-linux = { group = "io.objectbox", name = "objectbox-linux", version.ref = "objectbox" }
 objectbox-macos = { group = "io.objectbox", name = "objectbox-macos", version.ref = "objectbox" }
 objectbox-windows = { group = "io.objectbox", name = "objectbox-windows", version.ref = "objectbox" }

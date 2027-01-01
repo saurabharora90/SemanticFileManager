@@ -57,6 +57,7 @@ import dev.bongballe.libs.design.SfmStatusBadge
 import dev.bongballe.libs.design.SfmSuggestionChip
 import dev.bongballe.libs.design.SfmSuggestionChipDefaults
 import dev.bongballe.libs.design.SfmTonalButton
+import dev.bongballe.libs.model.A2uiCard
 import dev.bongballe.libs.model.AskAnswer
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentType
@@ -366,16 +367,51 @@ internal fun SearchAskAnswerCard(
       {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
           answer.cards.forEach { card ->
-            if (card.summary.isNotBlank() || card.highlights.isNotEmpty()) {
-              Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (card.title.isNotBlank()) {
-                  Text(text = card.title, style = typography.titleSmallEmphasized)
+            when (card) {
+              is A2uiCard.Summary -> {
+                if (card.summary.isNotBlank() || card.highlights.isNotEmpty()) {
+                  Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (card.title.isNotBlank()) {
+                      Text(text = card.title, style = typography.titleSmallEmphasized)
+                    }
+                    if (card.summary.isNotBlank()) {
+                      Text(text = card.summary, style = typography.bodySmall)
+                    }
+                    card.highlights.forEach { line ->
+                      Text(text = "• $line", style = typography.bodySmall)
+                    }
+                  }
                 }
-                if (card.summary.isNotBlank()) {
-                  Text(text = card.summary, style = typography.bodySmall)
+              }
+              is A2uiCard.FactCallout -> {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                  if (card.title.isNotBlank()) {
+                    Text(text = card.title, style = typography.titleSmallEmphasized)
+                  }
+                  Text(text = card.value, style = typography.bodyMedium)
+                  if (card.subtitle.isNotBlank()) {
+                    Text(text = card.subtitle, style = typography.bodySmall)
+                  }
                 }
-                card.highlights.forEach { line ->
-                  Text(text = "• $line", style = typography.bodySmall)
+              }
+              is A2uiCard.Timeline -> {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                  if (card.title.isNotBlank()) {
+                    Text(text = card.title, style = typography.titleSmallEmphasized)
+                  }
+                  card.items.forEach { item ->
+                    Text(text = "• ${item.dateLabel}: ${item.title}", style = typography.bodySmall)
+                  }
+                }
+              }
+              is A2uiCard.ComparisonTable -> {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                  if (card.title.isNotBlank()) {
+                    Text(text = card.title, style = typography.titleSmallEmphasized)
+                  }
+                  card.rows.forEach { row ->
+                    Text(text = "• ${row.label}: ${row.valueA} vs ${row.valueB}", style = typography.bodySmall)
+                  }
                 }
               }
             }

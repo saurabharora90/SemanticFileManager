@@ -136,7 +136,7 @@ class SearchSheetScreenshotTest {
         answer = AskAnswer(
           answer = "Renewal signature is requested before Nov 15, 2026.",
           cards = listOf(
-            A2uiCard(
+            A2uiCard.Summary(
               title = "Key renewal terms",
               summary = "",
               highlights = listOf(
