@@ -57,16 +57,16 @@ internal interface IndexStore {
   fun getDocument(id: DocumentId): IndexedDocument?
   fun upsertDocument(document: IndexedDocument, chunks: List<IndexedChunk>)
   fun updateDocumentSha256(id: DocumentId, sha256: String)
+  fun updateDocumentSha256Batch(updates: Map<DocumentId, String>)
   fun removeDocument(id: DocumentId)
+  fun removeDocuments(ids: Collection<DocumentId>)
 
   /**
-   * Approximate nearest-neighbor vector search returning `(chunk, cosineSimilarity)` pairs
+   * Approximate nearest-neighbor vector search returning `(chunkText, cosineSimilarity)` pairs
    * ordered by descending similarity.
    */
-  fun nearestChunks(queryVector: FloatArray, maxResults: Int): List<Pair<IndexedChunk, Float>>
+  fun nearestChunks(queryVector: FloatArray, maxResults: Int): List<Pair<ChunkText, Float>>
 
-  fun getAllChunks(): List<IndexedChunk>
-  fun getChunksForDocument(id: DocumentId): List<IndexedChunk>
   fun totalChunkCount(): Long
   fun findKeywordCandidateChunks(
     terms: List<String>,
@@ -74,19 +74,18 @@ internal interface IndexStore {
     maxResults: Int,
     allowedDocIds: Set<DocumentId>? = null,
   ): List<ChunkText>
-  fun getDocumentIdsWithChunks(ids: Set<DocumentId>): Set<DocumentId> =
-    ids.filter { getChunksForDocument(it).isNotEmpty() }.toSet()
+  fun getDocumentIdsWithChunks(ids: Set<DocumentId>): Set<DocumentId>
   fun getLeadingChunkTextsByDocument(maxChunksPerDoc: Int = 2): Map<DocumentId, List<String>>
   fun getLeadingChunkTextsForDocuments(
     ids: Set<DocumentId>,
     maxChunksPerDoc: Int = 2,
-  ): Map<DocumentId, List<String>> =
-    getLeadingChunkTextsByDocument(maxChunksPerDoc).filterKeys { it in ids }
+  ): Map<DocumentId, List<String>>
   fun observeIndexChanges(): Flow<Unit>
 
   fun observeInsights(): Flow<List<Insight>>
   fun getAllInsights(): List<Insight>
   fun replaceInsights(insights: List<Insight>)
+  fun updateInsights(transform: (List<Insight>) -> List<Insight>): List<Insight>
   fun updateInsightStatus(id: InsightId, status: InsightStatus)
   fun markInsightNotified(id: InsightId, notifiedAtEpochMillis: Long)
 

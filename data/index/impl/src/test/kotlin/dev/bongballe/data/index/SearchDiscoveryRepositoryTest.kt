@@ -11,7 +11,6 @@ import dev.bongballe.libs.model.ExtractionStatus
 import dev.bongballe.libs.model.IndexFingerprint
 import dev.bongballe.libs.model.SearchSuggestionSource
 import java.io.File
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -58,7 +57,7 @@ class SearchDiscoveryRepositoryTest {
     val pdfId = DocumentId("Documents/lease.pdf")
     val imgId = DocumentId("DCIM/Screenshots/router.jpg")
     val imgIdB = DocumentId("DCIM/Screenshots/modem.jpg")
-    store.writeFingerprint(IndexFingerprint(indexVersion = 4))
+    store.writeFingerprint(IndexFingerprint(indexVersion = DefaultDocumentIndexer.CURRENT_INDEX_VERSION))
     store.upsertDocument(
       document = IndexedDocument(
         metadata = DocumentMetadata(
@@ -139,7 +138,7 @@ class SearchDiscoveryRepositoryTest {
   fun observeSearchDiscovery_excludesZeroTextPhotosFromCountAndSampling(): Unit = runBlocking {
     val olderOcrA = DocumentId("DCIM/Screenshots/cedar_a.jpg")
     val olderOcrB = DocumentId("DCIM/Screenshots/cedar_b.jpg")
-    store.writeFingerprint(IndexFingerprint(indexVersion = 4))
+    store.writeFingerprint(IndexFingerprint(indexVersion = DefaultDocumentIndexer.CURRENT_INDEX_VERSION))
     for ((id, modified, text) in listOf(
       Triple(olderOcrA, 1_000L, "Cedarhome router"),
       Triple(olderOcrB, 1_500L, "Cedarhome modem"),
@@ -202,7 +201,7 @@ class SearchDiscoveryRepositoryTest {
   fun instantSearchAndSearch_scopeResultsToDossierIdAndHandleMissingDossier(): Unit = runBlocking {
     val pdfA = DocumentId("Documents/warranty_espresso.pdf")
     val pdfB = DocumentId("Documents/warranty_car.pdf")
-    store.writeFingerprint(IndexFingerprint(indexVersion = 4))
+    store.writeFingerprint(IndexFingerprint(indexVersion = DefaultDocumentIndexer.CURRENT_INDEX_VERSION))
     for ((id, text) in listOf(
       pdfA to "Limited warranty covers espresso boiler",
       pdfB to "Limited warranty covers car engine",
@@ -224,28 +223,6 @@ class SearchDiscoveryRepositoryTest {
         ),
       )
     }
-    for (idx in 1..3) {
-      val fillerId = DocumentId("Documents/notes_$idx.txt")
-      store.upsertDocument(
-        document = IndexedDocument(
-          metadata = DocumentMetadata(
-            id = fillerId,
-            displayName = "notes_$idx.txt",
-            type = DocumentType.TEXT,
-            sizeBytes = 256L,
-            lastModifiedEpochMillis = 500L + idx,
-            extractionStatus = ExtractionStatus.INDEXED,
-          ),
-          documentVector = null,
-        ),
-        chunks = listOf(
-          IndexedChunk(
-            chunk = DocumentChunk(fillerId, pageNumber = 1, chunkIndex = 0, text = "Meeting groceries calendar"),
-            vector = null,
-          ),
-        ),
-      )
-    }
     store.replaceDossiers(
       listOf(Dossier(id = "dos-home", name = "Home Appliances", documentIds = listOf(pdfA))),
     )
@@ -263,7 +240,7 @@ class SearchDiscoveryRepositoryTest {
   fun search_populatesDocumentTypeForPdfAndImageHits(): Unit = runBlocking {
     val pdfId = DocumentId("Documents/espresso-manual.pdf")
     val imgId = DocumentId("Screenshots/espresso-receipt.jpg")
-    store.writeFingerprint(IndexFingerprint(indexVersion = 4))
+    store.writeFingerprint(IndexFingerprint(indexVersion = DefaultDocumentIndexer.CURRENT_INDEX_VERSION))
     store.upsertDocument(
       document = IndexedDocument(
         metadata = DocumentMetadata(
@@ -303,29 +280,6 @@ class SearchDiscoveryRepositoryTest {
       ),
     )
 
-    for (idx in 1..3) {
-      val fillerId = DocumentId("Documents/notes_$idx.txt")
-      store.upsertDocument(
-        document = IndexedDocument(
-          metadata = DocumentMetadata(
-            id = fillerId,
-            displayName = "notes_$idx.txt",
-            type = DocumentType.TEXT,
-            sizeBytes = 256L,
-            lastModifiedEpochMillis = 500L + idx,
-            extractionStatus = ExtractionStatus.INDEXED,
-          ),
-          documentVector = null,
-        ),
-        chunks = listOf(
-          IndexedChunk(
-            chunk = DocumentChunk(fillerId, pageNumber = 1, chunkIndex = 0, text = "Meeting agenda groceries calendar"),
-            vector = null,
-          ),
-        ),
-      )
-    }
-
     val hits = searchRepo.search("warranty")
     assertThat(hits.map { it.documentId to it.documentType }).containsExactly(
       pdfId to DocumentType.PDF,
@@ -334,10 +288,49 @@ class SearchDiscoveryRepositoryTest {
   }
 
   @Test
+  fun search_handlesSingleDocIdfFloorCjkHyphenatedCodesAndCenteredSnippets(): Unit = runBlocking {
+    val docId = DocumentId("Documents/tax-forms.txt")
+    val padding = "routine appendix details ".repeat(35)
+    val text = "${padding}Form W-2 and K-1 tax summary 確定申告期限のお知らせ $padding"
+    store.writeFingerprint(IndexFingerprint(indexVersion = DefaultDocumentIndexer.CURRENT_INDEX_VERSION))
+    store.upsertDocument(
+      document = IndexedDocument(
+        metadata = DocumentMetadata(
+          id = docId,
+          displayName = "tax-forms.txt",
+          type = DocumentType.TEXT,
+          sizeBytes = text.length.toLong(),
+          lastModifiedEpochMillis = 1_000L,
+          extractionStatus = ExtractionStatus.INDEXED,
+        ),
+        documentVector = null,
+      ),
+      chunks = listOf(
+        IndexedChunk(
+          chunk = DocumentChunk(docId, pageNumber = 1, chunkIndex = 0, text = text),
+          vector = null,
+        ),
+      ),
+    )
+
+    val w2Hits = searchRepo.search("w-2")
+    assertThat(w2Hits).hasSize(1)
+    assertThat(w2Hits.single().keywordScore).isAtLeast(0.15f)
+    assertThat(w2Hits.single().snippet.length).isAtMost(600)
+    assertThat(w2Hits.single().snippet).contains("W-2")
+    assertThat(w2Hits.single().snippet).startsWith("…")
+    assertThat(w2Hits.single().snippet).endsWith("…")
+
+    assertThat(searchRepo.search("k-1").map { it.documentId }).containsExactly(docId)
+    assertThat(searchRepo.search("確定申告").map { it.documentId }).containsExactly(docId)
+  }
+
+  @Test
   fun observeSearchDiscovery_shortCircuitsCountsOnlyAndDebouncesBursts(): Unit = runBlocking {
     val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 16)
-    val firstRead = CompletableDeferred<Unit>()
-    val secondRead = CompletableDeferred<Unit>()
+    val emissions = kotlinx.coroutines.channels.Channel<dev.bongballe.libs.model.SearchDiscoverySnapshot>(
+      kotlinx.coroutines.channels.Channel.UNLIMITED,
+    )
     var metadataReads = 0
     var dossierReads = 0
     var chunkReads = 0
@@ -345,8 +338,6 @@ class SearchDiscoveryRepositoryTest {
       override fun observeIndexChanges(): Flow<Unit> = changes
       override fun getAllDocumentMetadata(): List<DocumentMetadata> {
         metadataReads++
-        if (metadataReads == 1) firstRead.complete(Unit)
-        if (metadataReads == 2) secondRead.complete(Unit)
         return store.getAllDocumentMetadata()
       }
       override fun getAllDossiers(): List<Dossier> {
@@ -367,23 +358,20 @@ class SearchDiscoveryRepositoryTest {
       ioContext = Dispatchers.Unconfined,
       discoveryDebounceMillis = 300L,
     )
-    val emitted = mutableListOf<dev.bongballe.libs.model.SearchDiscoverySnapshot>()
     val collectJob = launch(Dispatchers.Unconfined) {
-      repo.observeSearchDiscovery(maxSuggestions = 0).collect { emitted.add(it) }
+      repo.observeSearchDiscovery(maxSuggestions = 0).collect { emissions.trySend(it) }
     }
 
     // First emission is immediate (0 ms delay) and skips dossier/chunk queries when maxSuggestions <= 0.
     changes.emit(Unit)
-    withTimeout(5_000L) { firstRead.await() }
+    withTimeout(5_000L) { emissions.receive() }
     assertThat(metadataReads).isEqualTo(1)
     assertThat(dossierReads).isEqualTo(0)
     assertThat(chunkReads).isEqualTo(0)
-    assertThat(emitted).hasSize(1)
 
     // Back-to-back burst of 5 updates coalesces into a single trailing read after the debounce window.
     repeat(5) { changes.tryEmit(Unit) }
-    withTimeout(5_000L) { secondRead.await() }
-    delay(400L)
+    delay(450L)
     assertThat(metadataReads).isEqualTo(2)
     assertThat(dossierReads).isEqualTo(0)
     assertThat(chunkReads).isEqualTo(0)

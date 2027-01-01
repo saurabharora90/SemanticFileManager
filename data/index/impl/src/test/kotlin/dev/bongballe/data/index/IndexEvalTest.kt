@@ -45,6 +45,12 @@ class IndexEvalTest {
   @Serializable
   private data class ForbiddenDeadline(val documentId: String, val dueDateIso: String)
 
+  @Serializable
+  private data class DuplicateAndDossierTruth(
+    val expectedExactGroup: List<String>,
+    val nonDuplicateBillIds: List<String>,
+  )
+
   @get:Rule
   val tempFolder = TemporaryFolder()
 
@@ -115,19 +121,21 @@ class IndexEvalTest {
     val exactRecallAt3 = exactHitsAt3.toDouble() / exactQueries.size.coerceAtLeast(1)
     assertThat(exactRecallAt3).isAtLeast(0.85)
 
-    // 2. Deadlines eval.
+    // 2. Deadlines eval (recall + precision).
     val deadlineTruth = json.decodeFromString<DeadlineGroundTruth>(
       readResource("evals/ground_truth/deadlines.json"),
     )
-    val deadlineInsights = insightRepo.observeInsights().first()
-      .filterIsInstance<Insight.Deadline>()
+    val allInsights = insightRepo.observeInsights().first()
+    val deadlineInsights = allInsights.filterIsInstance<Insight.Deadline>()
     val extracted = deadlineInsights
       .map { it.documentIds.first().relativePath to it.dueDateIso }
       .toSet()
     val expectedPairs = deadlineTruth.expected.map { it.documentId to it.dueDateIso }.toSet()
     val matched = (extracted intersect expectedPairs).size
     val recall = matched.toDouble() / expectedPairs.size.coerceAtLeast(1)
+    val precision = matched.toDouble() / extracted.size.coerceAtLeast(1)
     assertThat(recall).isAtLeast(0.85)
+    assertThat(precision).isAtLeast(0.85)
     for (deadline in deadlineInsights) {
       assertThat(deadline.contextSnippet).isNotEmpty()
       assertThat(deadline.title).doesNotContain("Due: ")
@@ -136,6 +144,23 @@ class IndexEvalTest {
     for (forbidden in deadlineTruth.forbidden) {
       assertThat(extracted).doesNotContain(forbidden.documentId to forbidden.dueDateIso)
     }
+
+    // 3. Duplicate ground truth eval (exact group detected, recurring bills kept separate).
+    val dupTruth = json.decodeFromString<DuplicateAndDossierTruth>(
+      readResource("evals/ground_truth/duplicates_and_dossiers.json"),
+    )
+    val duplicateGroups = allInsights.filterIsInstance<Insight.Duplicate>().map { it.group }
+    assertThat(
+      duplicateGroups.any { group ->
+        group.members.map { it.id.relativePath }.toSet().containsAll(dupTruth.expectedExactGroup)
+      },
+    ).isTrue()
+    val nonDupBillSet = dupTruth.nonDuplicateBillIds.toSet()
+    assertThat(
+      duplicateGroups.any { group ->
+        group.members.count { it.id.relativePath in nonDupBillSet } >= 2
+      },
+    ).isFalse()
   }
 
   @Test
@@ -163,7 +188,6 @@ class IndexEvalTest {
     val nullEmbedder = object : dev.bongballe.data.embedding.TextEmbedder {
       override suspend fun resolveDescriptor(allowDownload: Boolean) =
         dev.bongballe.data.embedding.EmbedderResolution.Unavailable
-      override suspend fun isAvailable(): Boolean = false
       override suspend fun embed(
         text: String,
         task: dev.bongballe.data.embedding.EmbeddingTask,
@@ -252,8 +276,6 @@ class IndexEvalTest {
         )
       }
 
-      override suspend fun isAvailable(): Boolean = true
-
       override suspend fun embed(
         text: String,
         task: dev.bongballe.data.embedding.EmbeddingTask,
@@ -262,7 +284,16 @@ class IndexEvalTest {
         if (throwQuotaOnEmbed) {
           throw dev.bongballe.data.embedding.EmbeddingQuotaExceededException("quota", 60_000L)
         }
-        return FloatArray(256).apply { this[0] = 1f }
+        return FloatArray(256).apply {
+          when (text) {
+            "unmatched_token_xyz" -> this[2] = 1f
+            "weak_match" -> {
+              this[0] = 0.6f
+              this[2] = 0.8f
+            }
+            else -> this[0] = 1f
+          }
+        }
       }
     }
 
@@ -281,9 +312,11 @@ class IndexEvalTest {
     assertThat(degradedHits.first().semanticScore).isEqualTo(0f)
     assertThat(degradedHits.first().snippet).contains("keyword snippet")
 
-    // Unrelated query / excessive minScore threshold must filter out weak matches.
+    // Clear quota fault before verifying normal minScore/unrelated query filtering.
+    throwQuotaOnEmbed = false
     assertThat(searchRepo.search("unmatched_token_xyz", limit = 5, minScore = 0.25f)).isEmpty()
-    assertThat(searchRepo.search("deposit", limit = 5, minScore = 0.99f)).isEmpty()
+    assertThat(searchRepo.search("weak_match", limit = 5, minScore = 0.25f)).hasSize(1)
+    assertThat(searchRepo.search("weak_match", limit = 5, minScore = 0.75f)).isEmpty()
   }
 
   @Test

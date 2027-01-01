@@ -12,7 +12,10 @@ import com.google.mlkit.genai.prompt.TextPart
 import com.google.mlkit.genai.prompt.generateContentRequest
 import com.google.mlkit.genai.prompt.generateTypedContentRequest
 import dev.bongballe.libs.base.DispatcherType
+import dev.bongballe.libs.base.LeasedResource
+import dev.bongballe.libs.base.closeQuietly
 import dev.bongballe.libs.base.qualifier.WithDispatcherType
+import dev.bongballe.libs.base.truncateSurrogateSafe
 import dev.bongballe.libs.model.LlmAvailability
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.ContributesBinding
@@ -21,19 +24,12 @@ import dev.zacsweers.metro.SingleIn
 import dev.zacsweers.metro.binding
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.CoroutineContext
-import kotlin.coroutines.coroutineContext
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import logcat.LogPriority
 import logcat.asLog
@@ -144,10 +140,9 @@ private class MlKitPromptModelClient(private val model: GenerativeModel) : Promp
  * GenAI Prompt API). Zero per-app model weights are bundled or downloaded into app storage.
  *
  * Coordinates client acquisition and teardown with a lock-free [AtomicReference] state machine,
- * single-flight [CompletableDeferred], and per-client structured-concurrency lease ([Job] close
- * signal + [SupervisorJob] drain barrier) so non-blocking callers (`allowDownload = false`) never
- * stall behind downloads and `close()` cancels in-flight calls cleanly before releasing native
- * handles.
+ * single-flight [CompletableDeferred], and [LeasedResource] drain barrier so non-blocking callers
+ * (`allowDownload = false`) never stall behind downloads and `close()` cancels in-flight calls
+ * cleanly before releasing native handles.
  */
 @SingleIn(AppScope::class)
 @ContributesBinding(AppScope::class, binding = binding<LlmEngine>())
@@ -222,12 +217,13 @@ class MlKitGenAiPromptLlmEngine internal constructor(
     logcat(LogPriority.DEBUG, tag = LOG_TAG) {
       "Gemini Nano generate started: promptChars=${prompt.length}, maxOutputTokens=$boundedMaxTokens"
     }
-    val result = loaded.withLease(
+    val result = loaded.lease.withLease(
       onClosed = { ce ->
         throw LlmTransientException("Gemini Nano client was closed during inference.", ce)
       },
     ) { client ->
       executeWithBudgetAndRetry(
+        loaded = loaded,
         client = client,
         rawPrompt = prompt,
         requestedMaxOutputTokens = boundedMaxTokens,
@@ -254,12 +250,12 @@ class MlKitGenAiPromptLlmEngine internal constructor(
     logcat(LogPriority.DEBUG, tag = LOG_TAG) {
       "Gemini Nano structured Ask started: promptChars=${prompt.length}, maxOutputTokens=$boundedMaxTokens"
     }
-    val outcome = loaded.withLease(
+    val outcome = loaded.lease.withLease(
       onClosed = { ce ->
         throw LlmTransientException("Gemini Nano client was closed during inference.", ce)
       },
     ) { client ->
-      if (!isStructuredOutputAvailable(client)) {
+      if (!isStructuredOutputAvailable(loaded, client)) {
         logcat(LogPriority.DEBUG, tag = LOG_TAG) {
           "Structured output not available on ${loaded.modelName}; falling back to JSON prompt"
         }
@@ -267,6 +263,7 @@ class MlKitGenAiPromptLlmEngine internal constructor(
       }
       when (
         val execution = executeWithBudgetAndRetry(
+          loaded = loaded,
           client = client,
           rawPrompt = prompt,
           requestedMaxOutputTokens = boundedMaxTokens,
@@ -277,12 +274,18 @@ class MlKitGenAiPromptLlmEngine internal constructor(
         )
       ) {
         is BudgetedExecutionResult.FallbackBeforeInference -> {
+          if (execution.errorCode == GenAiException.ErrorCode.FEATURE_NOT_FOUND) {
+            loaded.structuredOutputSupported.set(false)
+          }
           logcat(LogPriority.WARN, tag = LOG_TAG) {
             "Structured output unsupported during token budgeting (errorCode=${execution.errorCode})"
           }
           StructuredAskResult.Unsupported
         }
         is BudgetedExecutionResult.FallbackDuringInference -> {
+          if (execution.errorCode == GenAiException.ErrorCode.FEATURE_NOT_FOUND) {
+            loaded.structuredOutputSupported.set(false)
+          }
           logcat(LogPriority.WARN, tag = LOG_TAG) {
             "Structured output failed during inference (errorCode=${execution.errorCode})"
           }
@@ -325,55 +328,25 @@ class MlKitGenAiPromptLlmEngine internal constructor(
     }
   }
 
-  private class LoadedClient(val client: PromptModelClient, val modelName: String) {
-    private val closeSignal = Job()
-    private val drainJob = SupervisorJob()
-
-    init {
-      drainJob.invokeOnCompletion { client.closeQuietly() }
-    }
-
-    suspend fun <T> withLease(
-      onClosed: (CancellationException) -> Nothing,
-      block: suspend (PromptModelClient) -> T,
-    ): T {
-      val lease = Job(parent = drainJob)
-      return try {
-        if (closeSignal.isCancelled) {
-          onClosed(CancellationException("Gemini Nano client was closed."))
-        }
-        coroutineScope {
-          val scopeJob = coroutineContext.job
-          val closeHandle = closeSignal.invokeOnCompletion { cause ->
-            if (cause != null) {
-              scopeJob.cancel(
-                cause as? CancellationException
-                  ?: CancellationException("Gemini Nano client was closed.", cause),
-              )
-            }
-          }
-          try {
-            ensureActive()
-            val result = block(client)
-            ensureActive()
-            result
-          } finally {
-            closeHandle.dispose()
-          }
-        }
-      } catch (ce: CancellationException) {
-        if (coroutineContext.isActive && closeSignal.isCancelled) {
-          onClosed(ce)
-        }
-        throw ce
-      } finally {
-        lease.complete()
+  private fun evictLoadedClient(loaded: LoadedClient) {
+    val current = state.get()
+    if (current is ClientState.Ready && current.loaded === loaded) {
+      if (state.compareAndSet(current, ClientState.Empty)) {
+        loaded.close()
       }
     }
+  }
+
+  private class LoadedClient(client: PromptModelClient, val modelName: String) {
+    val structuredOutputSupported = AtomicReference<Boolean?>(null)
+    val tokenLimit = AtomicReference<Int?>(null)
+    val lease = LeasedResource(
+      resource = client,
+      closedMessage = "Gemini Nano client was closed.",
+    )
 
     fun close() {
-      closeSignal.cancel()
-      drainJob.complete()
+      lease.close()
     }
   }
 
@@ -533,15 +506,19 @@ class MlKitGenAiPromptLlmEngine internal constructor(
     }
   }
 
-  private suspend fun isStructuredOutputAvailable(client: PromptModelClient): Boolean = try {
-    client.isStructuredOutputSupported()
-  } catch (ce: CancellationException) {
-    throw ce
-  } catch (e: GenAiException) {
-    throw translateGenerationGenAiException(e)
-  } catch (e: RemoteException) {
-    logcat(LogPriority.WARN, tag = LOG_TAG) { "Gemini Nano structured output probe failed: ${e.asLog()}" }
-    throw LlmTransientException("Android AICore connection interrupted.", e)
+  private suspend fun isStructuredOutputAvailable(loaded: LoadedClient, client: PromptModelClient): Boolean {
+    loaded.structuredOutputSupported.get()?.let { return it }
+    return try {
+      client.isStructuredOutputSupported().also { loaded.structuredOutputSupported.set(it) }
+    } catch (ce: CancellationException) {
+      throw ce
+    } catch (e: GenAiException) {
+      throw translateGenerationGenAiException(e)
+    } catch (e: RemoteException) {
+      evictLoadedClient(loaded)
+      logcat(LogPriority.WARN, tag = LOG_TAG) { "Gemini Nano structured output probe failed: ${e.asLog()}" }
+      throw LlmTransientException("Android AICore connection interrupted.", e)
+    }
   }
 
   private sealed interface BudgetedExecutionResult<out T> {
@@ -556,6 +533,7 @@ class MlKitGenAiPromptLlmEngine internal constructor(
   }
 
   private suspend fun <T> executeWithBudgetAndRetry(
+    loaded: LoadedClient,
     client: PromptModelClient,
     rawPrompt: String,
     requestedMaxOutputTokens: Int,
@@ -565,6 +543,7 @@ class MlKitGenAiPromptLlmEngine internal constructor(
     fallbackErrorCodes: Set<Int> = emptySet(),
   ): BudgetedExecutionResult<T> {
     val budgetResult = trimToTokenBudget(
+      loaded = loaded,
       client = client,
       rawPrompt = rawPrompt,
       requestedMaxOutputTokens = requestedMaxOutputTokens,
@@ -610,6 +589,7 @@ class MlKitGenAiPromptLlmEngine internal constructor(
           else -> throw translateGenerationGenAiException(e)
         }
       } catch (e: RemoteException) {
+        evictLoadedClient(loaded)
         logcat(LogPriority.WARN, tag = LOG_TAG) { "Gemini Nano $operationLabel RemoteException: ${e.asLog()}" }
         throw LlmTransientException("Android AICore connection interrupted.", e)
       }
@@ -617,21 +597,28 @@ class MlKitGenAiPromptLlmEngine internal constructor(
   }
 
   private suspend fun trimToTokenBudget(
+    loaded: LoadedClient,
     client: PromptModelClient,
     rawPrompt: String,
     requestedMaxOutputTokens: Int,
     countTokensFn: suspend (PromptModelClient, String, Int) -> Int,
     fallbackErrorCodes: Set<Int>,
   ): BudgetResult {
-    val rawLimit = try {
-      client.getTokenLimit()
+    val rawLimit = loaded.tokenLimit.get() ?: try {
+      val fetched = client.getTokenLimit()
+      loaded.tokenLimit.set(fetched)
+      fetched
     } catch (e: GenAiException) {
       when (e.errorCode) {
-        GenAiException.ErrorCode.NOT_SUPPORTED -> Int.MAX_VALUE
+        GenAiException.ErrorCode.NOT_SUPPORTED -> {
+          loaded.tokenLimit.set(Int.MAX_VALUE)
+          Int.MAX_VALUE
+        }
         in fallbackErrorCodes -> return BudgetResult.Fallback(e.errorCode)
         else -> throw translateGenerationGenAiException(e)
       }
     } catch (e: RemoteException) {
+      evictLoadedClient(loaded)
       throw LlmTransientException("Android AICore connection interrupted.", e)
     }
 
@@ -822,24 +809,5 @@ class MlKitGenAiPromptLlmEngine internal constructor(
         "$DEFAULT_MODEL_DISPLAY_NAME ($cleaned)"
       }
     }
-  }
-}
-
-internal fun truncateSurrogateSafe(text: String, maxChars: Int): String {
-  if (maxChars <= 0) return ""
-  if (text.length <= maxChars) return text
-  var end = maxChars
-  if (end > 0 && Character.isHighSurrogate(text[end - 1])) {
-    end -= 1
-  }
-  return text.substring(0, end).trimEnd()
-}
-
-@Suppress("TooGenericExceptionCaught")
-private fun AutoCloseable.closeQuietly() {
-  try {
-    close()
-  } catch (_: Throwable) {
-    // Best-effort resource cleanup.
   }
 }

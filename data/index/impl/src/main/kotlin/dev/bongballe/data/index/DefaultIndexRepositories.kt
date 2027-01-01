@@ -72,8 +72,7 @@ internal constructor(
       val allowedIds = resolveDossierDocumentIds(dossierId)
       if (allowedIds != null && allowedIds.isEmpty()) return@withContext emptyList()
 
-      val docsById = store.getAllDocuments()
-        .map { it.metadata }
+      val docsById = store.getAllDocumentMetadata()
         .filter { !it.isTrashed && (allowedIds == null || it.id in allowedIds) }
         .associateBy { it.id }
       if (docsById.isEmpty()) return@withContext emptyList()
@@ -121,9 +120,9 @@ internal constructor(
       val allowedIds = resolveDossierDocumentIds(dossierId)
       if (allowedIds != null && allowedIds.isEmpty()) return@withContext emptyList()
 
-      val docsById = store.getAllDocuments()
-        .filter { !it.metadata.isTrashed && (allowedIds == null || it.metadata.id in allowedIds) }
-        .associateBy { it.metadata.id }
+      val docsById = store.getAllDocumentMetadata()
+        .filter { !it.isTrashed && (allowedIds == null || it.id in allowedIds) }
+        .associateBy { it.id }
       if (docsById.isEmpty()) return@withContext emptyList()
 
       val oversampleK = maxOf(limit * HNSW_OVERSAMPLE_FACTOR, MIN_HNSW_CANDIDATES)
@@ -132,7 +131,8 @@ internal constructor(
       } else {
         oversampleK
       }
-      val keywordBestByDoc = rankKeywordCandidates(trimmed, docsById, oversampleK, allowedIds)
+      val queryTerms = Bm25Scorer.extractQueryTerms(trimmed)
+      val keywordBestByDoc = rankKeywordCandidates(trimmed, queryTerms, docsById, oversampleK, allowedIds, minScore)
 
       val fingerprint = store.readFingerprint()
       val vectorBestByDoc: Map<DocumentId, RankedCandidate>
@@ -172,6 +172,7 @@ internal constructor(
 
       val hits = fuseWithRrf(
         docsById = docsById,
+        queryTerms = queryTerms,
         keywordRanked = keywordBestByDoc,
         vectorRanked = vectorBestByDoc,
         vectorRan = vectorRan,
@@ -197,19 +198,20 @@ internal constructor(
 
   private fun rankKeywordCandidates(
     query: String,
-    docsById: Map<DocumentId, IndexedDocument>,
+    terms: List<String>,
+    docsById: Map<DocumentId, DocumentMetadata>,
     oversampleK: Int,
     allowedDocIds: Set<DocumentId>?,
+    minScore: Float,
   ): Map<DocumentId, RankedCandidate> {
-    val terms = Bm25Scorer.extractQueryTerms(query)
     if (terms.isEmpty()) return emptyMap()
 
     val filenameMatchedIds = docsById.values
       .filter { doc ->
-        val lowerName = doc.metadata.displayName.lowercase(Locale.ROOT)
+        val lowerName = doc.displayName.lowercase(Locale.ROOT)
         terms.any { term -> term in lowerName }
       }
-      .map { it.metadata.id }
+      .map { it.id }
       .toSet()
 
     val candidateChunks = store.findKeywordCandidateChunks(
@@ -221,15 +223,16 @@ internal constructor(
     if (candidateChunks.isEmpty()) return emptyMap()
 
     val bm25Input = candidateChunks.map { chunk ->
-      val name = docsById[chunk.documentId]?.metadata?.displayName.orEmpty()
+      val name = docsById[chunk.documentId]?.displayName.orEmpty()
       "$name ${chunk.text}"
     }
     val totalCorpusChunks = store.totalChunkCount().coerceAtLeast(candidateChunks.size.toLong()).toInt()
     val scores = Bm25Scorer.scoreNormalized(query, bm25Input, totalCorpusDocs = totalCorpusChunks)
+    val keywordThreshold = minOf(MIN_KEYWORD_BM25, minScore)
     val bestByDoc = HashMap<DocumentId, Pair<ChunkText, Float>>()
     candidateChunks.forEachIndexed { index, chunk ->
       val score = scores[index]
-      if (score >= MIN_KEYWORD_BM25) {
+      if (score > 0f && score >= keywordThreshold) {
         val docId = chunk.documentId
         val prev = bestByDoc[docId]
         if (prev == null || score > prev.second) {
@@ -253,18 +256,18 @@ internal constructor(
 
   private suspend fun rankVectorCandidates(
     query: String,
-    docsById: Map<DocumentId, IndexedDocument>,
+    docsById: Map<DocumentId, DocumentMetadata>,
     oversampleK: Int,
   ): Map<DocumentId, RankedCandidate> {
     val queryVector = embedder.embed(query, EmbeddingTask.RETRIEVAL_QUERY)
     val rawCandidates = store.nearestChunks(queryVector, oversampleK)
-    val bestByDoc = HashMap<DocumentId, Pair<IndexedChunk, Float>>()
-    for ((indexedChunk, rawCosine) in rawCandidates) {
-      val docId = indexedChunk.chunk.documentId
+    val bestByDoc = HashMap<DocumentId, Pair<ChunkText, Float>>()
+    for ((chunkText, rawCosine) in rawCandidates) {
+      val docId = chunkText.documentId
       if (docId in docsById && rawCosine >= MIN_VECTOR_COSINE) {
         val prev = bestByDoc[docId]
         if (prev == null || rawCosine > prev.second) {
-          bestByDoc[docId] = indexedChunk to rawCosine
+          bestByDoc[docId] = chunkText to rawCosine
         }
       }
     }
@@ -273,8 +276,8 @@ internal constructor(
       .mapIndexed { idx, entry ->
         entry.key to RankedCandidate(
           rank = idx + 1,
-          pageNumber = entry.value.first.chunk.pageNumber,
-          text = entry.value.first.chunk.text,
+          pageNumber = entry.value.first.pageNumber,
+          text = entry.value.first.text,
           score = entry.value.second,
         )
       }
@@ -282,7 +285,8 @@ internal constructor(
   }
 
   private fun fuseWithRrf(
-    docsById: Map<DocumentId, IndexedDocument>,
+    docsById: Map<DocumentId, DocumentMetadata>,
+    queryTerms: List<String>,
     keywordRanked: Map<DocumentId, RankedCandidate>,
     vectorRanked: Map<DocumentId, RankedCandidate>,
     vectorRan: Boolean,
@@ -314,14 +318,14 @@ internal constructor(
           else -> return@mapNotNull null
         }
         SearchHit(
-          documentId = doc.metadata.id,
-          displayName = doc.metadata.displayName,
+          documentId = doc.id,
+          displayName = doc.displayName,
           pageNumber = snippetSource.pageNumber,
-          snippet = snippetSource.text.take(MAX_SNIPPET_CHARS),
+          snippet = buildCenteredSnippet(snippetSource.text, queryTerms, MAX_SNIPPET_CHARS),
           score = normalizedScore,
           semanticScore = vec?.score ?: 0f,
           keywordScore = kw?.score ?: 0f,
-          documentType = doc.metadata.type,
+          documentType = doc.type,
         )
       }
     }.sortedWith(
@@ -329,6 +333,70 @@ internal constructor(
         .thenByDescending { it.semanticScore + it.keywordScore },
     ).take(limit)
   }
+
+  private fun buildCenteredSnippet(text: String, queryTerms: List<String>, maxChars: Int): String {
+    if (text.length <= maxChars) return text
+    val lower = text.lowercase(Locale.ROOT)
+    var bestStart = -1
+    var bestLength = 0
+    for (term in queryTerms) {
+      val idx = lower.indexOf(term)
+      if (idx >= 0 && (bestStart == -1 || idx < bestStart)) {
+        bestStart = idx
+        bestLength = term.length
+      }
+    }
+    if (bestStart < 0) {
+      val budget = (maxChars - 1).coerceAtLeast(1)
+      var end = budget.coerceAtMost(text.length)
+      val prevSpace = text.lastIndexOf(' ', end)
+      if (prevSpace > end / 2) end = prevSpace
+      end = snapBeforeSplitSurrogate(text, end)
+      return text.substring(0, end).trimEnd() + "…"
+    }
+
+    val matchEnd = (bestStart + bestLength).coerceAtMost(text.length)
+    val budget = (maxChars - 2).coerceAtLeast(1)
+    val center = (bestStart + matchEnd) / 2
+    var start = (center - budget / 2).coerceAtLeast(0)
+    var end = (start + budget).coerceAtMost(text.length)
+    if (end == text.length) {
+      start = (end - budget).coerceAtLeast(0)
+    }
+    if (start > 0) {
+      val nextSpace = text.indexOf(' ', start)
+      if (nextSpace in start until bestStart) start = nextSpace + 1
+      start = snapAfterSplitSurrogate(text, start)
+    }
+    if (end < text.length) {
+      val prevSpace = text.lastIndexOf(' ', end)
+      if (prevSpace > matchEnd) end = prevSpace
+      end = snapBeforeSplitSurrogate(text, end)
+    }
+    val prefix = if (start > 0) "…" else ""
+    val suffix = if (end < text.length) "…" else ""
+    return prefix + text.substring(start, end).trim() + suffix
+  }
+
+  private fun snapAfterSplitSurrogate(text: String, index: Int): Int =
+    if (index in 1 until text.length &&
+      Character.isLowSurrogate(text[index]) &&
+      Character.isHighSurrogate(text[index - 1])
+    ) {
+      index + 1
+    } else {
+      index
+    }
+
+  private fun snapBeforeSplitSurrogate(text: String, index: Int): Int =
+    if (index in 1 until text.length &&
+      Character.isLowSurrogate(text[index]) &&
+      Character.isHighSurrogate(text[index - 1])
+    ) {
+      index - 1
+    } else {
+      index
+    }
 
   @OptIn(ExperimentalCoroutinesApi::class)
   override fun observeSearchDiscovery(maxSuggestions: Int): Flow<SearchDiscoverySnapshot> =
@@ -428,7 +496,7 @@ internal constructor(
     const val RRF_K = 60
     const val MIN_KEYWORD_BM25 = 0.15f
     const val MIN_VECTOR_COSINE = 0.20f
-    const val MAX_SNIPPET_CHARS = 220
+    const val MAX_SNIPPET_CHARS = 600
     const val MAX_DISCOVERY_SAMPLE_IMAGES = 20
     const val MAX_DISCOVERY_SAMPLE_TEXT_DOCS = 20
     const val DISCOVERY_CHUNKS_PER_DOC = 2
@@ -445,7 +513,6 @@ internal fun duplicateInsightId(group: DuplicateGroup): InsightId {
 class DefaultCleanupRepository
 internal constructor(
   private val store: IndexStore,
-  private val duplicateDetector: DuplicateDetector,
   private val ioContext: CoroutineContext,
 ) : CleanupRepository {
 
@@ -455,23 +522,8 @@ internal constructor(
     @WithDispatcherType(DispatcherType.IO) ioContext: CoroutineContext,
   ) : this(
     store = storeHolder.store,
-    duplicateDetector = DuplicateDetector(),
     ioContext = ioContext,
   )
-
-  override suspend fun findDuplicates(): List<DuplicateGroup> =
-    withContext(ioContext) {
-      val hiddenIds = store.getAllInsights()
-        .asSequence()
-        .filter {
-          it is Insight.Duplicate &&
-            (it.status == InsightStatus.DISMISSED || it.status == InsightStatus.DONE)
-        }
-        .map { it.id }
-        .toSet()
-      duplicateDetector.detect(store.getAllDocuments())
-        .filter { duplicateInsightId(it) !in hiddenIds }
-    }
 
   override suspend fun findLargeAndStaleFiles(
     nowEpochMillis: Long,
@@ -486,9 +538,6 @@ internal constructor(
         .sortedByDescending { it.sizeBytes }
         .toList()
     }
-
-  override suspend fun totalReclaimableBytes(): Long =
-    findDuplicates().sumOf { it.reclaimableBytes }
 }
 
 @ContributesBinding(AppScope::class)
@@ -612,12 +661,16 @@ internal constructor(
         val sources = orderedIds.mapNotNull { existingById[it] }
         require(sources.size == orderedIds.size) { "Could not find all dossiers to merge." }
         val combinedDocs = sources.flatMap { it.documentIds }.distinctBy { it.relativePath }
+        val combinedDocSet = combinedDocs.toSet()
+        val remainingExclusions = sources.flatMapTo(mutableSetOf()) { it.excludedDocumentIds } - combinedDocSet
         val merged = Dossier(
           id = sources.first().id,
           name = targetName.trim(),
           documentIds = combinedDocs,
           isPinned = sources.any { it.isPinned },
           isUserRenamed = true,
+          isUserEdited = true,
+          excludedDocumentIds = remainingExclusions,
         )
         mergedResult = merged
         existing.filter { it.id !in idSet } + merged
@@ -656,9 +709,16 @@ internal constructor(
       var added = false
       store.updateDossiers { existing ->
         existing.map { dossier ->
-          if (dossier.id == dossierId && dossier.documentIds.none { it == documentId }) {
-            added = true
-            dossier.copy(documentIds = dossier.documentIds + documentId)
+          if (dossier.id == dossierId &&
+            (dossier.documentIds.none { it == documentId } || documentId in dossier.excludedDocumentIds)
+          ) {
+            added = dossier.documentIds.none { it == documentId }
+            val nextDocs = if (added) dossier.documentIds + documentId else dossier.documentIds
+            dossier.copy(
+              documentIds = nextDocs,
+              isUserEdited = true,
+              excludedDocumentIds = dossier.excludedDocumentIds - documentId,
+            )
           } else {
             dossier
           }
@@ -683,7 +743,11 @@ internal constructor(
               removedDossier = true
               null
             } else {
-              dossier.copy(documentIds = remaining)
+              dossier.copy(
+                documentIds = remaining,
+                isUserEdited = true,
+                excludedDocumentIds = dossier.excludedDocumentIds + documentId,
+              )
             }
           }
         }
@@ -699,18 +763,21 @@ internal constructor(
     maxDocs: Int,
     maxCharsPerDoc: Int,
   ): DossierLabelContext = withContext(ioContext) {
+    val limitedIds = documentIds.take(maxDocs.coerceAtLeast(0))
+    if (limitedIds.isEmpty()) return@withContext DossierLabelContext(emptyList(), emptyList())
+    val idSet = limitedIds.toSet()
+    val metaById = store.getDocumentMetadataByIds(idSet)
+    val leadingById = store.getLeadingChunkTextsForDocuments(idSet, maxChunksPerDoc = 2)
+    val maxChars = maxCharsPerDoc.coerceAtLeast(0)
     val titles = mutableListOf<String>()
     val excerpts = mutableListOf<String>()
-    for (docId in documentIds.take(maxDocs.coerceAtLeast(0))) {
-      val doc = store.getDocument(docId)
-      val title = doc?.metadata?.displayName ?: docId.relativePath.substringAfterLast('/')
+    for (docId in limitedIds) {
+      val title = metaById[docId]?.displayName ?: docId.relativePath.substringAfterLast('/')
       if (title.isNotBlank()) titles.add(title)
-      val excerpt = store.getChunksForDocument(docId)
-        .asSequence()
-        .sortedWith(compareBy({ it.chunk.pageNumber }, { it.chunk.chunkIndex }))
-        .map { it.chunk.text.trim() }
-        .firstOrNull { it.isNotEmpty() }
-        ?.take(maxCharsPerDoc.coerceAtLeast(0))
+      val excerpt = leadingById[docId]
+        ?.firstOrNull { it.isNotBlank() }
+        ?.trim()
+        ?.take(maxChars)
       if (!excerpt.isNullOrBlank()) excerpts.add(excerpt)
     }
     DossierLabelContext(documentTitles = titles, excerpts = excerpts)

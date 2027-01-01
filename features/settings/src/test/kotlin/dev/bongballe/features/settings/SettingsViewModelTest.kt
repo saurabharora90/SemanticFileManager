@@ -547,8 +547,6 @@ class SettingsViewModelTest {
 
     override suspend fun checkStatus(): EmbedderStatus = onCheckStatus()
 
-    override suspend fun isAvailable(): Boolean = true
-
     override suspend fun embed(text: String, task: EmbeddingTask, title: String?): FloatArray = FloatArray(0)
   }
 

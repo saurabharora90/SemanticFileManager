@@ -3,7 +3,6 @@ package dev.bongballe.data.index
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.Dossier
-import dev.bongballe.libs.model.DuplicateGroup
 import dev.bongballe.libs.model.Insight
 import dev.bongballe.libs.model.InsightId
 import dev.bongballe.libs.model.InsightStatus
@@ -42,15 +41,11 @@ interface SearchRepository {
 }
 
 interface CleanupRepository {
-  suspend fun findDuplicates(): List<DuplicateGroup>
-
   suspend fun findLargeAndStaleFiles(
     nowEpochMillis: Long = System.currentTimeMillis(),
     minSizeBytes: Long = DEFAULT_LARGE_FILE_BYTES,
     staleDurationMillis: Long = DEFAULT_STALE_DURATION_MILLIS,
   ): List<DocumentMetadata>
-
-  suspend fun totalReclaimableBytes(): Long
 
   companion object {
     const val DEFAULT_LARGE_FILE_BYTES = 10L * 1024L * 1024L

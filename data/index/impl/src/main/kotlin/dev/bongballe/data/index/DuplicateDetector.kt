@@ -7,6 +7,7 @@ import dev.bongballe.libs.model.DocumentType
 import dev.bongballe.libs.model.DuplicateGroup
 import dev.bongballe.libs.model.DuplicateKind
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Detects exact duplicates (SHA-256), perceptual image duplicates (`dHash` keeping highest
@@ -80,27 +81,53 @@ internal class DuplicateDetector {
           .thenByDescending { it.representative.metadata.lastModifiedEpochMillis }
           .thenBy { it.representative.metadata.id.relativePath },
       )
-    val visited = mutableSetOf<Int>()
+    if (candidates.size < 2) return
+
+    // 9 disjoint bands (8x7 + 1x8 = 64 bits) guarantee by pigeonhole principle that any pair with
+    // Hamming distance <= MAX_DHASH_DISTANCE (8) collides in at least one band.
+    val bandTables = Array(DHASH_BAND_COUNT) { HashMap<Int, MutableList<Int>>() }
+    for (idx in candidates.indices) {
+      val hash = candidates[idx].dHash ?: continue
+      for (band in 0 until DHASH_BAND_COUNT) {
+        bandTables[band].getOrPut(dHashBand(hash, band)) { mutableListOf() }.add(idx)
+      }
+    }
+
+    val visited = BooleanArray(candidates.size)
+    val seenStamp = IntArray(candidates.size)
+    var stamp = 0
+    val matches = mutableListOf<Int>()
     for (i in candidates.indices) {
       val seed = candidates[i]
       val seedHash = seed.dHash
-      if (seed.index !in visited && seedHash != null) {
-        val cluster = mutableListOf(seed)
-        visited.add(seed.index)
-        var maxDistance = 0
-        for (j in i + 1 until candidates.size) {
-          val other = candidates[j]
-          val otherHash = other.dHash
-          if (other.index !in visited && otherHash != null) {
-            val dist = DHashCalculator.hammingDistance(seedHash, otherHash)
-            if (dist <= MAX_DHASH_DISTANCE) {
-              cluster.add(other)
-              visited.add(other.index)
-              maxDistance = maxOf(maxDistance, dist)
+      if (!visited[i] && seedHash != null) {
+        visited[i] = true
+        stamp++
+        matches.clear()
+        for (band in 0 until DHASH_BAND_COUNT) {
+          val bucket = bandTables[band][dHashBand(seedHash, band)] ?: continue
+          for (j in bucket) {
+            if (j > i && !visited[j] && seenStamp[j] != stamp) {
+              seenStamp[j] = stamp
+              val otherHash = candidates[j].dHash ?: continue
+              if (DHashCalculator.hammingDistance(seedHash, otherHash) <= MAX_DHASH_DISTANCE) {
+                matches.add(j)
+              }
             }
           }
         }
-        if (cluster.size >= 2) {
+        if (matches.isNotEmpty()) {
+          matches.sort()
+          val cluster = ArrayList<ExactBucket>(matches.size + 1)
+          cluster.add(seed)
+          var maxDistance = 0
+          for (j in matches) {
+            val other = candidates[j]
+            val otherHash = other.dHash ?: continue
+            cluster.add(other)
+            visited[j] = true
+            maxDistance = maxOf(maxDistance, DHashCalculator.hammingDistance(seedHash, otherHash))
+          }
           val allMetas = cluster.flatMap { bucket -> bucket.members.map { it.metadata } }
           val keep = pickPreferredImageKeep(allMetas)
           val sim = (1f - maxDistance / 64f).coerceIn(0f, 1f)
@@ -110,6 +137,13 @@ internal class DuplicateDetector {
       }
     }
   }
+
+  private fun dHashBand(hash: Long, band: Int): Int =
+    if (band < 8) {
+      ((hash ushr (band * 7)) and 0x7FL).toInt()
+    } else {
+      ((hash ushr 56) and 0xFFL).toInt()
+    }
 
   private fun detectVersionChainClusters(
     buckets: List<ExactBucket>,
@@ -139,21 +173,39 @@ internal class DuplicateDetector {
   }
 
   private fun groupContentRelatedBuckets(candidates: List<ExactBucket>): List<List<ExactBucket>> {
-    val withVec = candidates.filter { it.documentVector != null }
-    if (withVec.size >= 2) {
-      val seed = withVec.sortedWith(
+    val groups = mutableListOf<List<ExactBucket>>()
+    val withVec = candidates
+      .filter { it.documentVector != null }
+      .sortedWith(
         compareByDescending<ExactBucket> { bucket -> bucket.members.maxOf { it.metadata.lastModifiedEpochMillis } }
           .thenBy { pathPriority(it.representative.metadata.id.relativePath) }
           .thenBy { it.representative.metadata.id.relativePath },
-      ).first()
+      )
+    val visited = BooleanArray(withVec.size)
+    for (i in withVec.indices) {
+      if (visited[i]) continue
+      val seed = withVec[i]
       val seedVec = requireNotNull(seed.documentVector)
-      val matched = withVec.filter { candidate ->
-        candidate === seed ||
-          VectorMath.cosineSimilarity(seedVec, requireNotNull(candidate.documentVector)) >= VERSION_CHAIN_MIN_COSINE
+      val matched = mutableListOf(seed)
+      visited[i] = true
+      for (j in i + 1 until withVec.size) {
+        if (visited[j]) continue
+        val other = withVec[j]
+        val otherVec = requireNotNull(other.documentVector)
+        if (VectorMath.cosineSimilarity(seedVec, otherVec) >= VERSION_CHAIN_MIN_COSINE) {
+          matched.add(other)
+          visited[j] = true
+        }
       }
-      return if (matched.size >= 2) listOf(matched) else emptyList()
+      if (matched.size >= 2) {
+        groups.add(matched)
+      }
     }
-    return groupBucketsBySharedFolder(candidates)
+    val withoutVec = candidates.filter { it.documentVector == null }
+    if (withoutVec.size >= 2) {
+      groups.addAll(groupBucketsBySharedFolder(withoutVec))
+    }
+    return groups
   }
 
   private fun groupBucketsBySharedFolder(candidates: List<ExactBucket>): List<List<ExactBucket>> {
@@ -189,40 +241,83 @@ internal class DuplicateDetector {
     groups: MutableList<DuplicateGroup>,
   ) {
     val candidates = buckets
-      .filter { it.index !in emitted && !it.isImage && it.documentVector != null }
+      .filter { it.index !in emitted && !it.isImage && it.documentVector != null && it.extractedNumbers.isNotEmpty() }
       .sortedWith(
         compareBy<ExactBucket> { pathPriority(it.representative.metadata.id.relativePath) }
           .thenByDescending { it.representative.metadata.lastModifiedEpochMillis }
           .thenByDescending { it.representative.metadata.sizeBytes }
           .thenBy { it.representative.metadata.id.relativePath },
       )
-    val visited = mutableSetOf<Int>()
+    if (candidates.size < 2) return
+
+    val invertedIndex = HashMap<String, MutableList<Int>>()
+    for (idx in candidates.indices) {
+      for (token in candidates[idx].extractedNumbers) {
+        invertedIndex.getOrPut(token) { mutableListOf() }.add(idx)
+      }
+    }
+
+    val visited = BooleanArray(candidates.size)
+    val overlapCounts = IntArray(candidates.size)
+    val touchedStamp = IntArray(candidates.size)
+    val touched = mutableListOf<Int>()
+    var stamp = 0
+
     for (i in candidates.indices) {
       val seed = candidates[i]
       val seedVec = seed.documentVector
-      if (seed.index !in visited && seedVec != null) {
-        val cluster = mutableListOf(seed)
-        visited.add(seed.index)
-        var minSim = 1.0f
-        for (j in i + 1 until candidates.size) {
-          val other = candidates[j]
-          val otherVec = other.documentVector
-          if (other.index !in visited && otherVec != null) {
-            val sim = VectorMath.cosineSimilarity(seedVec, otherVec)
-            if (sim >= NEAR_DUPLICATE_COSINE_THRESHOLD &&
-              numbersAndMonthsMatch(seed.extractedNumbers, other.extractedNumbers)
-            ) {
-              cluster.add(other)
-              visited.add(other.index)
-              minSim = minOf(minSim, sim)
+      if (!visited[i] && seedVec != null) {
+        val seedNums = seed.extractedNumbers
+        visited[i] = true
+        stamp++
+        touched.clear()
+
+        for (token in seedNums) {
+          val postings = invertedIndex[token] ?: continue
+          for (j in postings) {
+            if (j > i && !visited[j]) {
+              if (touchedStamp[j] != stamp) {
+                touchedStamp[j] = stamp
+                overlapCounts[j] = 1
+                touched.add(j)
+              } else {
+                overlapCounts[j]++
+              }
             }
           }
         }
-        if (cluster.size >= 2) {
-          val allMetas = cluster.flatMap { bucket -> bucket.members.map { it.metadata } }
-          val keep = pickPreferredKeep(allMetas)
-          groups.add(DuplicateGroup(DuplicateKind.NEAR, keep.id, allMetas, similarity = minSim.coerceIn(0f, 1f)))
-          cluster.forEach { emitted.add(it.index) }
+        if (touched.isNotEmpty()) {
+          touched.sort()
+          val cluster = mutableListOf(seed)
+          var minSim = 1.0f
+          for (j in touched) {
+            val other = candidates[j]
+            val otherNums = other.extractedNumbers
+            val minCount = minOf(seedNums.size, otherNums.size)
+            val maxCount = maxOf(seedNums.size, otherNums.size)
+            val overlap = overlapCounts[j]
+            val union = seedNums.size + otherNums.size - overlap
+            val otherVec = other.documentVector
+            if (
+              otherVec != null &&
+              minCount.toFloat() >= NEAR_DUPLICATE_JACCARD_THRESHOLD * maxCount.toFloat() &&
+              union > 0 &&
+              overlap.toFloat() / union.toFloat() >= NEAR_DUPLICATE_JACCARD_THRESHOLD
+            ) {
+              val sim = VectorMath.cosineSimilarity(seedVec, otherVec)
+              if (sim >= NEAR_DUPLICATE_COSINE_THRESHOLD) {
+                cluster.add(other)
+                visited[j] = true
+                minSim = minOf(minSim, sim)
+              }
+            }
+          }
+          if (cluster.size >= 2) {
+            val allMetas = cluster.flatMap { bucket -> bucket.members.map { it.metadata } }
+            val keep = pickPreferredKeep(allMetas)
+            groups.add(DuplicateGroup(DuplicateKind.NEAR, keep.id, allMetas, similarity = minSim.coerceIn(0f, 1f)))
+            cluster.forEach { emitted.add(it.index) }
+          }
         }
       }
     }
@@ -285,19 +380,23 @@ internal class DuplicateDetector {
     const val MAX_DHASH_DISTANCE = 8
     const val NEAR_DUPLICATE_COSINE_THRESHOLD = 0.94f
     const val VERSION_CHAIN_MIN_COSINE = 0.70f
+    private const val NEAR_DUPLICATE_JACCARD_THRESHOLD = 0.85f
+    private const val DHASH_BAND_COUNT = 9
     private const val MIN_VERSION_BASE_LEN = 4
 
     private val VERSION_SUFFIX_REGEX = Regex(
       "(?i)(?:[\\s_-]*(?:\\(\\d+\\)|copy(?:\\s*\\d+)?|final(?:\\s*v?\\d+)?|draft(?:\\s*\\d+)?|" +
         "v\\d+(?:\\.\\d+)?|rev\\d+|signed|updated))+$",
     )
+    private val VERSION_SEPARATOR_REGEX = Regex("[\\s_-]+")
     private val NUMBER_REGEX = Regex("\\b\\d+(?:[.,]\\d+)*\\b")
     private val WORD_TOKEN_REGEX = Regex("[\\p{L}]{3,}")
+    private val monthTokenCache = ConcurrentHashMap<String, Set<String>>()
 
     fun normalizeVersionBaseName(displayName: String): String {
       val stem = displayName.substringBeforeLast('.').lowercase(Locale.ROOT).trim()
       val stripped = VERSION_SUFFIX_REGEX.replace(stem, "").trim()
-      return stripped.replace(Regex("[\\s_-]+"), " ")
+      return stripped.replace(VERSION_SEPARATOR_REGEX, " ")
     }
 
     /**
@@ -312,7 +411,7 @@ internal class DuplicateDetector {
       for (match in NUMBER_REGEX.findAll(text)) {
         result.add(match.value.replace(",", ""))
       }
-      val monthTokens = buildMonthTokens(locale)
+      val monthTokens = monthTokenCache.computeIfAbsent(locale.toLanguageTag()) { buildMonthTokens(locale) }
       for (match in WORD_TOKEN_REGEX.findAll(text)) {
         val token = match.value.lowercase(Locale.ROOT)
         if (token in monthTokens) {
@@ -346,9 +445,14 @@ internal class DuplicateDetector {
 
     fun numbersAndMonthsMatch(a: Set<String>, b: Set<String>): Boolean {
       if (a.isEmpty() || b.isEmpty()) return false
-      val intersection = (a intersect b).size.toFloat()
-      val union = (a union b).size.toFloat()
-      return (intersection / union) >= 0.85f
+      val (small, large) = if (a.size <= b.size) a to b else b to a
+      if (small.size.toFloat() < NEAR_DUPLICATE_JACCARD_THRESHOLD * large.size.toFloat()) return false
+      var intersection = 0
+      for (token in small) {
+        if (token in large) intersection++
+      }
+      val union = small.size + large.size - intersection
+      return union > 0 && (intersection.toFloat() / union.toFloat()) >= NEAR_DUPLICATE_JACCARD_THRESHOLD
     }
   }
 }

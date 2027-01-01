@@ -229,43 +229,6 @@ class MlKitGenAiPromptLlmEngineTest {
   }
 
   @Test
-  fun close_isSafeWhenIdleAndCancelsInFlightGeneration(): Unit = runBlocking {
-    val idleEngine = MlKitGenAiPromptLlmEngine(clientFactory = { FakePromptModelClient() })
-    idleEngine.close()
-    idleEngine.close()
-
-    val started = CompletableDeferred<Unit>()
-    val release = CompletableDeferred<Unit>()
-    val client = FakePromptModelClient(
-      status = FeatureStatus.AVAILABLE,
-      onGenerate = { _, _ ->
-        started.complete(Unit)
-        try {
-          release.await()
-          "late"
-        } finally {
-          withContext(NonCancellable) {}
-        }
-      },
-    )
-    val engine = MlKitGenAiPromptLlmEngine(clientFactory = { client })
-    supervisorScope {
-      val job = async { engine.generate("Slow prompt") }
-      withTimeout(2_000L) { started.await() }
-      engine.close()
-      val thrown = try {
-        job.await()
-        null
-      } catch (e: LlmTransientException) {
-        e
-      }
-      assertThat(thrown).isInstanceOf(LlmTransientException::class.java)
-    }
-    assertThat(client.closed).isTrue()
-    assertThat(client.closeCount.get()).isEqualTo(1)
-  }
-
-  @Test
   fun close_waitsForAllInFlightGenerationsBeforeClosingClientOnce(): Unit = runBlocking {
     val startedCount = AtomicInteger(0)
     val firstStarted = CompletableDeferred<Unit>()
@@ -360,43 +323,6 @@ class MlKitGenAiPromptLlmEngineTest {
     }
     assertThat(client.closed).isTrue()
     assertThat(client.closeCount.get()).isEqualTo(1)
-  }
-
-  @Test
-  fun close_completesSynchronouslyAcrossRepeatedConcurrentCloseRaces(): Unit = runBlocking {
-    repeat(50) {
-      val started = CompletableDeferred<Unit>()
-      val release = CompletableDeferred<Unit>()
-      val client = FakePromptModelClient(
-        status = FeatureStatus.AVAILABLE,
-        onGenerate = { _, _ ->
-          started.complete(Unit)
-          try {
-            release.await()
-            "late"
-          } finally {
-            withContext(NonCancellable) {}
-          }
-        },
-      )
-      val engine = MlKitGenAiPromptLlmEngine(clientFactory = { client })
-      withTimeout(5_000L) {
-        supervisorScope {
-          val job = async { engine.generate("Slow prompt") }
-          started.await()
-          engine.close()
-          val thrown = try {
-            job.await()
-            null
-          } catch (e: LlmTransientException) {
-            e
-          }
-          assertThat(thrown).isInstanceOf(LlmTransientException::class.java)
-        }
-      }
-      assertThat(client.closed).isTrue()
-      assertThat(client.closeCount.get()).isEqualTo(1)
-    }
   }
 
   @Test

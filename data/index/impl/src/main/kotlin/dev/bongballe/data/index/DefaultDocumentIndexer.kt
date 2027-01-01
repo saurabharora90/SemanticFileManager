@@ -272,6 +272,7 @@ internal constructor(
         insightVersion = CURRENT_INSIGHT_VERSION,
       )
       val cleared = existingFingerprint != null && existingFingerprint.requiresReindexComparedTo(targetFingerprint)
+      val resumeIncomplete = existingFingerprint != null && !existingFingerprint.isComplete
       val needsDossierRefresh =
         existingFingerprint != null && existingFingerprint.requiresDossierRefreshComparedTo(targetFingerprint)
       val needsInsightRefresh =
@@ -293,33 +294,33 @@ internal constructor(
       val scannedById = scanned.associateBy { it.id }
       val sizeCounts = scanned.groupingBy { it.sizeBytes }.eachCount()
 
-      val existingDocs = store.getAllDocuments()
-      val removedIds = existingDocs.map { it.metadata.id }.filter { it !in scannedById }
-      removedIds.forEach {
+      val existingMetaList = store.getAllDocumentMetadata()
+      val removedIds = existingMetaList.map { it.id }.filter { it !in scannedById }
+      if (removedIds.isNotEmpty()) {
         coroutineContext.ensureActive()
-        store.removeDocument(it)
+        store.removeDocuments(removedIds)
       }
 
-      val existingById = existingDocs.associateBy { it.metadata.id }
+      val existingById = existingMetaList.associateBy { it.id }
       val toProcess = scanned
         .filter { candidate ->
           val current = existingById[candidate.id]
           current == null ||
-            current.metadata.sizeBytes != candidate.sizeBytes ||
-            current.metadata.lastModifiedEpochMillis != candidate.lastModifiedEpochMillis ||
+            current.sizeBytes != candidate.sizeBytes ||
+            current.lastModifiedEpochMillis != candidate.lastModifiedEpochMillis ||
             (
-              current.metadata.extractionStatus == ExtractionStatus.PENDING &&
+              current.extractionStatus == ExtractionStatus.PENDING &&
                 (syncMode == IndexSyncMode.FULL || !isDeferredCameraImage(candidate))
               ) ||
             (
               ocrEnabled &&
-                current.metadata.extractionStatus == ExtractionStatus.METADATA_ONLY &&
+                current.extractionStatus == ExtractionStatus.METADATA_ONLY &&
                 (candidate.type == DocumentType.IMAGE || candidate.type == DocumentType.PDF) &&
                 (syncMode == IndexSyncMode.FULL || !isDeferredCameraImage(candidate))
               ) ||
             (
               ocrEnabled &&
-                current.metadata.hasUnocredPages &&
+                current.hasUnocredPages &&
                 candidate.type == DocumentType.PDF
               )
         }
@@ -330,8 +331,9 @@ internal constructor(
       }
 
       val toProcessIds = toProcess.map { it.id }.toSet()
-      val backfilledCount = backfillCollidingSha256(scanned, existingById, sizeCounts, toProcessIds)
+      val backfilledCount = backfillCollidingSha256(scanned, existingById, sizeCounts, toProcessIds, syncMode)
       if (!cleared &&
+        !resumeIncomplete &&
         !needsDossierRefresh &&
         !needsInsightRefresh &&
         existingFingerprint != null &&
@@ -340,7 +342,7 @@ internal constructor(
         backfilledCount == 0
       ) {
         pruneExpiredDeadlinesIfNeeded(nowEpochMillis)
-        val counts = countDeferredDocuments(store.getAllDocuments())
+        val counts = countDeferredDocuments(existingMetaList)
         val completed = IndexProgress.Completed(
           indexedCount = 0,
           skippedCount = scanned.size,
@@ -350,6 +352,10 @@ internal constructor(
         )
         emitProgress(completed, onProgress)
         return completed
+      }
+
+      if (cleared || resumeIncomplete || existingFingerprint == null || toProcess.isNotEmpty()) {
+        store.writeFingerprint(targetFingerprint.copy(isComplete = false))
       }
 
       var processed = 0
@@ -395,7 +401,7 @@ internal constructor(
       }
 
       coroutineContext.ensureActive()
-      refreshInsightsAndDossiers(
+      val counts = refreshInsightsAndDossiers(
         nowEpochMillis = nowEpochMillis,
         removedIds = removedIds.toSet(),
         reindexedDeadlines = newDeadlinesByDoc,
@@ -403,7 +409,6 @@ internal constructor(
 
       coroutineContext.ensureActive()
       store.writeFingerprint(targetFingerprint)
-      val counts = countDeferredDocuments(store.getAllDocuments())
       val completed = IndexProgress.Completed(
         indexedCount = toProcess.size,
         skippedCount = (scanned.size - toProcess.size).coerceAtLeast(0),
@@ -514,27 +519,34 @@ internal constructor(
 
   private suspend fun backfillCollidingSha256(
     scanned: List<DocumentMetadata>,
-    existingById: Map<DocumentId, IndexedDocument>,
+    existingById: Map<DocumentId, DocumentMetadata>,
     sizeCounts: Map<Long, Int>,
     toProcessIds: Set<DocumentId>,
+    syncMode: IndexSyncMode,
   ): Int {
-    var updated = 0
+    val updates = LinkedHashMap<DocumentId, String>()
     for (candidate in scanned) {
       coroutineContext.ensureActive()
       val existing = existingById[candidate.id]
       if (candidate.id !in toProcessIds &&
         existing != null &&
-        existing.metadata.sha256 == null &&
+        existing.sha256 == null &&
+        !(
+          syncMode == IndexSyncMode.IMMEDIATE && existing.extractionStatus == ExtractionStatus.PENDING &&
+            isDeferredCameraImage(candidate)
+          ) &&
         shouldHashForDuplicateDetection(candidate, (sizeCounts[candidate.sizeBytes] ?: 0) >= 2)
       ) {
         val digest = computeSha256OrNull(candidate.id)
         if (digest != null) {
-          store.updateDocumentSha256(candidate.id, digest)
-          updated++
+          updates[candidate.id] = digest
         }
       }
     }
-    return updated
+    if (updates.isNotEmpty()) {
+      store.updateDocumentSha256Batch(updates)
+    }
+    return updates.size
   }
 
   private suspend fun indexSingleDocument(
@@ -778,15 +790,16 @@ internal constructor(
 
   private fun pruneExpiredDeadlinesIfNeeded(nowEpochMillis: Long) {
     val today = Instant.ofEpochMilli(nowEpochMillis).atZone(zoneIdProvider()).toLocalDate()
-    val existing = store.getAllInsights()
-    val filtered = existing.filter { insight ->
-      insight !is Insight.Deadline || isFutureOrTodayDeadline(insight.dueDateIso, today)
-    }
-    if (filtered.size != existing.size) {
-      store.replaceInsights(filtered)
-      logcat(LogPriority.INFO) {
-        "Pruned expired deadlines on no-op sync: removed=${existing.size - filtered.size}"
+    var removed = 0
+    store.updateInsights { existing ->
+      val filtered = existing.filter { insight ->
+        insight !is Insight.Deadline || isFutureOrTodayDeadline(insight.dueDateIso, today)
       }
+      removed = existing.size - filtered.size
+      filtered
+    }
+    if (removed > 0) {
+      logcat(LogPriority.INFO) { "Pruned expired deadlines on no-op sync: removed=$removed" }
     }
   }
 
@@ -794,82 +807,96 @@ internal constructor(
     nowEpochMillis: Long,
     removedIds: Set<DocumentId>,
     reindexedDeadlines: Map<DocumentId, List<Insight.Deadline>>,
-  ) {
+  ): Pair<Int, Int> {
     val today = Instant.ofEpochMilli(nowEpochMillis).atZone(zoneIdProvider()).toLocalDate()
     val allDocs = store.getAllDocuments()
     val activeDocIds = allDocs.map { it.metadata.id }.toSet()
-    val existingById = store.getAllInsights().associateBy { it.id }
+    val rawFreshDeadlines = reindexedDeadlines.values.flatten().distinctBy { it.id }
 
-    // Keep surviving future-or-today deadlines for untouched documents, drop stale/expired ones, add fresh ones.
-    val retainedDeadlines = existingById.values
-      .filterIsInstance<Insight.Deadline>()
-      .filter { deadline ->
-        val docId = deadline.documentIds.firstOrNull()
-        docId != null &&
-          docId in activeDocIds &&
-          docId !in removedIds &&
-          docId !in reindexedDeadlines &&
-          isFutureOrTodayDeadline(deadline.dueDateIso, today)
-      }
-    val freshDeadlines = reindexedDeadlines.values.flatten().distinctBy { it.id }.map { fresh ->
-      val prev = existingById[fresh.id]
-      if (prev != null) {
-        fresh.copy(status = prev.status, notifiedAtEpochMillis = prev.notifiedAtEpochMillis)
-      } else {
-        fresh
-      }
-    }
-
-    // Recompute duplicate and storage savings insights from the current corpus, pruning stale ones.
+    // Compute CPU-heavy duplicate groups and stale docs outside the write transaction.
     val duplicateGroups = duplicateDetector.detect(allDocs)
-    val duplicateInsights = duplicateGroups.map { group ->
-      val id = duplicateInsightId(group)
-      val prev = existingById[id]
-      Insight.Duplicate(
-        id = id,
-        status = prev?.status ?: InsightStatus.NEW,
-        createdAtEpochMillis = prev?.createdAtEpochMillis ?: nowEpochMillis,
-        notifiedAtEpochMillis = prev?.notifiedAtEpochMillis,
-        group = group,
-      )
-    }
-    val activeDuplicateInsights = duplicateInsights.filter {
-      it.status != InsightStatus.DISMISSED && it.status != InsightStatus.DONE
-    }
-
     val staleDocs = allDocs.filter { doc ->
       !doc.metadata.isTrashed &&
         doc.metadata.sizeBytes >= CleanupRepository.DEFAULT_LARGE_FILE_BYTES &&
         nowEpochMillis - doc.metadata.lastModifiedEpochMillis >= CleanupRepository.DEFAULT_STALE_DURATION_MILLIS
     }
-    val totalReclaimable = activeDuplicateInsights.sumOf { it.group.reclaimableBytes }
-    val savingsInsight = if (totalReclaimable > 0L || staleDocs.isNotEmpty()) {
-      val id = InsightId("savings:global")
-      val prev = existingById[id]
-      Insight.StorageSavings(
-        id = id,
-        status = prev?.status ?: InsightStatus.NEW,
-        documentIds = (
-          activeDuplicateInsights.flatMap { it.group.members.map { m -> m.id } } +
-            staleDocs.map { it.metadata.id }
-          ).distinct(),
-        createdAtEpochMillis = prev?.createdAtEpochMillis ?: nowEpochMillis,
-        notifiedAtEpochMillis = prev?.notifiedAtEpochMillis,
-        reclaimableBytes = totalReclaimable,
-        duplicateGroupCount = activeDuplicateInsights.size,
-        staleFileCount = staleDocs.size,
-      )
-    } else {
-      null
+    var retainedDeadlineCount = 0
+    var totalReclaimable = 0L
+    store.updateInsights { existing ->
+      val existingById = existing.associateBy { it.id }
+      val retainedDeadlines = existing
+        .filterIsInstance<Insight.Deadline>()
+        .filter { deadline ->
+          val docId = deadline.documentIds.firstOrNull()
+          docId != null &&
+            docId in activeDocIds &&
+            docId !in removedIds &&
+            docId !in reindexedDeadlines &&
+            isFutureOrTodayDeadline(deadline.dueDateIso, today)
+        }
+      retainedDeadlineCount = retainedDeadlines.size
+      val freshDeadlines = rawFreshDeadlines.map { fresh ->
+        val prev = existingById[fresh.id]
+        if (prev != null) {
+          fresh.copy(status = prev.status, notifiedAtEpochMillis = prev.notifiedAtEpochMillis)
+        } else {
+          fresh
+        }
+      }
+      val duplicateInsights = duplicateGroups.map { group ->
+        val id = duplicateInsightId(group)
+        val prev = existingById[id]
+        Insight.Duplicate(
+          id = id,
+          status = prev?.status ?: InsightStatus.NEW,
+          createdAtEpochMillis = prev?.createdAtEpochMillis ?: nowEpochMillis,
+          notifiedAtEpochMillis = prev?.notifiedAtEpochMillis,
+          group = group,
+        )
+      }
+      val activeDuplicateInsights = duplicateInsights.filter {
+        it.status != InsightStatus.DISMISSED && it.status != InsightStatus.DONE
+      }
+      totalReclaimable = activeDuplicateInsights.sumOf { it.group.reclaimableBytes }
+      val savingsInsight = if (totalReclaimable > 0L || staleDocs.isNotEmpty()) {
+        val id = InsightId("savings:global")
+        val prev = existingById[id] as? Insight.StorageSavings
+        val hasNewSavings = prev != null && (
+          totalReclaimable > prev.reclaimableBytes ||
+            activeDuplicateInsights.size > prev.duplicateGroupCount ||
+            staleDocs.size > prev.staleFileCount
+          )
+        val status = if (prev != null &&
+          (prev.status == InsightStatus.DISMISSED || prev.status == InsightStatus.DONE) &&
+          hasNewSavings
+        ) {
+          InsightStatus.NEW
+        } else {
+          prev?.status ?: InsightStatus.NEW
+        }
+        Insight.StorageSavings(
+          id = id,
+          status = status,
+          documentIds = (
+            activeDuplicateInsights.flatMap { it.group.members.map { m -> m.id } } +
+              staleDocs.map { it.metadata.id }
+            ).distinct(),
+          createdAtEpochMillis = prev?.createdAtEpochMillis ?: nowEpochMillis,
+          notifiedAtEpochMillis = prev?.notifiedAtEpochMillis,
+          reclaimableBytes = totalReclaimable,
+          duplicateGroupCount = activeDuplicateInsights.size,
+          staleFileCount = staleDocs.size,
+        )
+      } else {
+        null
+      }
+      buildList {
+        addAll(retainedDeadlines)
+        addAll(freshDeadlines)
+        addAll(duplicateInsights)
+        if (savingsInsight != null) add(savingsInsight)
+      }.distinctBy { it.id }
     }
-
-    val combinedInsights = buildList {
-      addAll(retainedDeadlines)
-      addAll(freshDeadlines)
-      addAll(duplicateInsights)
-      if (savingsInsight != null) add(savingsInsight)
-    }.distinctBy { it.id }
-    store.replaceInsights(combinedInsights)
 
     // Single vector-free query for leading chunk texts, filtering clustering inputs to text-bearing INDEXED docs.
     val leadingTextsByDoc = store.getLeadingChunkTextsByDocument(maxChunksPerDoc = 2)
@@ -877,28 +904,32 @@ internal constructor(
       doc.metadata.extractionStatus == ExtractionStatus.INDEXED &&
         (doc.documentVector != null || !leadingTextsByDoc[doc.metadata.id].isNullOrEmpty())
     }
+    val preparedCandidates = dossierClusterer.prepareCandidates(
+      documents = clusterableDocs,
+      chunkTextsByDoc = leadingTextsByDoc,
+    )
     val finalDossiers = store.updateDossiers { existingDossiers ->
-      dossierClusterer.buildDossiers(
-        documents = clusterableDocs,
-        chunkTextsByDoc = leadingTextsByDoc,
+      dossierClusterer.reconcile(
+        prepared = preparedCandidates,
         existingDossiers = existingDossiers,
         allActiveDocIds = activeDocIds,
       )
     }
     logcat(LogPriority.INFO) {
       "Refreshed insights and dossiers: docs=${allDocs.size}, clusterable=${clusterableDocs.size}, " +
-        "retainedDeadlines=${retainedDeadlines.size}, freshDeadlines=${freshDeadlines.size}, " +
+        "retainedDeadlines=$retainedDeadlineCount, freshDeadlines=${rawFreshDeadlines.size}, " +
         "duplicateGroups=${duplicateGroups.size}, reclaimableBytes=$totalReclaimable, " +
         "dossiers=${finalDossiers.size}"
     }
+    return countDeferredDocuments(allDocs.map { it.metadata })
   }
 
-  private fun countDeferredDocuments(docs: List<IndexedDocument>): Pair<Int, Int> {
+  private fun countDeferredDocuments(docs: List<DocumentMetadata>): Pair<Int, Int> {
     var deferredCamera = 0
     var pendingOcr = 0
-    for (doc in docs) {
-      if (doc.metadata.extractionStatus == ExtractionStatus.PENDING) {
-        if (isDeferredCameraImage(doc.metadata)) {
+    for (metadata in docs) {
+      if (metadata.extractionStatus == ExtractionStatus.PENDING) {
+        if (isDeferredCameraImage(metadata)) {
           deferredCamera++
         } else {
           pendingOcr++
@@ -909,7 +940,7 @@ internal constructor(
   }
 
   internal companion object {
-    const val CURRENT_INDEX_VERSION = 4
+    const val CURRENT_INDEX_VERSION = 5
     const val CURRENT_DOSSIER_VERSION = 2
     const val CURRENT_INSIGHT_VERSION = 2
     const val PDF_BATCH_SIZE = 25

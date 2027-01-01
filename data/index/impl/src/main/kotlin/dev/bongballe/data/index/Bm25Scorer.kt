@@ -75,7 +75,7 @@ internal object Bm25Scorer {
     val corpusN = maxOf(totalCorpusDocs, documents.size).toDouble()
     val idfValues = DoubleArray(termCount) { qIdx ->
       val df = docFreqs[qIdx].toDouble()
-      ln((corpusN - df + 0.5) / (df + 0.5) + 1.0)
+      maxOf(ln((corpusN - df + 0.5) / (df + 0.5) + 1.0), MIN_IDF)
     }
 
     return FloatArray(documents.size) { docIdx ->
@@ -97,24 +97,97 @@ internal object Bm25Scorer {
     }
   }
 
+  private const val MIN_IDF = 0.5
+
+  private fun isCjkCodePoint(cp: Int): Boolean = when (Character.UnicodeScript.of(cp)) {
+    Character.UnicodeScript.HAN,
+    Character.UnicodeScript.HIRAGANA,
+    Character.UnicodeScript.KATAKANA,
+    -> true
+    else -> false
+  }
+
   private inline fun forEachToken(text: String, consumer: (String) -> Unit) {
     val n = text.length
     var i = 0
     while (i < n) {
       val cp = text.codePointAt(i)
-      if (Character.isLetterOrDigit(cp)) {
-        val start = i
-        i += Character.charCount(cp)
-        while (i < n) {
-          val nextCp = text.codePointAt(i)
-          if (!Character.isLetterOrDigit(nextCp)) break
-          i += Character.charCount(nextCp)
+      when {
+        isCjkCodePoint(cp) -> {
+          val runStart = i
+          val offsets = mutableListOf<Int>()
+          while (i < n) {
+            val nextCp = text.codePointAt(i)
+            if (!isCjkCodePoint(nextCp)) break
+            offsets.add(i)
+            i += Character.charCount(nextCp)
+          }
+          offsets.add(i)
+          val count = offsets.size - 1
+          for (j in 0 until count) {
+            consumer(text.substring(offsets[j], offsets[j + 1]))
+            if (j + 1 < count) {
+              consumer(text.substring(offsets[j], offsets[j + 2]))
+            }
+          }
+          if (count == 0 && i > runStart) {
+            consumer(text.substring(runStart, i))
+          }
         }
-        if (i - start >= MIN_TOKEN_LENGTH) {
-          consumer(text.substring(start, i).lowercase(Locale.ROOT))
+        Character.isLetterOrDigit(cp) -> {
+          val start = i
+          var hasHyphen = false
+          var hasShortSegment = false
+          var segStart = i
+          i += Character.charCount(cp)
+          var scanning = true
+          while (scanning && i < n) {
+            val nextCp = text.codePointAt(i)
+            when {
+              isCjkCodePoint(nextCp) -> scanning = false
+              Character.isLetterOrDigit(nextCp) -> i += Character.charCount(nextCp)
+              nextCp == '-'.code && i + 1 < n -> {
+                val afterHyphen = text.codePointAt(i + 1)
+                if (!isCjkCodePoint(afterHyphen) && Character.isLetterOrDigit(afterHyphen)) {
+                  if (text.codePointCount(segStart, i) < MIN_TOKEN_LENGTH) {
+                    hasShortSegment = true
+                  }
+                  hasHyphen = true
+                  i++
+                  segStart = i
+                } else {
+                  scanning = false
+                }
+              }
+              else -> scanning = false
+            }
+          }
+          if (hasHyphen) {
+            if (text.codePointCount(segStart, i) < MIN_TOKEN_LENGTH) {
+              hasShortSegment = true
+            }
+            if (hasShortSegment) {
+              if (i - start >= MIN_TOKEN_LENGTH) {
+                consumer(text.substring(start, i).lowercase(Locale.ROOT))
+              }
+            } else {
+              var s = start
+              var p = start
+              while (p <= i) {
+                if (p == i || text[p] == '-') {
+                  if (p - s >= MIN_TOKEN_LENGTH) {
+                    consumer(text.substring(s, p).lowercase(Locale.ROOT))
+                  }
+                  s = p + 1
+                }
+                p++
+              }
+            }
+          } else if (i - start >= MIN_TOKEN_LENGTH) {
+            consumer(text.substring(start, i).lowercase(Locale.ROOT))
+          }
         }
-      } else {
-        i += Character.charCount(cp)
+        else -> i += Character.charCount(cp)
       }
     }
   }

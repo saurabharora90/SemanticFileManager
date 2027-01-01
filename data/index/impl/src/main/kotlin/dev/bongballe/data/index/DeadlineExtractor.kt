@@ -54,15 +54,36 @@ internal class DeadlineExtractor(
         val trimmed = sentence.trim()
         if (trimmed.length >= MIN_SENTENCE_LEN) {
           val matches = extractDateMatches(trimmed, config.monthMap, config.monthRegexes, config.dayFirstDefault)
-          val accepted = if (matches.isNotEmpty()) filterByClauseCues(trimmed, matches, today) else emptyList()
+          var accepted = if (matches.isNotEmpty()) filterByClauseCues(trimmed, matches, today) else emptyList()
+          var effectiveSentence = trimmed
+          if (matches.isNotEmpty() && accepted.isEmpty() && sentenceIndex > 0) {
+            val prevTrimmed = sentences[sentenceIndex - 1].trim()
+            val prevHasDates = prevTrimmed.length >= MIN_SENTENCE_LEN &&
+              extractDateMatches(prevTrimmed, config.monthMap, config.monthRegexes, config.dayFirstDefault).isNotEmpty()
+            val prevLooksLikeLabel = prevTrimmed.endsWith(':') ||
+              prevTrimmed.endsWith('：') ||
+              findLastPositiveCue(prevTrimmed) != null
+            if (!prevHasDates && prevLooksLikeLabel) {
+              val combined = "$prevTrimmed $trimmed"
+              val offset = prevTrimmed.length + 1
+              val shiftedMatches = matches.map {
+                it.copy(start = it.start + offset, end = it.end + offset)
+              }
+              val combinedAccepted = filterByClauseCues(combined, shiftedMatches, today)
+              if (combinedAccepted.isNotEmpty()) {
+                accepted = combinedAccepted
+                effectiveSentence = combined
+              }
+            }
+          }
           for (item in accepted) {
             val isoDate = item.match.isoDate
             val dedupeKey = "${documentId.relativePath}|$isoDate"
             if (seenKeys.add(dedupeKey)) {
-              val cleanedSentence = stripLeadingBullet(trimmed)
-              val sentenceNoPunct = cleanedSentence.trimEnd('.', ':', '!', '?').trim()
+              val cleanedSentence = stripLeadingBullet(effectiveSentence)
+              val sentenceNoPunct = cleanedSentence.trimEnd('.', ':', '：', '!', '?', '。', '！', '？').trim()
               val usableSubject = documentSubject?.takeUnless { it.equals(sentenceNoPunct, ignoreCase = true) }
-              val clausePhrase = extractClausePhrase(trimmed, item, locale)
+              val clausePhrase = extractClausePhrase(effectiveSentence, item, locale)
               val title = buildTitle(
                 subject = usableSubject ?: fallbackFilename,
                 clausePhrase = clausePhrase,
@@ -71,7 +92,7 @@ internal class DeadlineExtractor(
               val snippet = buildContextSnippet(
                 sentences = sentences,
                 sentenceIndex = sentenceIndex,
-                rawSentence = trimmed,
+                rawSentence = effectiveSentence,
                 match = item.match,
                 title = title,
                 documentSubject = usableSubject,
@@ -198,9 +219,12 @@ internal class DeadlineExtractor(
     var i = 0
     while (i < text.length) {
       val ch = text[i]
-      if (ch == '\n' || ch == ';') {
+      if (ch == '\n' || ch == ';' || ch == '；') {
         flushSentence(current, results)
-      } else if ((ch == '.' || ch == '!' || ch == '?') && isSentenceBoundary(text, i, monthTokens)) {
+      } else if (
+        ch == '。' || ch == '！' || ch == '？' ||
+        ((ch == '.' || ch == '!' || ch == '?') && isSentenceBoundary(text, i, monthTokens))
+      ) {
         current.append(ch)
         flushSentence(current, results)
       } else {
@@ -248,6 +272,22 @@ internal class DeadlineExtractor(
     buffer.setLength(0)
   }
 
+  private fun findLastPositiveCue(text: String): MatchResult? =
+    listOfNotNull(CUE_REGEX.findAll(text).lastOrNull(), CJK_CUE_REGEX.findAll(text).lastOrNull())
+      .maxByOrNull { it.range.last }
+
+  private fun findLastNegativeCue(text: String): MatchResult? =
+    listOfNotNull(NEGATION_REGEX.findAll(text).lastOrNull(), CJK_NEGATION_REGEX.findAll(text).lastOrNull())
+      .maxByOrNull { it.range.last }
+
+  private fun findFirstPositiveCue(text: String): MatchResult? =
+    listOfNotNull(CUE_REGEX.find(text), CJK_CUE_REGEX.find(text))
+      .minByOrNull { it.range.first }
+
+  private fun findFirstNegativeCue(text: String): MatchResult? =
+    listOfNotNull(NEGATION_REGEX.find(text), CJK_NEGATION_REGEX.find(text))
+      .minByOrNull { it.range.first }
+
   private fun filterByClauseCues(
     sentence: String,
     matches: List<DateMatch>,
@@ -261,8 +301,8 @@ internal class DeadlineExtractor(
       if (match.localDate.isBefore(today)) continue
 
       val beforeSlice = sentence.substring(clauseStart, match.start)
-      val lastPositive = CUE_REGEX.findAll(beforeSlice).lastOrNull()
-      val lastNegative = NEGATION_REGEX.findAll(beforeSlice).lastOrNull()
+      val lastPositive = findLastPositiveCue(beforeSlice)
+      val lastNegative = findLastNegativeCue(beforeSlice)
       when {
         lastPositive != null && (lastNegative == null || lastPositive.range.last > lastNegative.range.last) -> {
           accepted.add(
@@ -277,8 +317,8 @@ internal class DeadlineExtractor(
         lastNegative != null -> Unit
         matches.size == 1 -> {
           val afterSlice = sentence.substring(match.end)
-          val firstPositive = CUE_REGEX.find(afterSlice)
-          val firstNegative = NEGATION_REGEX.find(afterSlice)
+          val firstPositive = findFirstPositiveCue(afterSlice)
+          val firstNegative = findFirstNegativeCue(afterSlice)
           if (firstPositive != null) {
             val isBeforeNegative = firstNegative == null || firstPositive.range.first < firstNegative.range.first
             if (isBeforeNegative) {
@@ -513,6 +553,20 @@ internal class DeadlineExtractor(
     val matches = mutableListOf<DateMatch>()
 
     ISO_DATE_REGEX.findAll(sentence).forEach { match ->
+      parseSafe(
+        match.groupValues[1].toInt(),
+        match.groupValues[2].toInt(),
+        match.groupValues[3].toInt(),
+      )?.let { addIfNonOverlapping(matches, match.range.first, match.range.last + 1, it) }
+    }
+    YMD_DATE_REGEX.findAll(sentence).forEach { match ->
+      parseSafe(
+        match.groupValues[1].toInt(),
+        match.groupValues[3].toInt(),
+        match.groupValues[4].toInt(),
+      )?.let { addIfNonOverlapping(matches, match.range.first, match.range.last + 1, it) }
+    }
+    CJK_DATE_REGEX.findAll(sentence).forEach { match ->
       parseSafe(
         match.groupValues[1].toInt(),
         match.groupValues[2].toInt(),
@@ -834,6 +888,12 @@ internal class DeadlineExtractor(
       UNICODE_FLAGS,
     ).toRegex()
     val ISO_DATE_REGEX = Regex("\\b(20\\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])\\b")
+    val YMD_DATE_REGEX = Regex("\\b(20\\d{2})([./])(0?[1-9]|1[0-2])\\2(0?[1-9]|[12]\\d|3[01])\\b")
+    val CJK_DATE_REGEX = Regex("(20\\d{2})\\s*[年년]\\s*(0?[1-9]|1[0-2])\\s*[月월]\\s*(0?[1-9]|[12]\\d|3[01])\\s*[日일]")
+    val CJK_CUE_REGEX = Regex(
+      "付款截止|有效期至|截止|到期|缴款|有效至|期限|支払い期限|支払期限|締め切り|締切|有効期限|更新期限|満了|납부기한|유효기간|마감|만료|기한",
+    )
+    val CJK_NEGATION_REGEX = Regex("签发|发行|出生|开票|生效|生年月日|請求日|発行|開始|생년월일|시작일|발행")
     val NUMERIC_DATE_REGEX = Regex("\\b(\\d{1,2})([./-])(\\d{1,2})\\2(20\\d{2})\\b")
 
     val ABBREVIATIONS = setOf(

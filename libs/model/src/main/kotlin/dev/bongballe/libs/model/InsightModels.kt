@@ -52,6 +52,8 @@ data class Dossier(
   val documentIds: List<DocumentId>,
   val isPinned: Boolean = false,
   val isUserRenamed: Boolean = false,
+  val isUserEdited: Boolean = false,
+  val excludedDocumentIds: Set<DocumentId> = emptySet(),
   val isLlmLabeled: Boolean = false,
   val enrichmentAttempted: Boolean = false,
 ) {

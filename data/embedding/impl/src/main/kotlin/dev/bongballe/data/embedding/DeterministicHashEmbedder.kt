@@ -26,8 +26,6 @@ class DeterministicHashEmbedder(val dimension: Int = DEFAULT_DIMENSION) : TextEm
 
   override suspend fun checkStatus(): EmbedderStatus = EmbedderStatus.Ready(descriptor)
 
-  override suspend fun isAvailable(): Boolean = true
-
   override suspend fun embed(text: String, task: EmbeddingTask, title: String?): FloatArray {
     val combined = if (!title.isNullOrBlank() && task == EmbeddingTask.RETRIEVAL_DOCUMENT) {
       "$title $text"

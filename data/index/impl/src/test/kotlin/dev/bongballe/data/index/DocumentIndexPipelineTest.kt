@@ -428,11 +428,11 @@ class DocumentIndexPipelineTest {
     val sentinel = Insight.StorageSavings(
       id = dev.bongballe.libs.model.InsightId("savings:global"),
       status = dev.bongballe.libs.model.InsightStatus.DISMISSED,
-      documentIds = listOf(DocumentId("Documents/huge_old.txt")),
+      documentIds = listOf(DocumentId("Documents/sentinel.txt")),
       createdAtEpochMillis = now,
       reclaimableBytes = 0L,
       duplicateGroupCount = 0,
-      staleFileCount = 1,
+      staleFileCount = 99,
     )
     store.replaceInsights(listOf(sentinel))
 
@@ -440,8 +440,9 @@ class DocumentIndexPipelineTest {
     assertThat(second.indexedCount).isEqualTo(0)
     assertThat(second.skippedCount).isEqualTo(3)
     assertThat(extractorCallsForBroken).isEqualTo(1)
-    val stillDismissed = store.getAllInsights().single()
-    assertThat(stillDismissed.status).isEqualTo(dev.bongballe.libs.model.InsightStatus.DISMISSED)
+    val stillSentinel = store.getAllInsights().single() as Insight.StorageSavings
+    assertThat(stillSentinel.status).isEqualTo(dev.bongballe.libs.model.InsightStatus.DISMISSED)
+    assertThat(stillSentinel.staleFileCount).isEqualTo(99)
   }
 
   @Test
@@ -453,7 +454,6 @@ class DocumentIndexPipelineTest {
     val nullEmbedder = object : dev.bongballe.data.embedding.TextEmbedder {
       override suspend fun resolveDescriptor(allowDownload: Boolean) =
         dev.bongballe.data.embedding.EmbedderResolution.Unavailable
-      override suspend fun isAvailable(): Boolean = false
       override suspend fun embed(
         text: String,
         task: dev.bongballe.data.embedding.EmbeddingTask,
@@ -485,7 +485,6 @@ class DocumentIndexPipelineTest {
         dev.bongballe.data.embedding.EmbedderResolution.Ready(
           dev.bongballe.data.embedding.EmbedderDescriptor("fake_v1", 256),
         )
-      override suspend fun isAvailable(): Boolean = true
       override suspend fun embed(
         text: String,
         task: dev.bongballe.data.embedding.EmbeddingTask,
@@ -551,7 +550,6 @@ class DocumentIndexPipelineTest {
     ) as dev.bongballe.data.embedding.EmbedderResolution
     val switchEmbedder = object : dev.bongballe.data.embedding.TextEmbedder {
       override suspend fun resolveDescriptor(allowDownload: Boolean) = mode
-      override suspend fun isAvailable(): Boolean = mode is dev.bongballe.data.embedding.EmbedderResolution.Ready
       override suspend fun embed(
         text: String,
         task: dev.bongballe.data.embedding.EmbeddingTask,
@@ -610,19 +608,17 @@ class DocumentIndexPipelineTest {
     assertThat(store.readFingerprint()?.embedderSignature).isEqualTo("v2")
     assertThat(store.getAllDossiers().map { it.id }).containsExactly("user-keep")
 
-    // Index dup_a.bin alone first so its stored sha256 is null (unique size), then modify dup_a.bin
-    // alongside a newly added same-size dup_b.bin to directly exercise the toProcessIds guard.
+    // Index dup_a.bin alone first so its stored sha256 is null (unique size), then add same-size
+    // dup_b.bin WITHOUT modifying dup_a.bin to verify backfillCollidingSha256 hashes unmodified files.
     File(docsDir, "dup_a.bin").writeText("12345678")
     testIndexer.sync(nowEpochMillis = 4_000L, syncMode = dev.bongballe.libs.model.IndexSyncMode.FULL)
     assertThat(store.getDocument(DocumentId("Documents/dup_a.bin"))?.metadata?.sha256).isNull()
 
     hashCalls.clear()
-    File(docsDir, "dup_a.bin").apply {
-      writeText("87654321")
-      setLastModified(9_000L)
-    }
     File(docsDir, "dup_b.bin").writeText("abcdefgh")
-    testIndexer.sync(nowEpochMillis = 5_000L, syncMode = dev.bongballe.libs.model.IndexSyncMode.FULL)
+    val backfillSync = testIndexer.sync(nowEpochMillis = 5_000L, syncMode = dev.bongballe.libs.model.IndexSyncMode.FULL)
+    assertThat(backfillSync.indexedCount).isEqualTo(3)
+    assertThat(backfillSync.skippedCount).isEqualTo(3)
     assertThat(hashCalls.count { it == "Documents/dup_a.bin" }).isEqualTo(1)
     assertThat(hashCalls.count { it == "Documents/dup_b.bin" }).isEqualTo(1)
     assertThat(store.getDocument(DocumentId("Documents/dup_a.bin"))?.metadata?.sha256).isNotNull()
@@ -846,6 +842,7 @@ class DocumentIndexPipelineTest {
     var livePrefs = dev.bongballe.libs.model.UserPreferences(excludedRelativeDirs = emptySet(), ocrEnabled = false)
     var clockValue = 1_000L
     var queuedMidSync = false
+    val seenOcrFlags = mutableListOf<Boolean>()
     lateinit var coalescedIndexer: DefaultDocumentIndexer
     val trackingExtractor = object : dev.bongballe.libs.extract.DocumentExtractor {
       override suspend fun pageCount(file: File, type: dev.bongballe.libs.model.DocumentType): Int = 1
@@ -856,8 +853,10 @@ class DocumentIndexPipelineTest {
         pageRange: IntRange?,
         ocrEnabled: Boolean,
       ): List<dev.bongballe.libs.model.DocumentPage> {
+        seenOcrFlags.add(ocrEnabled)
         if (!queuedMidSync && file.name == "public.txt") {
           queuedMidSync = true
+          File(docsDir, "public_copy.txt").writeText("Public notes")
           livePrefs =
             dev.bongballe.libs.model.UserPreferences(excludedRelativeDirs = setOf("Secret"), ocrEnabled = true)
           clockValue = 2_000L
@@ -890,6 +889,9 @@ class DocumentIndexPipelineTest {
     assertThat(queuedMidSync).isTrue()
     assertThat(store.getDocument(DocumentId("Documents/public.txt"))).isNotNull()
     assertThat(store.getDocument(DocumentId("Secret/private.txt"))).isNull()
+    assertThat(seenOcrFlags).containsExactly(false, false, true)
+    val dupInsight = store.getAllInsights().filterIsInstance<Insight.Duplicate>().single()
+    assertThat(dupInsight.createdAtEpochMillis).isEqualTo(2_000L)
   }
 
   @Test
@@ -1133,8 +1135,8 @@ class DocumentIndexPipelineTest {
         val sync1 = async { customIndexer.sync(nowEpochMillis = 1_000L) }
         sync1Started.await()
 
-        val sync2 = async { customIndexer.sync(nowEpochMillis = 2_000L) }
-        kotlinx.coroutines.yield()
+        val sync2 =
+          async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { customIndexer.sync(nowEpochMillis = 2_000L) }
         assertThat(extractCalls).isEqualTo(1)
         assertThat(sync2.isActive).isTrue()
 
@@ -1168,8 +1170,6 @@ class DocumentIndexPipelineTest {
         dev.bongballe.data.embedding.EmbedderResolution.Ready(
           dev.bongballe.data.embedding.EmbedderDescriptor("rec_v1", 256),
         )
-
-      override suspend fun isAvailable(): Boolean = true
 
       override suspend fun embed(
         text: String,
@@ -1287,8 +1287,6 @@ class DocumentIndexPipelineTest {
           dev.bongballe.data.embedding.EmbedderDescriptor("cnt_v1", 256),
         )
 
-      override suspend fun isAvailable(): Boolean = true
-
       override suspend fun embed(
         text: String,
         task: dev.bongballe.data.embedding.EmbeddingTask,
@@ -1378,7 +1376,7 @@ class DocumentIndexPipelineTest {
   }
 
   @Test
-  fun dismissedDuplicate_excludedFromCleanupRepositoryAndStorageSavings(): Unit = runBlocking {
+  fun dismissedDuplicate_excludedFromInsightRepositoryAndStorageSavings(): Unit = runBlocking {
     val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
     val dlDir = File(storageRoot, "Download").apply { mkdirs() }
     val payload = "Identical insurance renewal policy text for duplicate detection."
@@ -1386,19 +1384,10 @@ class DocumentIndexPipelineTest {
     File(dlDir, "policy_copy.txt").writeText(payload)
     indexer.sync(nowEpochMillis = 1_000L)
 
-    val cleanupRepo = DefaultCleanupRepository(
-      store = store,
-      duplicateDetector = DuplicateDetector(),
-      ioContext = Dispatchers.Unconfined,
-    )
-    val initialGroups = cleanupRepo.findDuplicates()
-    assertThat(initialGroups).hasSize(1)
-    val dupId = duplicateInsightId(initialGroups.single())
-
-    store.updateInsightStatus(dupId, dev.bongballe.libs.model.InsightStatus.DISMISSED)
-    assertThat(cleanupRepo.findDuplicates()).isEmpty()
-    assertThat(cleanupRepo.totalReclaimableBytes()).isEqualTo(0L)
-    assertThat(store.getAllInsights().filterIsInstance<Insight.StorageSavings>()).isEmpty()
+    val dupId = insightRepo.observeInsights().first().filterIsInstance<Insight.Duplicate>().single().id
+    insightRepo.updateStatus(dupId, dev.bongballe.libs.model.InsightStatus.DISMISSED)
+    assertThat(insightRepo.observeInsights().first().filterIsInstance<Insight.Duplicate>()).isEmpty()
+    assertThat(insightRepo.observeInsights().first().filterIsInstance<Insight.StorageSavings>()).isEmpty()
 
     // Re-sync preserves DISMISSED status and omits dismissed duplicate from StorageSavings.
     store.clearIndexForReindex()
@@ -1407,6 +1396,145 @@ class DocumentIndexPipelineTest {
     val dupInsight = afterSync.filterIsInstance<Insight.Duplicate>().single()
     assertThat(dupInsight.status).isEqualTo(dev.bongballe.libs.model.InsightStatus.DISMISSED)
     assertThat(afterSync.filterIsInstance<Insight.StorageSavings>()).isEmpty()
+  }
+
+  @Test
+  fun cleanupRepository_findLargeAndStaleFilesFiltersSizeAgeAndTrash(): Unit = runBlocking {
+    val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
+    val now = 200L * 24L * 60L * 60L * 1_000L
+    val staleTime = 10L * 24L * 60L * 60L * 1_000L
+    val freshTime = now - 5L * 24L * 60L * 60L * 1_000L
+    val hugeOld = File(docsDir, "huge_old.bin").apply {
+      writeBytes(ByteArray(1_024))
+      setLastModified(staleTime)
+    }
+    File(docsDir, "huge_fresh.bin").apply {
+      writeBytes(ByteArray(2_048))
+      setLastModified(freshTime)
+    }
+    File(docsDir, "small_old.bin").apply {
+      writeBytes(ByteArray(128))
+      setLastModified(staleTime)
+    }
+    indexer.sync(nowEpochMillis = now)
+
+    val cleanupRepo = DefaultCleanupRepository(store = store, ioContext = Dispatchers.Unconfined)
+    val found = cleanupRepo.findLargeAndStaleFiles(
+      nowEpochMillis = now,
+      minSizeBytes = 512L,
+      staleDurationMillis = 90L * 24L * 60L * 60L * 1_000L,
+    )
+    assertThat(found.map { it.id.relativePath }).containsExactly("Documents/${hugeOld.name}")
+  }
+
+  @Test
+  fun manualDossierEditsAndExclusions_surviveResync(): Unit = runBlocking {
+    val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
+    val a = File(docsDir, "tax_w2_2026.txt").apply { writeText("Annual tax form W-2 wage statement") }
+    val b = File(docsDir, "tax_1099_2026.txt").apply { writeText("Annual tax form 1099 dividend statement") }
+    val c = File(docsDir, "tax_receipt_2026.txt").apply { writeText("Annual tax form receipt summary") }
+    val cohesiveEmbedder = object : dev.bongballe.data.embedding.TextEmbedder {
+      override suspend fun resolveDescriptor(allowDownload: Boolean) =
+        dev.bongballe.data.embedding.EmbedderResolution.Ready(
+          dev.bongballe.data.embedding.EmbedderDescriptor("tax_v1", 256),
+        )
+      override suspend fun embed(
+        text: String,
+        task: dev.bongballe.data.embedding.EmbeddingTask,
+        title: String?,
+      ): FloatArray = FloatArray(256).apply { this[0] = 1f }
+    }
+    val taxIndexer = DefaultDocumentIndexer(
+      fileStorage = fileStorage,
+      extractor = DefaultDocumentExtractor(Dispatchers.Unconfined),
+      chunker = TextChunker(),
+      embedder = cohesiveEmbedder,
+      store = store,
+      deadlineExtractor = DeadlineExtractor(),
+      duplicateDetector = DuplicateDetector(),
+      dossierClusterer = EmbeddingDossierClusterer(),
+      ioContext = Dispatchers.Unconfined,
+    )
+    taxIndexer.sync(nowEpochMillis = 1_000L)
+
+    val initial = store.getAllDossiers().first()
+    val aId = DocumentId("Documents/${a.name}")
+    val bId = DocumentId("Documents/${b.name}")
+    val cId = DocumentId("Documents/${c.name}")
+    val targetDossier = initial.id
+
+    dossierRepo.removeDocumentFromDossier(targetDossier, cId)
+    val afterRemove = store.getAllDossiers().first { it.id == targetDossier }
+    assertThat(afterRemove.isUserEdited).isTrue()
+    assertThat(afterRemove.excludedDocumentIds).contains(cId)
+
+    // Re-sync must NOT re-add excluded document cId to the user-edited dossier.
+    store.clearIndexForReindex()
+    taxIndexer.sync(nowEpochMillis = 2_000L)
+    val afterResync = store.getAllDossiers().first { it.id == targetDossier }
+    assertThat(afterResync.isUserEdited).isTrue()
+    assertThat(afterResync.documentIds).containsNoneOf(cId, DocumentId("Documents/missing.txt"))
+    assertThat(afterResync.documentIds).containsAtLeast(aId, bId)
+
+    // Explicitly re-adding cId clears its exclusion and persists.
+    dossierRepo.addDocumentToDossier(targetDossier, cId)
+    val afterReadd = store.getAllDossiers().first { it.id == targetDossier }
+    assertThat(afterReadd.documentIds).contains(cId)
+    assertThat(afterReadd.excludedDocumentIds).doesNotContain(cId)
+  }
+
+  @Test
+  fun sync_resumesWhenStoredFingerprintIsIncomplete(): Unit = runBlocking {
+    val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
+    File(docsDir, "a.txt").writeText("Duplicate contract text for incomplete resume.")
+    File(docsDir, "b.txt").writeText("Duplicate contract text for incomplete resume.")
+    val first = indexer.sync(nowEpochMillis = 1_000L)
+    val completeFp = checkNotNull(store.readFingerprint())
+    assertThat(completeFp.isComplete).isTrue()
+    assertThat(first.indexedCount).isEqualTo(2)
+
+    // Simulate crash mid-reindex: fingerprint marked incomplete and insights wiped.
+    store.writeFingerprint(completeFp.copy(isComplete = false))
+    store.replaceInsights(emptyList())
+
+    val resumed = indexer.sync(nowEpochMillis = 2_000L)
+    assertThat(resumed.indexedCount).isEqualTo(0)
+    assertThat(store.readFingerprint()?.isComplete).isTrue()
+    assertThat(store.getAllInsights().filterIsInstance<Insight.Duplicate>()).hasSize(1)
+  }
+
+  @Test
+  fun sync_reopensDismissedOrDoneStorageSavingsWhenNewSavingsArrive(): Unit = runBlocking {
+    val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
+    val dlDir = File(storageRoot, "Download").apply { mkdirs() }
+    val payload1 = "First duplicate payload bytes for savings reopen."
+    File(docsDir, "first.txt").writeText(payload1)
+    File(dlDir, "first_copy.txt").writeText(payload1)
+    indexer.sync(nowEpochMillis = 1_000L)
+
+    val savingsId = dev.bongballe.libs.model.InsightId("savings:global")
+    insightRepo.updateStatus(savingsId, dev.bongballe.libs.model.InsightStatus.DISMISSED)
+    assertThat(store.getAllInsights().first { it.id == savingsId }.status)
+      .isEqualTo(dev.bongballe.libs.model.InsightStatus.DISMISSED)
+
+    val payload2 = "Second duplicate payload bytes that increase reclaimable storage."
+    File(docsDir, "second.txt").writeText(payload2)
+    File(dlDir, "second_copy.txt").writeText(payload2)
+    indexer.sync(nowEpochMillis = 2_000L)
+
+    val reopened = store.getAllInsights().first { it.id == savingsId } as Insight.StorageSavings
+    assertThat(reopened.status).isEqualTo(dev.bongballe.libs.model.InsightStatus.NEW)
+    assertThat(reopened.duplicateGroupCount).isEqualTo(2)
+
+    insightRepo.updateStatus(savingsId, dev.bongballe.libs.model.InsightStatus.DONE)
+    val payload3 = "Third duplicate payload bytes after done."
+    File(docsDir, "third.txt").writeText(payload3)
+    File(dlDir, "third_copy.txt").writeText(payload3)
+    indexer.sync(nowEpochMillis = 3_000L)
+
+    val reopenedAfterDone = store.getAllInsights().first { it.id == savingsId } as Insight.StorageSavings
+    assertThat(reopenedAfterDone.status).isEqualTo(dev.bongballe.libs.model.InsightStatus.NEW)
+    assertThat(reopenedAfterDone.duplicateGroupCount).isEqualTo(3)
   }
 
   @Test

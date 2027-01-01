@@ -286,10 +286,10 @@ class FileStorageRepositoryTest {
     assertThat(repository.getScannedDocuments().map { it.id.relativePath })
       .containsExactly("Documents/renamed.pdf", "Documents/external.pdf", "Documents/renamed (1).pdf")
 
-    // Non-default exclusion scan does not overwrite the unfiltered snapshot.
+    // Non-default exclusion scan does not overwrite or invalidate the unfiltered snapshot.
     val filtered = repository.scanDocuments(excludedRelativeDirs = setOf("Documents"))
     assertThat(filtered).isEmpty()
-    assertThat(repository.hasFreshScanSnapshot).isFalse()
+    assertThat(repository.hasFreshScanSnapshot).isTrue()
     assertThat(repository.getScannedDocuments()).hasSize(3)
   }
 
@@ -299,6 +299,9 @@ class FileStorageRepositoryTest {
     repeat(25) { idx ->
       File(docsDir, "file_$idx.txt").writeText("data $idx")
     }
+    val walkCount = java.util.concurrent.atomic.AtomicInteger(0)
+    val firstWalkStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val releaseWalk = kotlinx.coroutines.CompletableDeferred<Unit>()
     val ioRepo = DefaultFileStorageRepository(
       rootProvider = object : StorageRootProvider {
         override val externalStorageRoot: File = storageRoot
@@ -309,16 +312,54 @@ class FileStorageRepositoryTest {
         override fun fingerprint(file: File): ImageFingerprint? = null
       },
       ioContext = kotlinx.coroutines.Dispatchers.IO,
+      onBeforeWalk = {
+        if (walkCount.incrementAndGet() == 1) {
+          firstWalkStarted.complete(Unit)
+          kotlinx.coroutines.runBlocking { releaseWalk.await() }
+        }
+      },
     )
 
     val (first, second) = kotlinx.coroutines.coroutineScope {
       val a = this.async { ioRepo.getScannedDocuments() }
+      firstWalkStarted.await()
       val b = this.async { ioRepo.getScannedDocuments() }
+      releaseWalk.complete(Unit)
       a.await() to b.await()
     }
+    assertThat(walkCount.get()).isEqualTo(1)
     assertThat(first).hasSize(25)
     assertThat(second).isEqualTo(first)
     assertThat(ioRepo.hasFreshScanSnapshot).isTrue()
+  }
+
+  @Test
+  fun scanDocuments_throwsAccessDeniedWhenStorageRootIsUnreadable(): Unit = runBlocking {
+    val unreadableRoot = tempFolder.newFolder("unreadable_root")
+    val restrictedRepo = DefaultFileStorageRepository(
+      rootProvider = object : StorageRootProvider {
+        override val externalStorageRoot: File = unreadableRoot
+        override val trashDirectory: File = trashDir
+      },
+      fileHasher = FileHasher(),
+      imageFingerprinter = object : ImageFingerprinter {
+        override fun fingerprint(file: File): ImageFingerprint? = null
+      },
+      ioContext = kotlinx.coroutines.Dispatchers.Unconfined,
+    )
+    val changed = unreadableRoot.setReadable(false, false)
+    org.junit.Assume.assumeTrue("Filesystem did not clear read permission", changed && !unreadableRoot.canRead())
+    try {
+      var threw = false
+      try {
+        restrictedRepo.scanDocuments()
+      } catch (_: java.nio.file.AccessDeniedException) {
+        threw = true
+      }
+      assertThat(threw).isTrue()
+    } finally {
+      unreadableRoot.setReadable(true, true)
+    }
   }
 
   @Test
