@@ -400,7 +400,7 @@ internal fun FilesContent(
     }
   }
   val motion = MaterialTheme.motionScheme
-  val dossiersGridState = rememberLazyGridState()
+  val dossiersListState = rememberLazyListState()
   val typesSummaryListState = rememberLazyListState()
   val typeFilesListState = rememberLazyListState()
   val typeFilesGridState = rememberLazyGridState()
@@ -465,7 +465,7 @@ internal fun FilesContent(
             state = state,
             allVisibleSelected = allVisibleSelected,
             contentPadding = contentPadding,
-            dossiersGridState = dossiersGridState,
+            dossiersListState = dossiersListState,
             typesSummaryListState = typesSummaryListState,
             typeFilesListState = typeFilesListState,
             typeFilesGridState = typeFilesGridState,
@@ -611,7 +611,7 @@ private fun FilesMainColumn(
   state: FilesUiState,
   allVisibleSelected: Boolean,
   contentPadding: PaddingValues,
-  dossiersGridState: LazyGridState,
+  dossiersListState: LazyListState,
   typesSummaryListState: LazyListState,
   typeFilesListState: LazyListState,
   typeFilesGridState: LazyGridState,
@@ -638,7 +638,7 @@ private fun FilesMainColumn(
   }
   val activeScrollState: ScrollableState = when (state.activeLens) {
     FilesLens.FOLDERS -> activeFolderScrollState
-    FilesLens.DOSSIERS -> dossiersGridState
+    FilesLens.DOSSIERS -> dossiersListState
     FilesLens.TYPES -> when {
       state.selectedType == null -> typesSummaryListState
       isGridMode -> typeFilesGridState
@@ -883,7 +883,7 @@ private fun FilesMainColumn(
             bottomContentPadding = listBottomPadding,
             onDossierClick = actions.dossier.onDossierClick,
             onMergeClick = { actions.dossier.onOpenMergeDossiers(null) },
-            gridState = dossiersGridState,
+            listState = dossiersListState,
             indexProgress = state.indexProgress,
             sharedTransitionScope = sharedTransitionScope,
             animatedVisibilityScope = animatedVisibilityScope,

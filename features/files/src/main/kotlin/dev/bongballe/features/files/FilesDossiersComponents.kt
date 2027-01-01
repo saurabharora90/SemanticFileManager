@@ -22,21 +22,21 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyGridState
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
@@ -94,7 +94,6 @@ import dev.bongballe.libs.design.SfmTopBar
 import dev.bongballe.libs.design.SfmTopBarDefaults
 import dev.bongballe.libs.design.rememberLazyAnimatedColor
 import dev.bongballe.libs.model.IndexProgress
-import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 
 @Composable
 internal fun DossiersLensContent(
@@ -102,7 +101,7 @@ internal fun DossiersLensContent(
   bottomContentPadding: PaddingValues,
   onDossierClick: (DossierCardUiModel) -> Unit,
   modifier: Modifier = Modifier,
-  gridState: LazyGridState = rememberLazyGridState(),
+  listState: LazyListState = rememberLazyListState(),
   indexProgress: IndexProgress = IndexProgress.Idle,
   sharedTransitionScope: SharedTransitionScope? = null,
   animatedVisibilityScope: AnimatedVisibilityScope? = null,
@@ -115,9 +114,8 @@ internal fun DossiersLensContent(
   val placementSpec = remember(motion) { motion.defaultSpatialSpec<IntOffset>() }
   val restDossiers = remember(dossiers) { dossiers.drop(1) }
 
-  LazyVerticalGrid(
-    columns = GridCells.Fixed(2),
-    state = gridState,
+  LazyColumn(
+    state = listState,
     modifier = modifier.fillMaxSize(),
     contentPadding = PaddingValues(
       start = 16.dp,
@@ -126,7 +124,6 @@ internal fun DossiersLensContent(
       bottom = bottomContentPadding.calculateBottomPadding() + 16.dp,
     ),
     verticalArrangement = Arrangement.spacedBy(12.dp),
-    horizontalArrangement = Arrangement.spacedBy(12.dp),
   ) {
     if (dossiers.isEmpty()) {
       val emptyContentType = if (indexProgress is IndexProgress.Scanning || indexProgress is IndexProgress.Indexing) {
@@ -134,11 +131,7 @@ internal fun DossiersLensContent(
       } else {
         "empty_state"
       }
-      item(
-        key = "empty_dossiers",
-        span = { GridItemSpan(maxLineSpan) },
-        contentType = emptyContentType,
-      ) {
+      item(key = "empty_dossiers", contentType = emptyContentType) {
         if (indexProgress is IndexProgress.Scanning || indexProgress is IndexProgress.Indexing) {
           DossiersIndexingCard(
             progress = indexProgress,
@@ -163,11 +156,7 @@ internal fun DossiersLensContent(
       }
     } else {
       if (dossiers.size >= 2) {
-        item(
-          key = "dossiers_header",
-          span = { GridItemSpan(maxLineSpan) },
-          contentType = "section_header",
-        ) {
+        item(key = "dossiers_header", contentType = "section_header") {
           SectionHeaderRow(
             title = "${dossiers.size} collections",
             modifier = Modifier.animateItem(
@@ -182,11 +171,7 @@ internal fun DossiersLensContent(
         }
       }
       val featured = dossiers.first()
-      item(
-        key = "featured:${featured.id}",
-        span = { GridItemSpan(maxLineSpan) },
-        contentType = "featured_dossier",
-      ) {
+      item(key = "featured:${featured.id}", contentType = "featured_dossier") {
         FeaturedDossierCard(
           dossier = featured,
           onClick = { onDossierClick(featured) },
@@ -200,55 +185,71 @@ internal fun DossiersLensContent(
           returningDossierId = returningDossierId,
         )
       }
-      gridItemsIndexed(
-        items = restDossiers,
-        key = { _, dossier -> "dossier:${dossier.id}" },
-        span = { index, _ ->
-          val isTrailingSingle = restDossiers.size % 2 == 1 && index == restDossiers.lastIndex
-          GridItemSpan(if (isTrailingSingle) maxLineSpan else 1)
+      items(
+        count = (restDossiers.size + 1) / 2,
+        key = { rowIndex ->
+          val left = restDossiers[rowIndex * 2]
+          val right = restDossiers.getOrNull(rowIndex * 2 + 1)
+          if (right != null) "row:${left.id}:${right.id}" else "row:${left.id}"
         },
-        contentType = { index, _ ->
-          val isTrailingSingle = restDossiers.size % 2 == 1 && index == restDossiers.lastIndex
-          if (isTrailingSingle) "single_dossier" else "pair_dossier"
+        contentType = { rowIndex ->
+          if (restDossiers.getOrNull(rowIndex * 2 + 1) == null) "single_dossier_row" else "pair_dossier_row"
         },
-      ) { index, dossier ->
-        val isTrailingSingle = restDossiers.size % 2 == 1 && index == restDossiers.lastIndex
+      ) { rowIndex ->
+        val left = restDossiers[rowIndex * 2]
+        val right = restDossiers.getOrNull(rowIndex * 2 + 1)
         val itemModifier = Modifier.animateItem(
           fadeInSpec = fadeSpec,
           placementSpec = placementSpec,
           fadeOutSpec = fadeSpec,
         )
-        val containerColor: Color
-        val contentColor: Color
-        if (isTrailingSingle) {
-          containerColor = colors.surfaceContainerLow
-          contentColor = colors.onSurface
+        if (right == null) {
+          CompactDossierCard(
+            dossier = left,
+            containerColor = colors.surfaceContainerLow,
+            contentColor = colors.onSurface,
+            onClick = { onDossierClick(left) },
+            modifier = itemModifier,
+            sharedTransitionScope = sharedTransitionScope,
+            animatedVisibilityScope = animatedVisibilityScope,
+            returningDossierId = returningDossierId,
+          )
         } else {
-          val rowIndex = index / 2
-          val columnIndex = index % 2
-          val dossierIndex = 1 + rowIndex * 2 + columnIndex
-          val colorIndex = (columnIndex + dossierIndex) % 3
-          containerColor = when (colorIndex) {
-            0 -> colors.secondaryContainer
-            1 -> colors.tertiaryContainer
-            else -> colors.primaryContainer
-          }
-          contentColor = when (colorIndex) {
-            0 -> colors.onSecondaryContainer
-            1 -> colors.onTertiaryContainer
-            else -> colors.onPrimaryContainer
+          Row(
+            modifier = itemModifier
+              .fillMaxWidth()
+              .height(IntrinsicSize.Max),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            for (columnIndex in 0..1) {
+              val dossier = if (columnIndex == 0) left else right
+              val dossierIndex = 1 + rowIndex * 2 + columnIndex
+              val colorIndex = (columnIndex + dossierIndex) % 3
+              val containerColor = when (colorIndex) {
+                0 -> colors.secondaryContainer
+                1 -> colors.tertiaryContainer
+                else -> colors.primaryContainer
+              }
+              val contentColor = when (colorIndex) {
+                0 -> colors.onSecondaryContainer
+                1 -> colors.onTertiaryContainer
+                else -> colors.onPrimaryContainer
+              }
+              CompactDossierCard(
+                dossier = dossier,
+                containerColor = containerColor,
+                contentColor = contentColor,
+                onClick = { onDossierClick(dossier) },
+                modifier = Modifier
+                  .weight(1f)
+                  .fillMaxHeight(),
+                sharedTransitionScope = sharedTransitionScope,
+                animatedVisibilityScope = animatedVisibilityScope,
+                returningDossierId = returningDossierId,
+              )
+            }
           }
         }
-        CompactDossierCard(
-          dossier = dossier,
-          containerColor = containerColor,
-          contentColor = contentColor,
-          onClick = { onDossierClick(dossier) },
-          modifier = itemModifier,
-          sharedTransitionScope = sharedTransitionScope,
-          animatedVisibilityScope = animatedVisibilityScope,
-          returningDossierId = returningDossierId,
-        )
       }
     }
   }
