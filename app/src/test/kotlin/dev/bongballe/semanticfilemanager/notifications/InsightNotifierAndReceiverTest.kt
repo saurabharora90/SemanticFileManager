@@ -2,8 +2,10 @@ package dev.bongballe.semanticfilemanager.notifications
 
 import android.Manifest
 import android.app.NotificationManager
+import android.content.BroadcastReceiver
 import android.content.Intent
 import android.os.Build
+import android.os.Bundle
 import android.provider.CalendarContract
 import com.google.common.truth.Truth.assertThat
 import dev.bongballe.libs.base.buildAddToCalendarIntent
@@ -39,6 +41,10 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadow.api.Shadow
+import org.robolectric.shadows.ShadowBroadcastPendingResult
+import org.robolectric.shadows.ShadowBroadcastReceiver
+import org.robolectric.util.ReflectionHelpers
 import dev.bongballe.data.testing.fakes.FakeDossierRepository as BaseFakeDossierRepository
 import dev.bongballe.data.testing.fakes.FakeInsightRepository as BaseFakeInsightRepository
 import dev.bongballe.data.testing.fakes.FakeSearchRepository as BaseFakeSearchRepository
@@ -412,10 +418,44 @@ class InsightNotifierAndReceiverTest {
     val receiverDismissIntent = InsightDeepLinkCodec.createDismissBroadcastIntent(app, listOf(dismissId))
     val receiver = InsightDismissReceiver { handler }
     receiver.onReceive(app, Intent("other.action"))
+    assertThat(Shadow.extract<ShadowBroadcastReceiver>(receiver).wentAsync()).isFalse()
     assertThat(insightRepo.statusUpdatesMap).doesNotContainKey(dismissId)
 
+    val pendingResult = createPendingResult()
+    val shadowPendingResult = Shadow.extract<ShadowBroadcastPendingResult>(pendingResult)
+    attachPendingResult(receiver, pendingResult)
     receiver.onReceive(app, receiverDismissIntent)
+    assertThat(Shadow.extract<ShadowBroadcastReceiver>(receiver).wentAsync()).isTrue()
+    assertThat(shadowPendingResult.future.isDone).isTrue()
     assertThat(insightRepo.statusUpdatesMap).containsEntry(dismissId, InsightStatus.DISMISSED)
+
+    val nullHandlerReceiver = InsightDismissReceiver { null }
+    val nullPendingResult = createPendingResult()
+    val nullShadowPendingResult = Shadow.extract<ShadowBroadcastPendingResult>(nullPendingResult)
+    attachPendingResult(nullHandlerReceiver, nullPendingResult)
+    nullHandlerReceiver.onReceive(app, receiverDismissIntent)
+    assertThat(Shadow.extract<ShadowBroadcastReceiver>(nullHandlerReceiver).wentAsync()).isTrue()
+    assertThat(nullShadowPendingResult.future.isDone).isTrue()
+  }
+
+  private fun createPendingResult(): BroadcastReceiver.PendingResult = ReflectionHelpers.callStaticMethod(
+    ShadowBroadcastPendingResult::class.java,
+    "create",
+    ReflectionHelpers.ClassParameter.from(Int::class.javaPrimitiveType, 0),
+    ReflectionHelpers.ClassParameter.from(String::class.java, null),
+    ReflectionHelpers.ClassParameter.from(Bundle::class.java, null),
+    ReflectionHelpers.ClassParameter.from(Boolean::class.javaPrimitiveType, false),
+  )
+
+  private fun attachPendingResult(
+    receiver: BroadcastReceiver,
+    pendingResult: BroadcastReceiver.PendingResult,
+  ) {
+    ReflectionHelpers.callInstanceMethod<Unit>(
+      receiver,
+      "setPendingResult",
+      ReflectionHelpers.ClassParameter.from(BroadcastReceiver.PendingResult::class.java, pendingResult),
+    )
   }
 
   private class FakeInsightRepository : BaseFakeInsightRepository() {
