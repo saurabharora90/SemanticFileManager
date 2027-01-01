@@ -377,6 +377,41 @@ class FilesViewModelTest {
   }
 
   @Test
+  fun removeDocumentFromActiveDossier_doesNotCloseSwitchedDossierWhileSuspended() {
+    val firstId = DocumentId("Download/Lease_2027.pdf")
+    val secondId = DocumentId("Documents/Policy_Original.pdf")
+    val firstDossier = Dossier(id = "d1", name = "First", documentIds = listOf(firstId))
+    val secondDossier = Dossier(id = "d2", name = "Second", documentIds = listOf(secondId))
+    fakeDossiers.dossiersFlow.value = listOf(firstDossier, secondDossier)
+
+    val removeStarted = CompletableDeferred<Unit>()
+    val removeGate = CompletableDeferred<Unit>()
+    fakeDossiers.onBeforeRemove = {
+      removeStarted.complete(Unit)
+      removeGate.await()
+    }
+
+    val vm = createViewModel()
+    settle()
+    vm.openDossier("d1")
+    val firstFile = vm.uiState.value.activeDossier!!.files.single()
+
+    vm.removeDocumentFromActiveDossier(firstFile)
+    settle()
+    assertThat(removeStarted.isCompleted).isTrue()
+
+    vm.openDossier("d2")
+    assertThat(vm.uiState.value.activeDossierId).isEqualTo("d2")
+
+    removeGate.complete(Unit)
+    settle()
+
+    assertThat(vm.uiState.value.activeDossierId).isEqualTo("d2")
+    assertThat(vm.uiState.value.activeDossier?.name).isEqualTo("Second")
+    assertThat(vm.uiState.value.dossiers.map { it.id }).containsExactly("d2")
+  }
+
+  @Test
   fun mergeDossiers_fromLensTracksAutoNamePreservesEditDeduplicatesAndKeepsPinned() {
     val docA = DocumentId("Download/a.pdf")
     val docB = DocumentId("Documents/b.pdf")
@@ -2148,6 +2183,12 @@ class FilesViewModelTest {
     var onAfterCreate: (() -> Unit)? = null
     var onBeforeMerge: ((List<String>, String) -> Unit)? = null
     var onAfterMerge: (() -> Unit)? = null
+    var onBeforeRemove: (suspend () -> Unit)? = null
+
+    override suspend fun removeDocumentFromDossier(dossierId: String, documentId: DocumentId) {
+      onBeforeRemove?.invoke()
+      super.removeDocumentFromDossier(dossierId, documentId)
+    }
 
     override suspend fun mergeDossiers(sourceIds: List<String>, targetName: String): Dossier {
       val orderedIds = sourceIds.distinct()

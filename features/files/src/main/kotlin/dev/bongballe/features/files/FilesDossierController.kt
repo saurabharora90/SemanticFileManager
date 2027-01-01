@@ -273,9 +273,6 @@ internal class FilesDossierController(
           "Dossier remove committed: id=${activeDossier.id}, path=${docId.relativePath}"
         }
       }.await()
-      if (activeDossier.fileCount <= 1) {
-        closeDossier()
-      }
       showMessage("Removed from ${activeDossier.name}")
     }
   }
