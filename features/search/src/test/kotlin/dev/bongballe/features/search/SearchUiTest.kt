@@ -205,7 +205,7 @@ class SearchUiTest {
         answer = AskAnswer(
           answer = "Your lease renewal signature is due Nov 15.",
           cards = listOf(
-            A2uiCard(
+            A2uiCard.Summary(
               title = "Renewal Summary",
               summary = "Sign before Nov 15 to lock in the current monthly rate.",
               highlights = emptyList(),

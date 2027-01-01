@@ -399,14 +399,163 @@ class MlKitGenAiPromptLlmEngineTest {
     }
   }
 
+  @Test
+  fun generateStructuredAsk_returnsUnsupportedWhenStructuredOutputUnsupported(): Unit = runBlocking {
+    var generateStructuredCalls = 0
+    val client = FakePromptModelClient(
+      status = FeatureStatus.AVAILABLE,
+      structuredOutputSupported = false,
+      onGenerateStructuredAsk = { _, _ ->
+        generateStructuredCalls += 1
+        null
+      },
+    )
+    val engine = MlKitGenAiPromptLlmEngine(clientFactory = { client })
+
+    val result = engine.generateStructuredAsk("When does lease expire?")
+    assertThat(result).isEqualTo(StructuredAskResult.Unsupported)
+    assertThat(generateStructuredCalls).isEqualTo(0)
+    engine.close()
+  }
+
+  @Test
+  fun generateStructuredAsk_usesTypedTokenBudgetAndMapsStructuredResponse(): Unit = runBlocking {
+    val recordedPrompts = mutableListOf<String>()
+    var typedCountCalls = 0
+    val client = FakePromptModelClient(
+      status = FeatureStatus.AVAILABLE,
+      tokenLimit = 200,
+      structuredOutputSupported = true,
+      onCountStructuredTokens = { prompt ->
+        typedCountCalls += 1
+        prompt.length
+      },
+      onGenerateStructuredAsk = { prompt, _ ->
+        recordedPrompts.add(prompt)
+        GenerableAskResponse(
+          answer = "Lease ends Dec 31 [1].",
+          cards = listOf(
+            GenerableAskCard(
+              kind = "timeline",
+              title = "Key dates",
+              primaryText = null,
+              secondaryText = null,
+              tertiaryText = null,
+              items = listOf(
+                GenerableCardItem(label = "Dec 31, 2026", value = "Lease expires", extra = "2026-12-31"),
+              ),
+              citations = listOf(1),
+            ),
+          ),
+        )
+      },
+    )
+    val engine = MlKitGenAiPromptLlmEngine(clientFactory = { client })
+
+    val result = engine.generateStructuredAsk("A".repeat(400), maxOutputTokens = 100)
+    assertThat(typedCountCalls).isGreaterThan(0)
+    assertThat(recordedPrompts.first().length).isAtMost(100)
+    assertThat(result).isInstanceOf(StructuredAskResult.Success::class.java)
+    val response = (result as StructuredAskResult.Success).response
+    assertThat(response.answer).isEqualTo("Lease ends Dec 31 [1].")
+    assertThat(response.cards).hasSize(1)
+    val card = response.cards.first() as dev.bongballe.libs.model.A2uiCard.Timeline
+    assertThat(card.items.first().isoDate).isEqualTo("2026-12-31")
+    engine.close()
+  }
+
+  @Test
+  fun generateStructuredAsk_returnsUnsupportedWhenTokenCountingHitsFallbackError(): Unit = runBlocking {
+    val errorCodes = listOf(
+      GenAiException.ErrorCode.STRUCTURED_OUTPUT_REQUEST_ERROR,
+      GenAiException.ErrorCode.FEATURE_NOT_FOUND,
+    )
+    for (code in errorCodes) {
+      var generateCalls = 0
+      val client = FakePromptModelClient(
+        status = FeatureStatus.AVAILABLE,
+        tokenLimit = 200,
+        structuredOutputSupported = true,
+        onCountStructuredTokens = { throw GenAiException("Unsupported", null, code) },
+        onGenerateStructuredAsk = { _, _ ->
+          generateCalls += 1
+          null
+        },
+      )
+      val engine = MlKitGenAiPromptLlmEngine(clientFactory = { client })
+      assertThat(engine.generateStructuredAsk("Q".repeat(64))).isEqualTo(StructuredAskResult.Unsupported)
+      assertThat(generateCalls).isEqualTo(0)
+      engine.close()
+    }
+  }
+
+  @Test
+  fun generateStructuredAsk_returnsFailedOnStructuredOutputParseOrMaxTokenErrors(): Unit = runBlocking {
+    val errorCodes = listOf(
+      GenAiException.ErrorCode.STRUCTURED_OUTPUT_REQUEST_ERROR,
+      GenAiException.ErrorCode.STRUCTURED_OUTPUT_RESPONSE_ERROR,
+      GenAiException.ErrorCode.STRUCTURED_OUTPUT_MAX_TOKENS_ERROR,
+      GenAiException.ErrorCode.FEATURE_NOT_FOUND,
+    )
+    for (code in errorCodes) {
+      val client = FakePromptModelClient(
+        status = FeatureStatus.AVAILABLE,
+        structuredOutputSupported = true,
+        onGenerateStructuredAsk = { _, _ ->
+          throw GenAiException("Structured failed", null, code)
+        },
+      )
+      val engine = MlKitGenAiPromptLlmEngine(clientFactory = { client })
+      assertThat(engine.generateStructuredAsk("Question?")).isEqualTo(StructuredAskResult.Failed)
+      engine.close()
+    }
+  }
+
+  @Test
+  fun generateStructuredAsk_propagatesQuotaAndBackgroundExceptions(): Unit = runBlocking {
+    val quotaClient = FakePromptModelClient(
+      status = FeatureStatus.AVAILABLE,
+      structuredOutputSupported = true,
+      onGenerateStructuredAsk = { _, _ ->
+        throw GenAiException(
+          "Quota",
+          null,
+          GenAiException.ErrorCode.PER_APP_BATTERY_USE_QUOTA_EXCEEDED,
+          Duration.ofMinutes(10),
+        )
+      },
+    )
+    val quotaEngine = MlKitGenAiPromptLlmEngine(clientFactory = { quotaClient })
+    assertThrows(LlmQuotaExceededException::class.java) {
+      runBlocking { quotaEngine.generateStructuredAsk("Hello") }
+    }
+    quotaEngine.close()
+
+    val bgClient = FakePromptModelClient(
+      status = FeatureStatus.AVAILABLE,
+      structuredOutputSupported = true,
+      onGenerateStructuredAsk = { _, _ ->
+        throw GenAiException("Blocked", null, GenAiException.ErrorCode.BACKGROUND_USE_BLOCKED)
+      },
+    )
+    val bgEngine = MlKitGenAiPromptLlmEngine(clientFactory = { bgClient })
+    assertThrows(LlmBackgroundBlockedException::class.java) {
+      runBlocking { bgEngine.generateStructuredAsk("Hello") }
+    }
+    bgEngine.close()
+  }
+
   private class FakePromptModelClient(
     private val status: Int = FeatureStatus.AVAILABLE,
     private val baseModelName: String = "nano-v3",
     private val tokenLimit: Int = 4_000,
+    private val structuredOutputSupported: Boolean = false,
     private val onCheckStatus: suspend () -> Int = { status },
     private val onDownload: () -> Flow<DownloadStatus> = { emptyFlow() },
     private val onCountTokens: suspend (String) -> Int = { it.length / 4 },
+    private val onCountStructuredTokens: suspend (String) -> Int = { onCountTokens(it) },
     private val onGenerate: suspend (String, Int) -> String = { _, _ -> "ok" },
+    private val onGenerateStructuredAsk: suspend (String, Int) -> GenerableAskResponse? = { _, _ -> null },
   ) : PromptModelClient {
     var downloadCount = 0
     var warmupCount = 0
@@ -432,8 +581,16 @@ class MlKitGenAiPromptLlmEngineTest {
 
     override suspend fun countTokens(prompt: String, maxOutputTokens: Int): Int = onCountTokens(prompt)
 
+    override suspend fun isStructuredOutputSupported(): Boolean = structuredOutputSupported
+
+    override suspend fun countStructuredAskTokens(prompt: String, maxOutputTokens: Int): Int =
+      onCountStructuredTokens(prompt)
+
     override suspend fun generateContent(prompt: String, maxOutputTokens: Int): String =
       onGenerate(prompt, maxOutputTokens)
+
+    override suspend fun generateStructuredAsk(prompt: String, maxOutputTokens: Int): GenerableAskResponse? =
+      onGenerateStructuredAsk(prompt, maxOutputTokens)
 
     override fun close() {
       closed = true
