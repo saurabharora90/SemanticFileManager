@@ -1669,4 +1669,136 @@ class DocumentIndexPipelineTest {
     assertThat(afterWipe.isInitialIndex).isTrue()
     assertThat(afterWipe.indexedCount).isEqualTo(2)
   }
+
+  @Test
+  fun markInsightsSeen_transitionsOnlyNewInsightsAtomically(): Unit = runBlocking {
+    val docId = DocumentId("Documents/lease.pdf")
+    val newDeadline = Insight.Deadline(
+      id = dev.bongballe.libs.model.InsightId("dl:new"),
+      status = dev.bongballe.libs.model.InsightStatus.NEW,
+      documentIds = listOf(docId),
+      createdAtEpochMillis = 1_000L,
+      title = "New",
+      dueDateIso = "2027-06-30",
+      contextSnippet = "Due",
+    )
+    val doneDeadline = newDeadline.copy(
+      id = dev.bongballe.libs.model.InsightId("dl:done"),
+      status = dev.bongballe.libs.model.InsightStatus.DONE,
+    )
+    val dismissedDeadline = newDeadline.copy(
+      id = dev.bongballe.libs.model.InsightId("dl:dismissed"),
+      status = dev.bongballe.libs.model.InsightStatus.DISMISSED,
+    )
+    store.replaceInsights(listOf(newDeadline, doneDeadline, dismissedDeadline))
+
+    insightRepo.markInsightsSeen(listOf(newDeadline.id, doneDeadline.id, dismissedDeadline.id))
+
+    val byId = store.getAllInsights().associateBy { it.id }
+    assertThat(byId.getValue(newDeadline.id).status).isEqualTo(dev.bongballe.libs.model.InsightStatus.SEEN)
+    assertThat(byId.getValue(doneDeadline.id).status).isEqualTo(dev.bongballe.libs.model.InsightStatus.DONE)
+    assertThat(byId.getValue(dismissedDeadline.id).status).isEqualTo(dev.bongballe.libs.model.InsightStatus.DISMISSED)
+  }
+
+  @Test
+  fun sync_marksIncompleteBeforeDeletionAndSha256BackfillSoNextSyncReconciles(): Unit = runBlocking {
+    val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
+    val leaseFile = File(docsDir, "lease.txt").apply {
+      writeText("Apartment lease expires on 2027-06-30.")
+    }
+    indexer.sync(nowEpochMillis = 1_000L)
+    assertThat(store.readFingerprint()?.isComplete).isTrue()
+    assertThat(store.getAllInsights().filterIsInstance<Insight.Deadline>()).isNotEmpty()
+
+    // Pure deletion interrupted right after removeDocuments must leave isComplete = false.
+    leaseFile.delete()
+    var failAfterRemove = true
+    val interruptingRemoveStore = object : IndexStore by store {
+      override fun removeDocuments(ids: Collection<DocumentId>) {
+        store.removeDocuments(ids)
+        if (failAfterRemove) {
+          failAfterRemove = false
+          throw CancellationException("Simulated worker preemption after deletion")
+        }
+      }
+    }
+    val interruptingRemoveIndexer = DefaultDocumentIndexer(
+      fileStorage = fileStorage,
+      extractor = DefaultDocumentExtractor(Dispatchers.Unconfined),
+      chunker = TextChunker(),
+      embedder = DeterministicHashEmbedder(),
+      store = interruptingRemoveStore,
+      deadlineExtractor = DeadlineExtractor(),
+      duplicateDetector = DuplicateDetector(),
+      dossierClusterer = EmbeddingDossierClusterer(),
+      ioContext = Dispatchers.Unconfined,
+    )
+    var caughtRemovalCancel = false
+    try {
+      interruptingRemoveIndexer.sync(nowEpochMillis = 2_000L)
+    } catch (_: CancellationException) {
+      caughtRemovalCancel = true
+    }
+    assertThat(caughtRemovalCancel).isTrue()
+    assertThat(store.readFingerprint()?.isComplete).isFalse()
+
+    indexer.sync(nowEpochMillis = 3_000L)
+    assertThat(store.readFingerprint()?.isComplete).isTrue()
+    assertThat(store.getAllInsights().filterIsInstance<Insight.Deadline>()).isEmpty()
+
+    // SHA-256 backfill interrupted right after batch write must also leave isComplete = false.
+    val dlDir = File(storageRoot, "Download").apply { mkdirs() }
+    val content = "Exact duplicate contract body for backfill recovery test."
+    val docA = File(docsDir, "contract_a.txt").apply { writeText(content) }
+    val docB = File(dlDir, "contract_b.txt").apply { writeText(content) }
+    indexer.sync(nowEpochMillis = 4_000L)
+    // Simulate pre-existing indexed rows lacking sha256 digests so backfillCollidingSha256 runs.
+    val metaA = store.getDocument(DocumentId("Documents/contract_a.txt"))!!
+    val metaB = store.getDocument(DocumentId("Download/contract_b.txt"))!!
+    store.upsertDocument(
+      IndexedDocument(metaA.metadata.copy(sha256 = null), metaA.documentVector, metaA.extractedNumbers),
+      emptyList(),
+    )
+    store.upsertDocument(
+      IndexedDocument(metaB.metadata.copy(sha256 = null), metaB.documentVector, metaB.extractedNumbers),
+      emptyList(),
+    )
+    store.replaceInsights(emptyList())
+    assertThat(store.readFingerprint()?.isComplete).isTrue()
+
+    var failAfterBackfill = true
+    val interruptingBackfillStore = object : IndexStore by store {
+      override fun updateDocumentSha256Batch(updates: Map<DocumentId, String>) {
+        store.updateDocumentSha256Batch(updates)
+        if (failAfterBackfill) {
+          failAfterBackfill = false
+          throw CancellationException("Simulated worker preemption after SHA-256 backfill")
+        }
+      }
+    }
+    val interruptingBackfillIndexer = DefaultDocumentIndexer(
+      fileStorage = fileStorage,
+      extractor = DefaultDocumentExtractor(Dispatchers.Unconfined),
+      chunker = TextChunker(),
+      embedder = DeterministicHashEmbedder(),
+      store = interruptingBackfillStore,
+      deadlineExtractor = DeadlineExtractor(),
+      duplicateDetector = DuplicateDetector(),
+      dossierClusterer = EmbeddingDossierClusterer(),
+      ioContext = Dispatchers.Unconfined,
+    )
+    var caughtBackfillCancel = false
+    try {
+      interruptingBackfillIndexer.sync(nowEpochMillis = 5_000L)
+    } catch (_: CancellationException) {
+      caughtBackfillCancel = true
+    }
+    assertThat(caughtBackfillCancel).isTrue()
+    assertThat(docA.isFile && docB.isFile).isTrue()
+    assertThat(store.readFingerprint()?.isComplete).isFalse()
+
+    indexer.sync(nowEpochMillis = 6_000L)
+    assertThat(store.readFingerprint()?.isComplete).isTrue()
+    assertThat(store.getAllInsights().filterIsInstance<Insight.Duplicate>()).isNotEmpty()
+  }
 }

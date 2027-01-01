@@ -326,12 +326,12 @@ class MlKitGenAiEmbedder internal constructor(
 
   @Suppress("TooGenericExceptionCaught")
   private suspend fun acquireReadyModel(allowDownload: Boolean): AcquireOutcome {
+    var models: List<EmbeddingModel> = emptyList()
     var selected: EmbeddingModel? = null
     var retained = false
     return try {
-      val models = modelsProvider()
+      models = modelsProvider()
       selected = selectPreferredModel(models)
-      models.filter { it !== selected }.forEach { it.closeQuietly() }
       val model = selected ?: return AcquireOutcome.Unavailable
 
       val statusOutcome = ensureModelStatusReady(model, allowDownload)
@@ -380,8 +380,10 @@ class MlKitGenAiEmbedder internal constructor(
       logcat(LogPriority.WARN) { "ML Kit GenAI embedding transiently unavailable: ${t.asLog()}" }
       AcquireOutcome.TransientError(t)
     } finally {
-      if (!retained) {
-        selected?.closeQuietly()
+      for (candidate in models) {
+        if (!retained || candidate !== selected) {
+          candidate.closeQuietly()
+        }
       }
     }
   }

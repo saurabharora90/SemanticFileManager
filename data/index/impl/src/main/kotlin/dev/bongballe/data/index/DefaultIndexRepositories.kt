@@ -593,6 +593,14 @@ internal constructor(
       logcat(LogPriority.DEBUG) { "Updated insight status: id=${id.value}, status=$status" }
     }
 
+  override suspend fun markInsightsSeen(ids: Collection<InsightId>) {
+    if (ids.isEmpty()) return
+    withContext(ioContext) {
+      store.markInsightsSeen(ids)
+      logcat(LogPriority.DEBUG) { "Marked insights seen: requested=${ids.size}" }
+    }
+  }
+
   override suspend fun markNotified(id: InsightId, notifiedAtEpochMillis: Long) =
     withContext(ioContext) {
       store.markInsightNotified(id, notifiedAtEpochMillis)

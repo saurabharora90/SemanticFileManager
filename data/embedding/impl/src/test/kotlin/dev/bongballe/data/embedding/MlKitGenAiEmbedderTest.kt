@@ -662,6 +662,28 @@ class MlKitGenAiEmbedderTest {
     assertThat(second.closed).isTrue()
   }
 
+  @Test
+  fun resolveDescriptor_closesAllCandidateModelsWhenSelectionThrows(): Unit = runBlocking {
+    val first = FakeEmbeddingModel(
+      signature = "embedding_gemma_v2",
+      supportedOutputDimensions = listOf(256),
+      onIsDeprecated = { throw IllegalStateException("IPC failed during deprecation check") },
+    )
+    val second = FakeEmbeddingModel(
+      signature = "embedding_gemma_v1",
+      supportedOutputDimensions = listOf(256),
+    )
+    val embedder = MlKitGenAiEmbedder(
+      targetDimension = 256,
+      modelsProvider = { listOf(first, second) },
+    )
+
+    val result = embedder.resolveDescriptor(allowDownload = true)
+    assertThat(result).isInstanceOf(EmbedderResolution.TransientError::class.java)
+    assertThat(first.closed).isTrue()
+    assertThat(second.closed).isTrue()
+  }
+
   private class FakeEmbeddingModel(
     private val signature: String,
     private val supportedOutputDimensions: List<Int>,
@@ -672,6 +694,7 @@ class MlKitGenAiEmbedderTest {
     private val downloadFlow: Flow<DownloadStatus> = emptyFlow(),
     private val onGenerateEmbedding: suspend () -> Unit = {},
     private val onGenerateWithRequest: (suspend (EmbeddingRequest) -> EmbeddingResult)? = null,
+    private val onIsDeprecated: () -> Unit = {},
   ) : EmbeddingModel {
     var warmupCount: Int = 0
       private set
@@ -721,7 +744,10 @@ class MlKitGenAiEmbedderTest {
         supportedOutputDimensions = supportedOutputDimensions,
       )
 
-    override suspend fun isDeprecated(): Boolean = deprecated
+    override suspend fun isDeprecated(): Boolean {
+      onIsDeprecated()
+      return deprecated
+    }
 
     override fun close() {
       closed = true

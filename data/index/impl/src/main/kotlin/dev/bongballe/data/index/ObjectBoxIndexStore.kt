@@ -475,6 +475,25 @@ internal class ObjectBoxIndexStore private constructor(
     }
   }
 
+  override fun markInsightsSeen(ids: Collection<InsightId>) {
+    if (ids.isEmpty()) return
+    val rawIds = ids.map { it.value }.distinct().toTypedArray()
+    boxStore.runInTx {
+      val entities = insightBox.query(InsightEntity_.insightId.oneOf(rawIds)).build().use { it.find() }
+      val toPut = mutableListOf<InsightEntity>()
+      for (existing in entities) {
+        val decoded = json.decodeFromString(Insight.serializer(), existing.json)
+        if (decoded.status == InsightStatus.NEW) {
+          existing.json = json.encodeToString(Insight.serializer(), withStatus(decoded, InsightStatus.SEEN))
+          toPut.add(existing)
+        }
+      }
+      if (toPut.isNotEmpty()) {
+        insightBox.put(toPut)
+      }
+    }
+  }
+
   override fun markInsightNotified(id: InsightId, notifiedAtEpochMillis: Long) {
     boxStore.runInTx {
       val existing = insightBox.query(InsightEntity_.insightId.equal(id.value)).build().use { it.findUnique() }

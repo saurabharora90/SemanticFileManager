@@ -296,11 +296,6 @@ internal constructor(
 
       val existingMetaList = store.getAllDocumentMetadata()
       val removedIds = existingMetaList.map { it.id }.filter { it !in scannedById }
-      if (removedIds.isNotEmpty()) {
-        coroutineContext.ensureActive()
-        store.removeDocuments(removedIds)
-      }
-
       val existingById = existingMetaList.associateBy { it.id }
       val toProcess = scanned
         .filter { candidate ->
@@ -330,8 +325,39 @@ internal constructor(
           "removed=${removedIds.size}"
       }
 
+      var markedIncomplete = false
+      fun markSyncIncompleteIfNeeded() {
+        if (!markedIncomplete) {
+          store.writeFingerprint(targetFingerprint.copy(isComplete = false))
+          markedIncomplete = true
+        }
+      }
+
+      if (cleared ||
+        resumeIncomplete ||
+        existingFingerprint == null ||
+        toProcess.isNotEmpty() ||
+        removedIds.isNotEmpty() ||
+        needsDossierRefresh ||
+        needsInsightRefresh
+      ) {
+        markSyncIncompleteIfNeeded()
+      }
+
+      if (removedIds.isNotEmpty()) {
+        coroutineContext.ensureActive()
+        store.removeDocuments(removedIds)
+      }
+
       val toProcessIds = toProcess.map { it.id }.toSet()
-      val backfilledCount = backfillCollidingSha256(scanned, existingById, sizeCounts, toProcessIds, syncMode)
+      val backfilledCount = backfillCollidingSha256(
+        scanned = scanned,
+        existingById = existingById,
+        sizeCounts = sizeCounts,
+        toProcessIds = toProcessIds,
+        syncMode = syncMode,
+        onBeforeWrite = ::markSyncIncompleteIfNeeded,
+      )
       if (!cleared &&
         !resumeIncomplete &&
         !needsDossierRefresh &&
@@ -352,10 +378,6 @@ internal constructor(
         )
         emitProgress(completed, onProgress)
         return completed
-      }
-
-      if (cleared || resumeIncomplete || existingFingerprint == null || toProcess.isNotEmpty()) {
-        store.writeFingerprint(targetFingerprint.copy(isComplete = false))
       }
 
       var processed = 0
@@ -523,6 +545,7 @@ internal constructor(
     sizeCounts: Map<Long, Int>,
     toProcessIds: Set<DocumentId>,
     syncMode: IndexSyncMode,
+    onBeforeWrite: () -> Unit = {},
   ): Int {
     val updates = LinkedHashMap<DocumentId, String>()
     for (candidate in scanned) {
@@ -544,6 +567,7 @@ internal constructor(
       }
     }
     if (updates.isNotEmpty()) {
+      onBeforeWrite()
       store.updateDocumentSha256Batch(updates)
     }
     return updates.size

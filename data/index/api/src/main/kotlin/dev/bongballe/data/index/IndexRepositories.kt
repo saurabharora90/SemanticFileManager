@@ -56,6 +56,11 @@ interface CleanupRepository {
 interface InsightRepository {
   fun observeInsights(includeDismissed: Boolean = false): Flow<List<Insight>>
   suspend fun updateStatus(id: InsightId, status: InsightStatus)
+  suspend fun markInsightsSeen(ids: Collection<InsightId>) {
+    for (id in ids) {
+      updateStatus(id, InsightStatus.SEEN)
+    }
+  }
   suspend fun markNotified(id: InsightId, notifiedAtEpochMillis: Long = System.currentTimeMillis())
 }
 

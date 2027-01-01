@@ -87,6 +87,7 @@ internal interface IndexStore {
   fun replaceInsights(insights: List<Insight>)
   fun updateInsights(transform: (List<Insight>) -> List<Insight>): List<Insight>
   fun updateInsightStatus(id: InsightId, status: InsightStatus)
+  fun markInsightsSeen(ids: Collection<InsightId>)
   fun markInsightNotified(id: InsightId, notifiedAtEpochMillis: Long)
 
   fun observeDossiers(): Flow<List<Dossier>>
