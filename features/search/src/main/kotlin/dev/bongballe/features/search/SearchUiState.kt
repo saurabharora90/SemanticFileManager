@@ -3,6 +3,7 @@ package dev.bongballe.features.search
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import dev.bongballe.libs.model.AskAnswer
+import dev.bongballe.libs.model.DocumentComparison
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentType
 import dev.bongballe.libs.model.LlmAvailability
@@ -51,7 +52,13 @@ data class SearchResultItemUiModel(
   val file: File? = null,
 )
 
-data class SearchAskUiState(val isLoading: Boolean = false, val answer: AskAnswer? = null)
+data class SearchComparisonUiState(val isLoading: Boolean = false, val comparison: DocumentComparison? = null)
+
+data class SearchAskUiState(
+  val isLoading: Boolean = false,
+  val answer: AskAnswer? = null,
+  val comparisonState: SearchComparisonUiState = SearchComparisonUiState(),
+)
 
 data class SearchSnackbarEvent(val id: Long, val text: String)
 

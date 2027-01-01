@@ -488,6 +488,7 @@ class MainActivity(
                 searchRequest?.let { request ->
                   SearchBottomSheet(
                     launchRequest = request,
+                    onShareClean = { documentId -> shareCleanTarget = documentId },
                     onDismissRequest = { searchRequest = null },
                   )
                 }

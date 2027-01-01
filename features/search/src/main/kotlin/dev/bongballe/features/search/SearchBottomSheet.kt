@@ -38,6 +38,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.bongballe.libs.base.openAddToCalendar
 import dev.bongballe.libs.base.openFileNatively
 import dev.bongballe.libs.design.SfmEmptyStateCard
 import dev.bongballe.libs.design.SfmModalBottomSheet
@@ -45,6 +46,7 @@ import dev.bongballe.libs.design.SfmSectionHeader
 import dev.bongballe.libs.design.SfmSectionHeaderDefaults
 import dev.bongballe.libs.design.SfmSnackbarHost
 import dev.bongballe.libs.design.rememberSfmBottomSheetState
+import dev.bongballe.libs.model.A2uiAction
 import dev.bongballe.libs.model.DocumentId
 import dev.zacsweers.metrox.viewmodel.metroViewModel
 import kotlinx.coroutines.flow.first
@@ -57,6 +59,7 @@ fun SearchBottomSheet(
   launchRequest: SearchLaunchRequest,
   onDismissRequest: () -> Unit,
   modifier: Modifier = Modifier,
+  onShareClean: (DocumentId) -> Unit = {},
   viewModel: SearchViewModel = metroViewModel(),
 ) {
   val context = LocalContext.current
@@ -128,6 +131,26 @@ fun SearchBottomSheet(
     }
   }
 
+  val handleAction: (A2uiAction) -> Unit = { action ->
+    when (action) {
+      is A2uiAction.OpenDocument -> openDocument(action.documentId)
+      is A2uiAction.AddDeadlineReminder -> {
+        val opened = openAddToCalendar(context, action.title, action.dueDateIso)
+        if (!opened) {
+          viewModel.showMessage("No calendar app available.")
+        }
+      }
+      is A2uiAction.RedactAndShare -> {
+        keyboardController?.hide()
+        dismissSheet()
+        onShareClean(action.documentId)
+      }
+      is A2uiAction.CompareDocuments -> {
+        viewModel.compareDocuments(action.previousDocumentId, action.latestDocumentId)
+      }
+    }
+  }
+
   SfmModalBottomSheet(
     onDismissRequest = dismissSheet,
     modifier = modifier,
@@ -144,6 +167,7 @@ fun SearchBottomSheet(
       onSelectSuggestion = viewModel::onSelectSuggestion,
       onAskOnDevice = viewModel::askOnDevice,
       onOpenDocument = openDocument,
+      onAction = handleAction,
       onDone = dismissWithAnimation,
     )
   }
@@ -161,6 +185,7 @@ internal fun SearchSheetContent(
   onOpenDocument: (DocumentId) -> Unit,
   onDone: () -> Unit,
   modifier: Modifier = Modifier,
+  onAction: (A2uiAction) -> Unit = {},
   focusRequestKey: Long? = null,
   snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
 ) {
@@ -224,6 +249,8 @@ internal fun SearchSheetContent(
               SearchAskAnswerCard(
                 answer = answer,
                 onOpenDocument = onOpenDocument,
+                onAction = onAction,
+                comparisonState = uiState.askState.comparisonState,
               )
             }
           } else if (uiState.canAskOnDevice) {

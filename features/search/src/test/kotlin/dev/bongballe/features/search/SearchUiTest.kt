@@ -6,6 +6,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.StateRestorationTester
@@ -13,6 +14,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
 import dev.bongballe.data.files.FileStorageRepository
@@ -21,7 +23,10 @@ import dev.bongballe.data.index.DocumentCatalogRepository
 import dev.bongballe.data.index.SearchRepository
 import dev.bongballe.data.llm.DocumentAskRepository
 import dev.bongballe.data.preferences.UserPreferencesRepository
+import dev.bongballe.libs.model.A2uiAction
 import dev.bongballe.libs.model.A2uiCard
+import dev.bongballe.libs.model.A2uiComparisonRow
+import dev.bongballe.libs.model.A2uiTimelineItem
 import dev.bongballe.libs.model.AskAnswer
 import dev.bongballe.libs.model.Citation
 import dev.bongballe.libs.model.DocumentComparison
@@ -255,6 +260,185 @@ class SearchUiTest {
 
     composeTestRule.onNodeWithText("Lease_2027_Renewal.pdf · p.2").performClick()
     assertThat(openedDoc).isEqualTo(leaseId)
+  }
+
+  @Test
+  fun askAnswer_rendersAllA2uiCardTypesAndDispatchesActions() {
+    val prevId = DocumentId("Documents/lease_2025.pdf")
+    val latestId = DocumentId("Documents/lease_2026.pdf")
+    val dispatched = mutableListOf<A2uiAction>()
+
+    val openAction = A2uiAction.OpenDocument(latestId, pageNumber = 2, label = "Open p.2")
+    val reminderAction = A2uiAction.AddDeadlineReminder(
+      title = "Sign renewal",
+      dueDateIso = "2026-11-15",
+      documentId = latestId,
+      label = "Add to calendar",
+    )
+    val compareAction = A2uiAction.CompareDocuments(prevId, latestId, label = "Compare versions")
+    val shareCleanAction = A2uiAction.RedactAndShare(latestId, label = "Share clean")
+
+    val state = SearchUiState(
+      query = "How did my lease change?",
+      askState = SearchAskUiState(
+        answer = AskAnswer(
+          answer = "Rent rose from $2,250 to $2,400 [1, 2].",
+          cards = listOf(
+            A2uiCard.Summary(
+              title = "Summary heading",
+              summary = "Two changes found.",
+              highlights = listOf("Parking unchanged"),
+              actions = listOf(openAction),
+            ),
+            A2uiCard.FactCallout(
+              title = "Monthly rent",
+              value = "$2,400",
+              subtitle = "Starts Jan 2027",
+              actions = listOf(shareCleanAction),
+            ),
+            A2uiCard.Timeline(
+              title = "Key dates",
+              items = listOf(A2uiTimelineItem("Nov 15, 2026", "Sign renewal", isoDate = "2026-11-15")),
+              actions = listOf(reminderAction),
+            ),
+            A2uiCard.ComparisonTable(
+              title = "Lease diff",
+              columnA = "2025",
+              columnB = "2026",
+              rows = listOf(A2uiComparisonRow("Rent", "$2,250", "$2,400")),
+              actions = listOf(compareAction),
+            ),
+          ),
+          citations = listOf(
+            Citation(1, prevId, "lease_2025.pdf", pageNumber = 1, excerpt = "$2,250"),
+            Citation(2, latestId, "lease_2026.pdf", pageNumber = 2, excerpt = "$2,400"),
+          ),
+          isGrounded = true,
+        ),
+      ),
+    )
+
+    composeTestRule.setContentWithTheme {
+      SearchSheetContent(
+        uiState = state,
+        onQueryChange = {},
+        onSubmitQuery = {},
+        onClearQuery = {},
+        onClearScope = {},
+        onSelectSuggestion = {},
+        onAskOnDevice = {},
+        onOpenDocument = {},
+        onAction = { dispatched.add(it) },
+        onDone = {},
+      )
+    }
+
+    composeTestRule.onNodeWithText("Summary heading").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithText("Open p.2").performScrollTo().performClick()
+    composeTestRule.onNodeWithText("Monthly rent").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithText("Share clean").performScrollTo().performClick()
+    composeTestRule.onNodeWithText("Sign renewal").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithText("Add to calendar").performScrollTo().performClick()
+    composeTestRule.onNodeWithText("Lease diff").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithText("Compare versions").performScrollTo().performClick()
+
+    assertThat(dispatched).containsExactly(openAction, shareCleanAction, reminderAction, compareAction).inOrder()
+  }
+
+  @Test
+  fun askAnswer_rendersInlineVersionComparison() {
+    val prevId = DocumentId("Documents/lease_2025.pdf")
+    val latestId = DocumentId("Documents/lease_2026.pdf")
+    var openedDoc: DocumentId? = null
+
+    val state = SearchUiState(
+      query = "Compare my leases",
+      askState = SearchAskUiState(
+        answer = AskAnswer(
+          answer = "See the comparison below.",
+          citations = emptyList(),
+          isGrounded = true,
+        ),
+        comparisonState = SearchComparisonUiState(
+          comparison = DocumentComparison(
+            previousDocumentId = prevId,
+            latestDocumentId = latestId,
+            summary = "Rent increased by $150/mo.",
+            keyChanges = listOf("Deposit remained $2,400"),
+            citations = listOf(Citation(1, prevId, "lease_2025.pdf", pageNumber = 1, excerpt = "$2,250")),
+          ),
+        ),
+      ),
+    )
+
+    composeTestRule.setContentWithTheme {
+      SearchSheetContent(
+        uiState = state,
+        onQueryChange = {},
+        onSubmitQuery = {},
+        onClearQuery = {},
+        onClearScope = {},
+        onSelectSuggestion = {},
+        onAskOnDevice = {},
+        onOpenDocument = { openedDoc = it },
+        onDone = {},
+      )
+    }
+
+    composeTestRule.onNodeWithText("Version comparison").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Rent increased by $150/mo.").assertIsDisplayed()
+    composeTestRule.onNodeWithText("• Deposit remained $2,400").assertIsDisplayed()
+    composeTestRule.onNodeWithText("lease_2025.pdf · p.1").performClick()
+    assertThat(openedDoc).isEqualTo(prevId)
+  }
+
+  @Test
+  fun askAnswer_disablesCompareChipWhileComparisonLoading() {
+    val prevId = DocumentId("Documents/lease_2025.pdf")
+    val latestId = DocumentId("Documents/lease_2026.pdf")
+    var dispatchedCount = 0
+
+    val state = SearchUiState(
+      query = "Compare my leases",
+      askState = SearchAskUiState(
+        answer = AskAnswer(
+          answer = "See lease changes below.",
+          cards = listOf(
+            A2uiCard.ComparisonTable(
+              title = "Lease diff",
+              columnA = "2025",
+              columnB = "2026",
+              rows = listOf(A2uiComparisonRow("Rent", "$2,250", "$2,400")),
+              actions = listOf(
+                A2uiAction.CompareDocuments(prevId, latestId, label = "Compare versions"),
+              ),
+            ),
+          ),
+          citations = emptyList(),
+          isGrounded = true,
+        ),
+        comparisonState = SearchComparisonUiState(isLoading = true),
+      ),
+    )
+
+    composeTestRule.setContentWithTheme {
+      SearchSheetContent(
+        uiState = state,
+        onQueryChange = {},
+        onSubmitQuery = {},
+        onClearQuery = {},
+        onClearScope = {},
+        onSelectSuggestion = {},
+        onAskOnDevice = {},
+        onOpenDocument = {},
+        onAction = { dispatchedCount++ },
+        onDone = {},
+      )
+    }
+
+    composeTestRule.onNodeWithText("Compare versions").performScrollTo().assertIsNotEnabled()
+    composeTestRule.onNodeWithText("Compare versions").performClick()
+    assertThat(dispatchedCount).isEqualTo(0)
   }
 
   @Test

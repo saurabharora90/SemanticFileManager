@@ -34,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
@@ -47,7 +48,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.bongballe.libs.base.formatByteSize
 import dev.bongballe.libs.base.formatSearchableInventorySummary
+import dev.bongballe.libs.design.SfmActionChipRow
+import dev.bongballe.libs.design.SfmActionChipRowDefaults
 import dev.bongballe.libs.design.SfmBadgeTone
+import dev.bongballe.libs.design.SfmComparisonTableCard
+import dev.bongballe.libs.design.SfmComparisonTableCardDefaults
+import dev.bongballe.libs.design.SfmFactCalloutCard
+import dev.bongballe.libs.design.SfmFactCalloutCardDefaults
 import dev.bongballe.libs.design.SfmFileRowDefaults
 import dev.bongballe.libs.design.SfmFileThumbnail
 import dev.bongballe.libs.design.SfmHeroCard
@@ -56,9 +63,13 @@ import dev.bongballe.libs.design.SfmListItemCard
 import dev.bongballe.libs.design.SfmStatusBadge
 import dev.bongballe.libs.design.SfmSuggestionChip
 import dev.bongballe.libs.design.SfmSuggestionChipDefaults
+import dev.bongballe.libs.design.SfmTimelineCard
+import dev.bongballe.libs.design.SfmTimelineCardDefaults
 import dev.bongballe.libs.design.SfmTonalButton
+import dev.bongballe.libs.model.A2uiAction
 import dev.bongballe.libs.model.A2uiCard
 import dev.bongballe.libs.model.AskAnswer
+import dev.bongballe.libs.model.Citation
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentType
 import dev.bongballe.libs.model.SearchDiscoverySnapshot
@@ -333,11 +344,17 @@ internal fun SearchAskLoadingCard(modifier: Modifier = Modifier) {
 internal fun SearchAskAnswerCard(
   answer: AskAnswer,
   onOpenDocument: (DocumentId) -> Unit,
+  onAction: (A2uiAction) -> Unit,
   modifier: Modifier = Modifier,
+  comparisonState: SearchComparisonUiState = SearchComparisonUiState(),
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
   val isError = answer.errorReason != null
+  val hasSupporting = answer.cards.isNotEmpty() ||
+    answer.citations.isNotEmpty() ||
+    comparisonState.isLoading ||
+    comparisonState.comparison != null
 
   SfmHeroCard(
     modifier = modifier,
@@ -363,92 +380,24 @@ internal fun SearchAskAnswerCard(
         style = typography.bodyMedium,
       )
     },
-    supportingContent = if (answer.cards.isNotEmpty() || answer.citations.isNotEmpty()) {
+    supportingContent = if (hasSupporting) {
       {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
           answer.cards.forEach { card ->
-            when (card) {
-              is A2uiCard.Summary -> {
-                if (card.summary.isNotBlank() || card.highlights.isNotEmpty()) {
-                  Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (card.title.isNotBlank()) {
-                      Text(text = card.title, style = typography.titleSmallEmphasized)
-                    }
-                    if (card.summary.isNotBlank()) {
-                      Text(text = card.summary, style = typography.bodySmall)
-                    }
-                    card.highlights.forEach { line ->
-                      Text(text = "• $line", style = typography.bodySmall)
-                    }
-                  }
-                }
-              }
-              is A2uiCard.FactCallout -> {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                  if (card.title.isNotBlank()) {
-                    Text(text = card.title, style = typography.titleSmallEmphasized)
-                  }
-                  Text(text = card.value, style = typography.bodyMedium)
-                  if (card.subtitle.isNotBlank()) {
-                    Text(text = card.subtitle, style = typography.bodySmall)
-                  }
-                }
-              }
-              is A2uiCard.Timeline -> {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                  if (card.title.isNotBlank()) {
-                    Text(text = card.title, style = typography.titleSmallEmphasized)
-                  }
-                  card.items.forEach { item ->
-                    Text(text = "• ${item.dateLabel}: ${item.title}", style = typography.bodySmall)
-                  }
-                }
-              }
-              is A2uiCard.ComparisonTable -> {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                  if (card.title.isNotBlank()) {
-                    Text(text = card.title, style = typography.titleSmallEmphasized)
-                  }
-                  card.rows.forEach { row ->
-                    Text(text = "• ${row.label}: ${row.valueA} vs ${row.valueB}", style = typography.bodySmall)
-                  }
-                }
-              }
-            }
+            A2uiCardItem(
+              card = card,
+              onAction = onAction,
+              isComparing = comparisonState.isLoading,
+            )
+          }
+          if (comparisonState.isLoading || comparisonState.comparison != null) {
+            SearchVersionComparisonCard(
+              comparisonState = comparisonState,
+              onOpenDocument = onOpenDocument,
+            )
           }
           if (answer.citations.isNotEmpty()) {
-            FlowRow(
-              horizontalArrangement = Arrangement.spacedBy(6.dp),
-              verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-              answer.citations.forEach { citation ->
-                val pageSuffix = citation.pageNumber?.let { " · p.$it" }.orEmpty()
-                Surface(
-                  modifier = Modifier.clickable(role = Role.Button) { onOpenDocument(citation.documentId) },
-                  shape = CircleShape,
-                  color = colors.surfaceContainerLowest.copy(alpha = 0.85f),
-                  contentColor = colors.onSurface,
-                ) {
-                  Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                  ) {
-                    Text(
-                      text = "${citation.displayName}$pageSuffix",
-                      style = typography.labelSmallEmphasized,
-                      maxLines = 1,
-                      overflow = TextOverflow.Ellipsis,
-                    )
-                    Icon(
-                      painter = painterResource(id = DesignR.drawable.ic_design_open_in_new),
-                      contentDescription = null,
-                      modifier = Modifier.size(12.dp),
-                    )
-                  }
-                }
-              }
-            }
+            CitationChipRow(citations = answer.citations, onOpenDocument = onOpenDocument)
           }
         }
       }
@@ -456,6 +405,226 @@ internal fun SearchAskAnswerCard(
       null
     },
   )
+}
+
+@Composable
+private fun A2uiCardItem(
+  card: A2uiCard,
+  onAction: (A2uiAction) -> Unit,
+  isComparing: Boolean = false,
+) {
+  val colors = MaterialTheme.colorScheme
+  val typography = MaterialTheme.typography
+  val footer: (@Composable () -> Unit)? = if (card.actions.isNotEmpty()) {
+    {
+      A2uiCardActionRow(
+        actions = card.actions,
+        onAction = onAction,
+        isComparing = isComparing,
+      )
+    }
+  } else {
+    null
+  }
+
+  when (card) {
+    is A2uiCard.FactCallout -> {
+      SfmFactCalloutCard(
+        label = { SfmFactCalloutCardDefaults.Label(card.title.ifBlank { "Key fact" }) },
+        value = { SfmFactCalloutCardDefaults.Value(card.value) },
+        subtitle = if (card.subtitle.isNotBlank()) {
+          { SfmFactCalloutCardDefaults.Subtitle(card.subtitle) }
+        } else {
+          null
+        },
+        footerContent = footer,
+      )
+    }
+    is A2uiCard.Timeline -> {
+      SfmTimelineCard(
+        title = { SfmTimelineCardDefaults.Title(card.title.ifBlank { "Key dates" }) },
+        footerContent = footer,
+      ) {
+        card.items.forEachIndexed { index, item ->
+          SfmTimelineCardDefaults.Entry(
+            dateLabel = item.dateLabel,
+            title = item.title,
+            detail = item.detail.ifBlank { null },
+            isLast = index == card.items.lastIndex,
+          )
+        }
+      }
+    }
+    is A2uiCard.ComparisonTable -> {
+      SfmComparisonTableCard(
+        title = { SfmComparisonTableCardDefaults.Title(card.title.ifBlank { "Comparison" }) },
+        columnAHeader = { SfmComparisonTableCardDefaults.ColumnHeader(card.columnA) },
+        columnBHeader = { SfmComparisonTableCardDefaults.ColumnHeader(card.columnB, emphasized = true) },
+        footerContent = footer,
+      ) {
+        card.rows.forEachIndexed { index, row ->
+          SfmComparisonTableCardDefaults.Row(
+            label = row.label,
+            valueA = row.valueA,
+            valueB = row.valueB,
+            showDivider = index != card.rows.lastIndex,
+          )
+        }
+      }
+    }
+    is A2uiCard.Summary -> {
+      val hasContent = card.title.isNotBlank() ||
+        card.summary.isNotBlank() ||
+        card.highlights.isNotEmpty() ||
+        card.actions.isNotEmpty()
+      if (hasContent) {
+        Surface(
+          modifier = Modifier.fillMaxWidth(),
+          shape = MaterialTheme.shapes.largeIncreased,
+          color = colors.surfaceContainerLowest,
+          contentColor = colors.onSurface,
+          border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.6f)),
+        ) {
+          Column(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            if (card.title.isNotBlank()) {
+              Text(text = card.title, style = typography.titleSmallEmphasized)
+            }
+            if (card.summary.isNotBlank()) {
+              Text(text = card.summary, style = typography.bodySmall)
+            }
+            card.highlights.forEach { line ->
+              Text(text = "• $line", style = typography.bodySmall)
+            }
+            footer?.invoke()
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun A2uiCardActionRow(
+  actions: List<A2uiAction>,
+  onAction: (A2uiAction) -> Unit,
+  isComparing: Boolean = false,
+) {
+  SfmActionChipRow(modifier = Modifier.padding(top = 4.dp)) {
+    actions.forEach { action ->
+      val (iconRes, emphasized) = when (action) {
+        is A2uiAction.AddDeadlineReminder -> DesignR.drawable.ic_design_calendar_add to true
+        is A2uiAction.RedactAndShare -> DesignR.drawable.ic_design_share_clean to true
+        is A2uiAction.CompareDocuments -> DesignR.drawable.ic_design_compare to true
+        is A2uiAction.OpenDocument -> DesignR.drawable.ic_design_open_in_new to false
+      }
+      SfmActionChipRowDefaults.Chip(
+        label = action.label,
+        enabled = !(action is A2uiAction.CompareDocuments && isComparing),
+        emphasized = emphasized,
+        leadingIcon = { SfmActionChipRowDefaults.Icon(iconRes) },
+        onClick = { onAction(action) },
+      )
+    }
+  }
+}
+
+@Composable
+private fun SearchVersionComparisonCard(
+  comparisonState: SearchComparisonUiState,
+  onOpenDocument: (DocumentId) -> Unit,
+) {
+  val colors = MaterialTheme.colorScheme
+  val typography = MaterialTheme.typography
+  val comparison = comparisonState.comparison
+  val isError = comparison?.errorReason != null
+
+  Surface(
+    modifier = Modifier.fillMaxWidth(),
+    shape = MaterialTheme.shapes.largeIncreased,
+    color = if (isError) colors.errorContainer else colors.surfaceContainerLowest,
+    contentColor = if (isError) colors.onErrorContainer else colors.onSurface,
+    border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.6f)),
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(14.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      if (comparisonState.isLoading) {
+        Text(text = "Comparing document versions...", style = typography.titleSmallEmphasized)
+        LinearProgressIndicator(
+          modifier = Modifier.fillMaxWidth(),
+          color = colors.primary,
+          trackColor = colors.primaryContainer.copy(alpha = 0.4f),
+        )
+      } else if (comparison != null) {
+        Text(text = "Version comparison", style = typography.titleSmallEmphasized)
+        Text(text = comparison.summary, style = typography.bodySmall)
+        comparison.keyChanges.forEach { line ->
+          Text(text = "• $line", style = typography.bodySmall)
+        }
+        if (comparison.citations.isNotEmpty()) {
+          CitationChipRow(
+            citations = comparison.citations,
+            onOpenDocument = onOpenDocument,
+            containerColor = if (isError) {
+              colors.surfaceContainerLowest.copy(alpha = 0.85f)
+            } else {
+              colors.surfaceContainerHigh
+            },
+          )
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun CitationChipRow(
+  citations: List<Citation>,
+  onOpenDocument: (DocumentId) -> Unit,
+  containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.85f),
+) {
+  val colors = MaterialTheme.colorScheme
+  val typography = MaterialTheme.typography
+  FlowRow(
+    horizontalArrangement = Arrangement.spacedBy(6.dp),
+    verticalArrangement = Arrangement.spacedBy(6.dp),
+  ) {
+    citations.forEach { citation ->
+      val pageSuffix = citation.pageNumber?.let { " · p.$it" }.orEmpty()
+      Surface(
+        modifier = Modifier.clickable(role = Role.Button) { onOpenDocument(citation.documentId) },
+        shape = CircleShape,
+        color = containerColor,
+        contentColor = colors.onSurface,
+      ) {
+        Row(
+          modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          Text(
+            text = "${citation.displayName}$pageSuffix",
+            style = typography.labelSmallEmphasized,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+          Icon(
+            painter = painterResource(id = DesignR.drawable.ic_design_open_in_new),
+            contentDescription = null,
+            modifier = Modifier.size(12.dp),
+          )
+        }
+      }
+    }
+  }
 }
 
 @Composable
