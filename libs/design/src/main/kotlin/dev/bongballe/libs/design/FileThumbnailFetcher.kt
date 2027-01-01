@@ -88,7 +88,7 @@ class FileThumbnailFetcher(
     val baseDiskKey = options.diskCacheKey ?: request.cacheKey()
     val diskKey = if (baseDiskKey.endsWith(":$targetPx")) baseDiskKey else "$baseDiskKey:$targetPx"
 
-    if (failedKeysCache != null && synchronized(failedKeysCache) { failedKeysCache.get(diskKey) == true }) {
+    if (failedKeysCache?.get(diskKey) == true) {
       return null
     }
 
@@ -142,7 +142,7 @@ class FileThumbnailFetcher(
     }
     if (bitmap == null) {
       if (failedKeysCache != null && sourceFileExists) {
-        synchronized(failedKeysCache) { failedKeysCache.put(diskKey, true) }
+        failedKeysCache.put(diskKey, true)
       }
       return null
     }
