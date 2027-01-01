@@ -105,6 +105,25 @@ open class FakeInsightRepository(initial: List<Insight> = emptyList()) : Insight
     }
   }
 
+  override suspend fun markInsightsSeen(ids: Collection<InsightId>) {
+    if (ids.isEmpty()) return
+    val idSet = ids.toSet()
+    insights.update { list ->
+      list.map { insight ->
+        if (insight.id in idSet && insight.status == InsightStatus.NEW) {
+          statusUpdates.add(insight.id to InsightStatus.SEEN)
+          when (insight) {
+            is Insight.Deadline -> insight.copy(status = InsightStatus.SEEN)
+            is Insight.Duplicate -> insight.copy(status = InsightStatus.SEEN)
+            is Insight.StorageSavings -> insight.copy(status = InsightStatus.SEEN)
+          }
+        } else {
+          insight
+        }
+      }
+    }
+  }
+
   override suspend fun markNotified(id: InsightId, notifiedAtEpochMillis: Long) {
     notifiedUpdates.add(id to notifiedAtEpochMillis)
     insights.update { list ->

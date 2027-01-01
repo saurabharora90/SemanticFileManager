@@ -361,9 +361,7 @@ class NowViewModel internal constructor(
     _uiState.update { it.copy(unseenInsightIds = it.unseenInsightIds - idSet) }
     appScope.launch {
       try {
-        for (id in ids) {
-          insightRepository.updateStatus(id, InsightStatus.SEEN)
-        }
+        insightRepository.markInsightsSeen(ids)
         logcat(LOG_TAG, LogPriority.DEBUG) { "Marked ${ids.size} visible insights as seen" }
       } finally {
         inFlightSeenIds.removeAll(idSet)

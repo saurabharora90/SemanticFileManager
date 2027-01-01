@@ -748,7 +748,7 @@ class NowViewModelTest {
     assertThat(state.unseenInsightIds).containsExactlyElementsIn(expectedIds)
 
     val gate = CompletableDeferred<Unit>()
-    fakeInsights.updateGate = gate
+    fakeInsights.seenGate = gate
     vm.markVisibleInsightsSeen()
     // Repeated call while in-flight must not emit duplicate status updates.
     vm.markVisibleInsightsSeen()
@@ -756,6 +756,37 @@ class NowViewModelTest {
 
     assertThat(fakeInsights.statusUpdates).containsExactlyElementsIn(expectedIds.map { it to InsightStatus.SEEN })
     assertThat(vm.uiState.value.unseenInsightIds).isEmpty()
+  }
+
+  @Test
+  fun markVisibleInsightsSeen_doesNotRegressConcurrentDismissOrDoneBackToSeen() {
+    val doc = metadata("Documents/lease.pdf", "lease.pdf", 1_000L, DocumentType.PDF)
+    val deadlineA = Insight.Deadline(
+      id = InsightId("deadline:a"),
+      status = InsightStatus.NEW,
+      documentIds = listOf(doc.id),
+      createdAtEpochMillis = 1L,
+      title = "Renew lease",
+      dueDateIso = "2026-11-10",
+      contextSnippet = "Due Nov 10",
+    )
+    val deadlineB = deadlineA.copy(id = InsightId("deadline:b"), title = "Pay bill")
+    fakeInsights.insights.value = listOf(deadlineA, deadlineB)
+
+    val vm = createViewModel()
+    val seenGate = CompletableDeferred<Unit>()
+    fakeInsights.seenGate = seenGate
+
+    vm.markVisibleInsightsSeen()
+    vm.dismissDeadline(deadlineA.id)
+    vm.markDeadlineAddedToCalendar(deadlineB.id)
+    seenGate.complete(Unit)
+
+    val byId = fakeInsights.insights.value.associateBy { it.id }
+    assertThat(byId.getValue(deadlineA.id).status).isEqualTo(InsightStatus.DISMISSED)
+    assertThat(byId.getValue(deadlineB.id).status).isEqualTo(InsightStatus.DONE)
+    assertThat(fakeInsights.statusUpdates).doesNotContain(deadlineA.id to InsightStatus.SEEN)
+    assertThat(fakeInsights.statusUpdates).doesNotContain(deadlineB.id to InsightStatus.SEEN)
   }
 
   private fun metadata(
@@ -776,10 +807,16 @@ class NowViewModelTest {
 
   private class GatedInsightRepository : FakeInsightRepository() {
     var updateGate: CompletableDeferred<Unit>? = null
+    var seenGate: CompletableDeferred<Unit>? = null
 
     override suspend fun updateStatus(id: InsightId, status: InsightStatus) {
       updateGate?.await()
       super.updateStatus(id, status)
+    }
+
+    override suspend fun markInsightsSeen(ids: Collection<InsightId>) {
+      seenGate?.await()
+      super.markInsightsSeen(ids)
     }
   }
 
