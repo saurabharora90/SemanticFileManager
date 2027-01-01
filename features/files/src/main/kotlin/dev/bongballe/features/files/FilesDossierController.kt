@@ -4,8 +4,7 @@ import dev.bongballe.data.index.DossierRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import logcat.LogPriority
 import logcat.asLog
@@ -14,7 +13,8 @@ import logcat.logcat
 /** Owns dossier mutations and sheet state transitions for [FilesViewModel]. */
 internal class FilesDossierController(
   private val dossierRepository: DossierRepository,
-  private val uiState: MutableStateFlow<FilesUiState>,
+  private val uiState: StateFlow<FilesUiState>,
+  private val updateUserState: ((FilesUserState) -> FilesUserState) -> Unit,
   private val viewModelScope: CoroutineScope,
   private val appScope: CoroutineScope,
   private val showMessage: (String) -> Unit,
@@ -22,7 +22,7 @@ internal class FilesDossierController(
 ) {
   fun openDossier(dossierId: String) {
     logcat(LogPriority.DEBUG) { "Opened dossier detail: id=$dossierId" }
-    uiState.update {
+    updateUserState {
       it.copy(
         activeDossierId = dossierId,
         activeDossierFilter = DossierFilter.All,
@@ -33,14 +33,14 @@ internal class FilesDossierController(
 
   fun closeDossier() {
     logcat(LogPriority.DEBUG) { "Closed dossier detail" }
-    uiState.update {
+    updateUserState {
       it.copy(activeDossierId = null, activeDossierFilter = DossierFilter.All, selectedPaths = emptySet())
     }
   }
 
   fun selectDossierFilter(filter: DossierFilter) {
     logcat(LogPriority.DEBUG) { "Selected dossier filter: $filter" }
-    uiState.update { it.copy(activeDossierFilter = filter, selectedPaths = emptySet()) }
+    updateUserState { it.copy(activeDossierFilter = filter, selectedPaths = emptySet()) }
   }
 
   fun togglePinDossier(dossierId: String) {
@@ -53,26 +53,26 @@ internal class FilesDossierController(
   }
 
   fun openRenameDossierDialog(dossier: DossierCardUiModel) {
-    uiState.update { it.copy(renameDossierTarget = dossier) }
+    updateUserState { it.copy(renameDossierTarget = dossier) }
   }
 
   fun dismissRenameDossierDialog() {
-    uiState.update { it.copy(renameDossierTarget = null) }
+    updateUserState { it.copy(renameDossierTarget = null) }
   }
 
   fun openDeleteDossierDialog(dossier: DossierCardUiModel) {
-    uiState.update { it.copy(deleteDossierTarget = dossier) }
+    updateUserState { it.copy(deleteDossierTarget = dossier) }
   }
 
   fun dismissDeleteDossierDialog() {
-    uiState.update { it.copy(deleteDossierTarget = null) }
+    updateUserState { it.copy(deleteDossierTarget = null) }
   }
 
   fun confirmDeleteDossier(dossierId: String) {
     val state = uiState.value
     val target = state.deleteDossierTarget?.takeIf { it.id == dossierId }
       ?: state.dossiers.firstOrNull { it.id == dossierId }
-    uiState.update { it.copy(deleteDossierTarget = null) }
+    updateUserState { it.copy(deleteDossierTarget = null) }
     if (target == null) return
     val eligible = target.files.filter { it.documentId != null }
     if (eligible.isEmpty()) {
@@ -85,7 +85,7 @@ internal class FilesDossierController(
 
   fun confirmRenameDossier(dossierId: String, newName: String) {
     val trimmed = newName.trim()
-    uiState.update { it.copy(renameDossierTarget = null) }
+    updateUserState { it.copy(renameDossierTarget = null) }
     if (trimmed.isEmpty()) {
       logcat(LogPriority.DEBUG) { "Rejected blank dossier rename for id=$dossierId" }
       showMessage("Collection name cannot be empty")
@@ -104,7 +104,7 @@ internal class FilesDossierController(
     val state = uiState.value
     if (state.dossiers.size < 2) return
     val anchor = initialDossierId?.let { id -> state.dossiers.firstOrNull { it.id == id } }
-    uiState.update {
+    updateUserState {
       it.copy(
         mergeDossiers = MergeDossiersState(
           anchorDossierId = anchor?.id,
@@ -117,10 +117,10 @@ internal class FilesDossierController(
   }
 
   fun toggleMergeDossierSelection(dossierId: String) {
-    uiState.update { state ->
-      val merge = state.mergeDossiers ?: return@update state
-      val liveById = state.dossiers.associateBy { it.id }
-      if (dossierId !in liveById) return@update state
+    val liveById = uiState.value.dossiers.associateBy { it.id }
+    if (dossierId !in liveById) return
+    updateUserState { state ->
+      val merge = state.mergeDossiers ?: return@updateUserState state
       val nextSelected = if (dossierId in merge.selectedIds) {
         merge.selectedIds - dossierId
       } else {
@@ -141,14 +141,14 @@ internal class FilesDossierController(
   }
 
   fun updateMergeDossiersName(name: String) {
-    uiState.update { state ->
-      val merge = state.mergeDossiers ?: return@update state
+    updateUserState { state ->
+      val merge = state.mergeDossiers ?: return@updateUserState state
       state.copy(mergeDossiers = merge.copy(targetName = name, hasEditedName = true))
     }
   }
 
   fun dismissMergeDossiersSheet() {
-    uiState.update { it.copy(mergeDossiers = null) }
+    updateUserState { it.copy(mergeDossiers = null) }
   }
 
   fun confirmMergeDossiers() {
@@ -159,13 +159,13 @@ internal class FilesDossierController(
     val trimmedName = merge.targetName.trim()
     if (validIds.size < 2) {
       logcat(LogPriority.DEBUG) { "Rejected dossier merge: selected=${validIds.size}" }
-      uiState.update { it.copy(mergeDossiers = null) }
+      updateUserState { it.copy(mergeDossiers = null) }
       showMessage("Select at least 2 collections to merge")
       return
     }
     if (trimmedName.isEmpty()) {
       logcat(LogPriority.DEBUG) { "Rejected blank dossier merge name" }
-      uiState.update { it.copy(mergeDossiers = null) }
+      updateUserState { it.copy(mergeDossiers = null) }
       showMessage("Collection name cannot be empty")
       return
     }
@@ -176,7 +176,7 @@ internal class FilesDossierController(
     } else {
       validIds
     }
-    uiState.update { it.copy(mergeDossiers = null) }
+    updateUserState { it.copy(mergeDossiers = null) }
     viewModelScope.launch {
       val merged = appScope.async {
         try {
@@ -197,7 +197,7 @@ internal class FilesDossierController(
         return@launch
       }
       if (mergingActiveDossier) {
-        uiState.update { current ->
+        updateUserState { current ->
           if (current.activeDossierId == activeId || current.activeDossierId == merged.id) {
             current.copy(
               activeDossierId = merged.id,
@@ -214,16 +214,16 @@ internal class FilesDossierController(
   }
 
   fun openAddToDossierSheet(item: FileEntryItem) {
-    uiState.update { it.copy(actionSheetItem = null, addToDossierTarget = item) }
+    updateUserState { it.copy(actionSheetItem = null, addToDossierTarget = item) }
   }
 
   fun dismissAddToDossierSheet() {
-    uiState.update { it.copy(addToDossierTarget = null) }
+    updateUserState { it.copy(addToDossierTarget = null) }
   }
 
   fun addDocumentToExistingDossier(dossierId: String, item: FileEntryItem) {
     val docId = item.documentId
-    uiState.update { it.copy(addToDossierTarget = null) }
+    updateUserState { it.copy(addToDossierTarget = null) }
     if (item.isDirectory || docId == null) {
       logcat(LogPriority.WARN) { "Rejected add-to-dossier for non-storage item: name=${item.name}" }
       showMessage("Only files on your device can be added to collections")
@@ -242,7 +242,7 @@ internal class FilesDossierController(
   fun createDossierWithDocument(name: String, item: FileEntryItem) {
     val trimmed = name.trim()
     val docId = item.documentId
-    uiState.update { it.copy(addToDossierTarget = null) }
+    updateUserState { it.copy(addToDossierTarget = null) }
     if (trimmed.isEmpty() || item.isDirectory || docId == null) {
       logcat(LogPriority.DEBUG) {
         "Rejected dossier creation: blankName=${trimmed.isEmpty()}, isDir=${item.isDirectory}, " +
@@ -265,7 +265,7 @@ internal class FilesDossierController(
     val activeDossier = uiState.value.activeDossier ?: return
     if (item.isDirectory) return
     val docId = item.documentId ?: return
-    uiState.update { it.copy(actionSheetItem = null) }
+    updateUserState { it.copy(actionSheetItem = null) }
     viewModelScope.launch {
       appScope.async {
         dossierRepository.removeDocumentFromDossier(activeDossier.id, docId)
