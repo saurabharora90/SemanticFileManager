@@ -13,6 +13,7 @@ import dev.bongballe.data.index.DossierLabelContext
 import dev.bongballe.data.index.DossierRepository
 import dev.bongballe.data.index.IndexSyncTrigger
 import dev.bongballe.data.index.InsightRepository
+import dev.bongballe.libs.base.formatByteSize
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.DocumentType
@@ -553,6 +554,55 @@ class NowViewModelTest {
     val updatedAlerts = vm.uiState.value.dossiers.associate { it.id to it.hasActiveAlert }
     assertThat(updatedAlerts["dos-today"]).isFalse()
     assertThat(updatedAlerts["dos-far"]).isTrue()
+  }
+
+  @Test
+  fun imageViewer_opensDeadlineImageRejectsPdfAndSurvivesFeedEmissions() {
+    val pdf = metadata("Documents/lease.pdf", "lease.pdf", 900_000L, DocumentType.PDF)
+    val deadlineImg = metadata("DCIM/notice.jpg", "notice.jpg", 400_000L, DocumentType.IMAGE)
+    fakeCatalog.metadataById[pdf.id] = pdf
+    fakeCatalog.metadataById[deadlineImg.id] = deadlineImg
+    fakeInsights.insightsFlow.value = listOf(
+      Insight.Deadline(
+        id = InsightId("deadline:pdf"),
+        status = InsightStatus.NEW,
+        documentIds = listOf(pdf.id),
+        createdAtEpochMillis = 900L,
+        title = "Sign lease",
+        dueDateIso = "2026-11-12",
+        contextSnippet = "Due Nov 12",
+      ),
+      Insight.Deadline(
+        id = InsightId("deadline:img"),
+        status = InsightStatus.NEW,
+        documentIds = listOf(deadlineImg.id),
+        createdAtEpochMillis = 1_000L,
+        title = "Pay parking ticket",
+        dueDateIso = "2026-11-10",
+        contextSnippet = "Due Nov 10",
+      ),
+    )
+
+    val vm = createViewModel()
+    assertThat(vm.tryOpenDeadlineImage(pdf.id)).isFalse()
+    assertThat(vm.uiState.value.imageViewer).isNull()
+
+    assertThat(vm.tryOpenDeadlineImage(deadlineImg.id)).isTrue()
+    val viewer = vm.uiState.value.imageViewer!!
+    assertThat(viewer.items.map { it.key }).containsExactly(deadlineImg.id.relativePath)
+    val item = viewer.items.single()
+    assertThat(item.displayName).isEqualTo("notice.jpg")
+    assertThat(item.sizeBytes).isEqualTo(400_000L)
+    assertThat(item.lastModifiedEpochMillis).isEqualTo(nowEpochMillis)
+    assertThat(item.subtitle).isEqualTo("${formatByteSize(400_000L)} · DCIM")
+    assertThat(item.isSelectedForTrash).isNull()
+
+    // Background index progress tick must not dismiss open viewer.
+    fakeIndexer.progressFlow.value = IndexProgress.Indexing(processedCount = 1, totalCount = 5)
+    assertThat(vm.uiState.value.imageViewer).isEqualTo(viewer)
+
+    vm.dismissImageViewer()
+    assertThat(vm.uiState.value.imageViewer).isNull()
   }
 
   private fun metadata(

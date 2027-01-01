@@ -84,6 +84,9 @@ import dev.bongballe.libs.base.openAddToCalendar
 import dev.bongballe.libs.design.SfmChipRow
 import dev.bongballe.libs.design.SfmFilterChip
 import dev.bongballe.libs.design.SfmFilterChipDefaults
+import dev.bongballe.libs.design.SfmImageViewerDefaults
+import dev.bongballe.libs.design.SfmImageViewerDialog
+import dev.bongballe.libs.design.SfmImageViewerItem
 import dev.bongballe.libs.design.SfmModalBottomSheet
 import dev.bongballe.libs.design.SfmSnackbarHost
 import dev.bongballe.libs.design.SfmTopBar
@@ -192,6 +195,12 @@ fun FilesScreen(
     }
   }
 
+  val openFileOrImage: (FileEntryItem) -> Unit = { file ->
+    if (!viewModel.tryOpenImageViewerForFile(file)) {
+      openFileEntry(file)
+    }
+  }
+
   FilesContent(
     state = uiState,
     contentPadding = contentPadding,
@@ -213,10 +222,10 @@ fun FilesScreen(
       if (viewModel.uiState.value.isSelectionMode) {
         viewModel.toggleSelection(file)
       } else {
-        openFileEntry(file)
+        openFileOrImage(file)
       }
     },
-    onOpenFile = openFileEntry,
+    onOpenFile = openFileOrImage,
     onItemLongClick = { item ->
       if (viewModel.uiState.value.isSelectionMode) {
         viewModel.toggleSelection(item)
@@ -280,10 +289,12 @@ fun FilesScreen(
     onSheetInsightClick = viewModel::openInsightSheet,
     onDismissInsightSheet = viewModel::dismissInsightSheet,
     onInsightOpenDocument = { docId ->
-      actionScope.launch {
-        val resolved = viewModel.resolveFile(docId)
-        if (!openFileNatively(context, resolved, viewModel.ioContext)) {
-          viewModel.showMessage("No app installed to open ${resolved.name}")
+      if (!viewModel.tryOpenImageViewerForActiveInsight(docId)) {
+        actionScope.launch {
+          val resolved = viewModel.resolveFile(docId)
+          if (!openFileNatively(context, resolved, viewModel.ioContext)) {
+            viewModel.showMessage("No app installed to open ${resolved.name}")
+          }
         }
       }
     },
@@ -302,6 +313,14 @@ fun FilesScreen(
     onInsightToggleDuplicateMember = viewModel::toggleDuplicateSheetMember,
     onInsightTrashDuplicateSelection = {
       viewModel.trashDuplicateSheetSelection(onResolveInsights)
+    },
+    onDismissImageViewer = viewModel::dismissImageViewer,
+    onOpenExternalImage = { file ->
+      actionScope.launch {
+        if (!openFileNatively(context, file, viewModel.ioContext)) {
+          viewModel.showMessage("No app installed to open ${file.name}")
+        }
+      }
     },
     onRenameConfirm = viewModel::confirmRename,
     onRenameDismiss = viewModel::dismissRenameDialog,
@@ -387,6 +406,8 @@ internal fun FilesContent(
   onInsightIgnore: (InsightId, FileBadgeKind) -> Unit = { _, _ -> },
   onInsightToggleDuplicateMember: (DocumentId) -> Unit = {},
   onInsightTrashDuplicateSelection: () -> Unit = {},
+  onDismissImageViewer: () -> Unit = {},
+  onOpenExternalImage: (File) -> Unit = {},
 ) {
   val activeDossier = state.activeDossier
   val allVisibleSelected = if (!state.isSelectionMode) {
@@ -562,6 +583,8 @@ internal fun FilesContent(
     onInsightIgnore = onInsightIgnore,
     onInsightToggleDuplicateMember = onInsightToggleDuplicateMember,
     onInsightTrashDuplicateSelection = onInsightTrashDuplicateSelection,
+    onDismissImageViewer = onDismissImageViewer,
+    onOpenExternalImage = onOpenExternalImage,
     onReviewReclaimable = onReviewReclaimable,
     onRenameConfirm = onRenameConfirm,
     onRenameDismiss = onRenameDismiss,
@@ -1040,6 +1063,8 @@ private fun FilesModalHosts(
   onPickerDismiss: () -> Unit,
   onEmptyTrashConfirm: () -> Unit,
   onEmptyTrashDismiss: () -> Unit,
+  onDismissImageViewer: () -> Unit = {},
+  onOpenExternalImage: (File) -> Unit = {},
 ) {
   state.actionSheetItem?.let { item ->
     val sheetState = rememberSfmBottomSheetState()
@@ -1148,6 +1173,33 @@ private fun FilesModalHosts(
       totalBytes = state.totalTrashBytes,
       onConfirm = onEmptyTrashConfirm,
       onDismiss = onEmptyTrashDismiss,
+    )
+  }
+
+  state.resolvedImageViewer?.let { viewer ->
+    val subtitleFormatter = remember(viewer.formatSubtitlesLazily, state.nowEpochMillis) {
+      if (viewer.formatSubtitlesLazily) {
+        { item: SfmImageViewerItem -> formatFilesViewerSubtitle(item, state.nowEpochMillis) }
+      } else {
+        { item: SfmImageViewerItem -> item.subtitle }
+      }
+    }
+    SfmImageViewerDialog(
+      items = viewer.items,
+      initialKey = viewer.initialKey,
+      onDismissRequest = onDismissImageViewer,
+      subtitleFormatter = subtitleFormatter,
+      onToggleSelection = if (viewer.isDuplicateSheet) {
+        { item -> onInsightToggleDuplicateMember(DocumentId(item.key)) }
+      } else {
+        null
+      },
+      onOpenExternal = { item -> item.file?.let(onOpenExternalImage) },
+      selectionNotice = if (viewer.allSelectedForTrash) {
+        { SfmImageViewerDefaults.AllCopiesTrashNotice() }
+      } else {
+        null
+      },
     )
   }
 }

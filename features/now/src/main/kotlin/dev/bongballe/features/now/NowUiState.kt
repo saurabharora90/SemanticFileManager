@@ -1,5 +1,6 @@
 package dev.bongballe.features.now
 
+import dev.bongballe.libs.design.SfmImageViewerItem
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentType
 import dev.bongballe.libs.model.IndexProgress
@@ -17,6 +18,8 @@ data class NowDeadlineCardUiModel(
   val sourceType: DocumentType,
   val contextSnippet: String,
   val isHighlighted: Boolean,
+  val sourceSizeBytes: Long = 0L,
+  val sourceLastModifiedEpochMillis: Long = 0L,
 )
 
 data class NowStorageSavingsUiModel(
@@ -41,6 +44,8 @@ data class NowSnackbarEvent(val id: Long, val text: String)
 
 data class NowFocusRequest(val id: Long, val insightId: String?)
 
+data class NowImageViewerState(val items: List<SfmImageViewerItem>, val initialKey: String)
+
 data class NowUiState(
   val loaded: Boolean = false,
   val indexProgress: IndexProgress = IndexProgress.Idle,
@@ -48,6 +53,7 @@ data class NowUiState(
   val storageSavings: NowStorageSavingsUiModel? = null,
   val dossiers: List<NowDossierCardUiModel> = emptyList(),
   val focusInsightId: String? = null,
+  val imageViewer: NowImageViewerState? = null,
   val snackbarEvent: NowSnackbarEvent? = null,
 ) {
   val hasPinnedDossiers: Boolean

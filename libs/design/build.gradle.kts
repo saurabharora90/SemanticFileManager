@@ -27,6 +27,7 @@ dependencies {
   implementation(libs.androidx.core.ktx)
   implementation(libs.compose.animation)
   implementation(libs.logcat)
+  implementation(libs.telephoto.zoomable.image.coil3)
 
   testImplementation(project(":libs:testing:screenshot"))
   testImplementation(libs.bundles.common.test)

@@ -22,6 +22,8 @@ import dev.bongballe.libs.base.formatRelativeDuePhrase
 import dev.bongballe.libs.base.isUpcomingDeadline
 import dev.bongballe.libs.base.qualifier.WithDispatcherType
 import dev.bongballe.libs.base.qualifier.WithScope
+import dev.bongballe.libs.design.FileVisualKind
+import dev.bongballe.libs.design.SfmImageViewerItem
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.DocumentType
@@ -248,6 +250,17 @@ class FilesViewModel internal constructor(
           is ActiveFileInsightSheet.Duplicate -> sheet.takeIf { isStillActive }
         }
       }
+      val nextImageViewer = when (val viewer = state.imageViewer) {
+        is FilesImageViewerState.DuplicateSheet ->
+          if (nextActiveInsightSheet is ActiveFileInsightSheet.Duplicate &&
+            nextActiveInsightSheet.insightId == viewer.insightId
+          ) {
+            viewer
+          } else {
+            null
+          }
+        else -> state.imageViewer
+      }
       val candidate = state.copy(
         currentDirectory = projection.directory,
         isAtStorageRoot = projection.isAtStorageRoot,
@@ -258,6 +271,7 @@ class FilesViewModel internal constructor(
         isLoading = !projection.isDirectoryLoaded,
         actionSheetItem = nextActionSheetItem,
         activeInsightSheet = nextActiveInsightSheet,
+        imageViewer = nextImageViewer,
         detailsTarget = nextDetailsTarget,
         typeSummaries = projection.typeSummaries,
         typeFiles = nextTypeFiles,
@@ -929,6 +943,8 @@ class FilesViewModel internal constructor(
           sourceFileName = item.name,
           sourceType = item.documentType,
           contextSnippet = insight.contextSnippet,
+          sourceSizeBytes = item.sizeBytes ?: 0L,
+          sourceLastModifiedEpochMillis = item.lastModifiedEpochMillis,
         )
       }
       is Insight.Duplicate -> {
@@ -976,8 +992,113 @@ class FilesViewModel internal constructor(
   }
 
   fun dismissInsightSheet() {
-    _uiState.update { it.copy(activeInsightSheet = null) }
+    _uiState.update { it.withoutInsightSheet() }
   }
+
+  fun tryOpenImageViewerForFile(file: FileEntryItem): Boolean {
+    if (file.isDirectory || !FileVisualKind.isInlineImage(file.name, file.documentType)) return false
+    val state = _uiState.value
+    val activeDossier = state.activeDossier
+    val (sourceList, showParentLabel) = when {
+      activeDossier != null -> {
+        val available = availableDossierFilters(activeDossier.files)
+        val effectiveFilter = if (state.activeDossierFilter in available) {
+          state.activeDossierFilter
+        } else {
+          DossierFilter.All
+        }
+        filterDossierFiles(activeDossier.files, effectiveFilter) to true
+      }
+      state.activeLens == FilesLens.FOLDERS -> state.files to false
+      state.activeLens == FilesLens.TYPES && state.selectedType != null -> state.typeFiles to true
+      else -> listOf(file) to false
+    }
+    val imageEntries = sourceList
+      .filter { !it.isDirectory && FileVisualKind.isInlineImage(it.name, it.documentType) }
+      .ifEmpty { listOf(file) }
+    val effectiveEntries = if (imageEntries.any { it.relativePath == file.relativePath }) {
+      imageEntries
+    } else {
+      listOf(file)
+    }
+    val viewerItems = effectiveEntries.map { item ->
+      SfmImageViewerItem(
+        key = item.relativePath,
+        file = item.file,
+        displayName = item.name,
+        subtitle = if (showParentLabel) item.parentLabel else "",
+        lastModifiedEpochMillis = item.lastModifiedEpochMillis,
+        sizeBytes = item.sizeBytes ?: 0L,
+        isSelectedForTrash = null,
+      )
+    }
+    _uiState.update {
+      it.copy(
+        imageViewer = FilesImageViewerState.Collection(
+          items = viewerItems,
+          initialKey = file.relativePath,
+          formatSubtitlesLazily = true,
+        ),
+      )
+    }
+    return true
+  }
+
+  fun tryOpenImageViewerForActiveInsight(documentId: DocumentId): Boolean {
+    val state = _uiState.value
+    return when (val sheet = state.activeInsightSheet) {
+      is ActiveFileInsightSheet.Duplicate -> {
+        val member = sheet.members.firstOrNull { it.documentId == documentId } ?: return false
+        if (!FileVisualKind.isInlineImage(member.displayName, member.type)) return false
+        _uiState.update {
+          it.copy(
+            imageViewer = FilesImageViewerState.DuplicateSheet(
+              insightId = sheet.insightId,
+              initialKey = documentId.relativePath,
+            ),
+          )
+        }
+        true
+      }
+      is ActiveFileInsightSheet.Deadline -> {
+        if (sheet.documentId != documentId || !FileVisualKind.isInlineImage(sheet.sourceFileName, sheet.sourceType)) {
+          return false
+        }
+        val knownEntry = state.files.firstOrNull { it.relativePath == documentId.relativePath }
+          ?: state.typeFiles.firstOrNull { it.relativePath == documentId.relativePath }
+          ?: state.activeDossier?.files?.firstOrNull { it.relativePath == documentId.relativePath }
+        val item = SfmImageViewerItem(
+          key = documentId.relativePath,
+          file = knownEntry?.file ?: fileStorage.resolveFile(documentId),
+          displayName = sheet.sourceFileName,
+          subtitle = knownEntry?.parentLabel?.takeIf { it.isNotBlank() } ?: deriveSourceLabel(documentId.relativePath),
+          lastModifiedEpochMillis = knownEntry?.lastModifiedEpochMillis ?: sheet.sourceLastModifiedEpochMillis,
+          sizeBytes = knownEntry?.sizeBytes ?: sheet.sourceSizeBytes,
+          isSelectedForTrash = null,
+        )
+        _uiState.update {
+          it.copy(
+            imageViewer = FilesImageViewerState.Collection(
+              items = listOf(item),
+              initialKey = documentId.relativePath,
+              formatSubtitlesLazily = true,
+            ),
+          )
+        }
+        true
+      }
+      null -> false
+    }
+  }
+
+  fun dismissImageViewer() {
+    _uiState.update { it.copy(imageViewer = null) }
+  }
+
+  private fun FilesUiState.withoutInsightSheet(): FilesUiState = copy(
+    activeInsightSheet = null,
+    imageViewer = if (imageViewer is FilesImageViewerState.DuplicateSheet) null else imageViewer,
+  )
 
   fun toggleDuplicateSheetMember(documentId: DocumentId) {
     _uiState.update { state ->
@@ -1000,7 +1121,7 @@ class FilesViewModel internal constructor(
     kind: FileBadgeKind,
     onResolveInsights: (Collection<InsightId>) -> Unit = {},
   ) {
-    _uiState.update { it.copy(activeInsightSheet = null) }
+    _uiState.update { it.withoutInsightSheet() }
     viewModelScope.launch {
       appScope.async {
         insightRepository.updateStatus(insightId, InsightStatus.DISMISSED)
@@ -1016,7 +1137,7 @@ class FilesViewModel internal constructor(
     insightId: InsightId,
     onResolveInsights: (Collection<InsightId>) -> Unit = {},
   ) {
-    _uiState.update { it.copy(activeInsightSheet = null) }
+    _uiState.update { it.withoutInsightSheet() }
     viewModelScope.launch {
       appScope.async {
         insightRepository.updateStatus(insightId, InsightStatus.DONE)
@@ -1051,7 +1172,7 @@ class FilesViewModel internal constructor(
         relativePath = member.documentId.relativePath,
       )
     }
-    _uiState.update { it.copy(activeInsightSheet = null) }
+    _uiState.update { it.withoutInsightSheet() }
     trashItemsInternal(
       items = items,
       insightToResolve = sheet.insightId to allMemberIds,

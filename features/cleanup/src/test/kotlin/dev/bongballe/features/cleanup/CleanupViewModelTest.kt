@@ -575,6 +575,97 @@ class CleanupViewModelTest {
     assertThat(afterStaleGenA.activeFilter).isEqualTo(CleanupFilter.All)
   }
 
+  @Test
+  fun duplicateImageViewer_scopesToGroupImagesSyncsSelectionAndAutoDismissesOnIgnore() = runTest(testDispatcher) {
+    val pdfMember = DocumentMetadata(
+      id = DocumentId("Documents/receipt_notes.pdf"),
+      displayName = "receipt_notes.pdf",
+      type = DocumentType.PDF,
+      sizeBytes = 500_000L,
+      lastModifiedEpochMillis = 1_767_000_000_000L,
+    )
+    val mixedImageGroup = sampleSimilarInsight.copy(
+      group = sampleSimilarInsight.group.copy(members = listOf(simA, simB, pdfMember)),
+    )
+    val otherImageGroup = Insight.Duplicate(
+      id = InsightId("dup:EXACT:other_photo"),
+      status = InsightStatus.NEW,
+      createdAtEpochMillis = 1_767_000_000_000L,
+      group = DuplicateGroup(
+        kind = DuplicateKind.EXACT,
+        suggestedKeepId = DocumentId("DCIM/unrelated.jpg"),
+        members = listOf(
+          DocumentMetadata(
+            id = DocumentId("DCIM/unrelated.jpg"),
+            displayName = "unrelated.jpg",
+            type = DocumentType.IMAGE,
+            sizeBytes = 800_000L,
+            lastModifiedEpochMillis = 1_767_000_000_000L,
+          ),
+          DocumentMetadata(
+            id = DocumentId("Download/unrelated_copy.jpg"),
+            displayName = "unrelated_copy.jpg",
+            type = DocumentType.IMAGE,
+            sizeBytes = 800_000L,
+            lastModifiedEpochMillis = 1_766_900_000_000L,
+          ),
+        ),
+      ),
+    )
+    val largeImage = DocumentMetadata(
+      id = DocumentId("Pictures/huge_raw_export.png"),
+      displayName = "huge_raw_export.png",
+      type = DocumentType.IMAGE,
+      sizeBytes = 25_000_000L,
+      lastModifiedEpochMillis = 1_750_000_000_000L,
+    )
+    val insightRepo = FakeInsightRepository(listOf(mixedImageGroup, otherImageGroup, sampleExactInsight))
+    val cleanupRepo = FakeCleanupRepository(listOf(sampleLargeFile, largeImage))
+    val vm = createViewModel(insightRepo = insightRepo, cleanupRepo = cleanupRepo)
+    advanceUntilIdle()
+
+    // Non-image PDFs return false and keep viewer closed.
+    assertThat(vm.tryOpenDuplicateImageViewer(mixedImageGroup.id, pdfMember.id)).isFalse()
+    assertThat(vm.uiState.value.resolvedImageViewer).isNull()
+
+    // Opening an image from a duplicate card scopes pager strictly to that group's images.
+    assertThat(vm.tryOpenDuplicateImageViewer(mixedImageGroup.id, simB.id)).isTrue()
+    val viewer = vm.uiState.value.resolvedImageViewer!!
+    assertThat(vm.uiState.value.resolvedImageViewer).isSameInstanceAs(viewer)
+    assertThat(viewer.duplicateInsightId).isEqualTo(mixedImageGroup.id)
+    assertThat(viewer.initialKey).isEqualTo(simB.id.relativePath)
+    assertThat(viewer.items.map { it.key }).containsExactly(simA.id.relativePath, simB.id.relativePath).inOrder()
+    assertThat(viewer.items.map { it.isSelectedForTrash }).containsExactly(false, true).inOrder()
+    assertThat(viewer.allSelectedForTrash).isFalse()
+
+    // Toggling selection syncs live between duplicateGroups and resolvedImageViewer.
+    vm.toggleDuplicateMemberForTrash(mixedImageGroup.id, simA.id)
+    val syncedAfterToggle = vm.uiState.value.resolvedImageViewer!!
+    assertThat(syncedAfterToggle.items.map { it.isSelectedForTrash }).containsExactly(true, true).inOrder()
+    // pdfMember stays selected (default non-keep) so allSelectedForTrash becomes true.
+    assertThat(syncedAfterToggle.allSelectedForTrash).isTrue()
+
+    // Ignoring the active duplicate group clears the viewer automatically.
+    vm.ignoreDuplicateGroup(mixedImageGroup.id)
+    advanceUntilIdle()
+    assertThat(vm.uiState.value.imageViewerTarget).isNull()
+    assertThat(vm.uiState.value.resolvedImageViewer).isNull()
+
+    // Large files viewer skips non-image MP4 and syncs large file selection.
+    assertThat(vm.tryOpenLargeFileImageViewer(sampleLargeFile.id)).isFalse()
+    assertThat(vm.tryOpenLargeFileImageViewer(largeImage.id)).isTrue()
+    val largeViewer = vm.uiState.value.resolvedImageViewer!!
+    assertThat(largeViewer.duplicateInsightId).isNull()
+    assertThat(largeViewer.items.map { it.key }).containsExactly(largeImage.id.relativePath)
+    assertThat(largeViewer.items.single().isSelectedForTrash).isFalse()
+
+    vm.toggleLargeFileForTrash(largeImage.id)
+    assertThat(vm.uiState.value.resolvedImageViewer!!.items.single().isSelectedForTrash).isTrue()
+
+    vm.dismissImageViewer()
+    assertThat(vm.uiState.value.resolvedImageViewer).isNull()
+  }
+
   private fun createViewModel(
     insightRepo: FakeInsightRepository = FakeInsightRepository(),
     cleanupRepo: FakeCleanupRepository = FakeCleanupRepository(),

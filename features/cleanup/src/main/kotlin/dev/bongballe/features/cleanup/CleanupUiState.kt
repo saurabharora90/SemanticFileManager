@@ -1,6 +1,9 @@
 package dev.bongballe.features.cleanup
 
 import dev.bongballe.libs.base.formatByteSize
+import dev.bongballe.libs.base.formatRelativeDate
+import dev.bongballe.libs.design.FileVisualKind
+import dev.bongballe.libs.design.SfmImageViewerItem
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentType
 import dev.bongballe.libs.model.DuplicateKind
@@ -108,6 +111,22 @@ sealed interface CleanupSnackbarEvent {
   ) : CleanupSnackbarEvent
 }
 
+sealed interface CleanupImageViewerTarget {
+  val initialDocumentId: DocumentId
+
+  data class DuplicateGroup(val insightId: InsightId, override val initialDocumentId: DocumentId) :
+    CleanupImageViewerTarget
+
+  data class LargeFiles(override val initialDocumentId: DocumentId) : CleanupImageViewerTarget
+}
+
+data class CleanupResolvedImageViewer(
+  val items: List<SfmImageViewerItem>,
+  val initialKey: String,
+  val duplicateInsightId: InsightId?,
+  val allSelectedForTrash: Boolean,
+)
+
 data class CleanupUiState(
   val loaded: Boolean = false,
   val isBusyLargeTrash: Boolean = false,
@@ -115,6 +134,7 @@ data class CleanupUiState(
   val focusInsightId: String? = null,
   val duplicateGroups: List<CleanupDuplicateGroupUiModel> = emptyList(),
   val largeFiles: List<CleanupLargeFileUiModel> = emptyList(),
+  val imageViewerTarget: CleanupImageViewerTarget? = null,
   val nowEpochMillis: Long = System.currentTimeMillis(),
   val snackbarQueue: List<CleanupSnackbarEvent> = emptyList(),
 ) {
@@ -166,4 +186,69 @@ data class CleanupUiState(
   val selectedLargeBytes: Long = visibleLargeFiles.sumOf { if (it.isSelectedForTrash) it.sizeBytes else 0L }
 
   val isEmpty: Boolean = loaded && duplicateGroups.isEmpty() && largeFiles.isEmpty()
+
+  val resolvedImageViewer: CleanupResolvedImageViewer? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+    when (val target = imageViewerTarget) {
+      is CleanupImageViewerTarget.DuplicateGroup -> {
+        val group = duplicateGroups.firstOrNull { it.insightId == target.insightId }
+        if (group == null) {
+          null
+        } else {
+          val imageItems = group.members
+            .filter { FileVisualKind.isInlineImage(it.displayName, it.type) }
+            .map { member ->
+              SfmImageViewerItem(
+                key = member.documentId.relativePath,
+                file = member.file,
+                displayName = member.displayName,
+                subtitle = member.metaText,
+                lastModifiedEpochMillis = member.lastModifiedEpochMillis,
+                sizeBytes = member.sizeBytes,
+                isSelectedForTrash = member.isSelectedForTrash,
+              )
+            }
+          if (imageItems.isEmpty()) {
+            null
+          } else {
+            CleanupResolvedImageViewer(
+              items = imageItems,
+              initialKey = target.initialDocumentId.relativePath,
+              duplicateInsightId = group.insightId,
+              allSelectedForTrash = group.allSelectedForTrash,
+            )
+          }
+        }
+      }
+      is CleanupImageViewerTarget.LargeFiles -> {
+        val imageItems = visibleLargeFiles
+          .filter { FileVisualKind.isInlineImage(it.displayName, it.type) }
+          .map { item ->
+            val subtitle = item.subtitleText ?: run {
+              val dateText = formatRelativeDate(item.lastModifiedEpochMillis, nowEpochMillis)
+              "${formatByteSize(item.sizeBytes)} · $dateText · ${item.sourceLabel}"
+            }
+            SfmImageViewerItem(
+              key = item.documentId.relativePath,
+              file = item.file,
+              displayName = item.displayName,
+              subtitle = subtitle,
+              lastModifiedEpochMillis = item.lastModifiedEpochMillis,
+              sizeBytes = item.sizeBytes,
+              isSelectedForTrash = item.isSelectedForTrash,
+            )
+          }
+        if (imageItems.isEmpty()) {
+          null
+        } else {
+          CleanupResolvedImageViewer(
+            items = imageItems,
+            initialKey = target.initialDocumentId.relativePath,
+            duplicateInsightId = null,
+            allSelectedForTrash = false,
+          )
+        }
+      }
+      null -> null
+    }
+  }
 }

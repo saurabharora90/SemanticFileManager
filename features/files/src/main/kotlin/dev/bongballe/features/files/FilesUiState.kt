@@ -1,5 +1,8 @@
 package dev.bongballe.features.files
 
+import dev.bongballe.libs.base.formatRelativeDate
+import dev.bongballe.libs.design.FileVisualKind
+import dev.bongballe.libs.design.SfmImageViewerItem
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentType
 import dev.bongballe.libs.model.DuplicateKind
@@ -99,6 +102,8 @@ sealed interface ActiveFileInsightSheet {
     val sourceFileName: String,
     val sourceType: DocumentType,
     val contextSnippet: String,
+    val sourceSizeBytes: Long = 0L,
+    val sourceLastModifiedEpochMillis: Long = 0L,
   ) : ActiveFileInsightSheet
 
   data class Duplicate(
@@ -182,6 +187,26 @@ sealed interface FilesSnackbarEvent {
   ) : FilesSnackbarEvent
 }
 
+sealed interface FilesImageViewerState {
+  val initialKey: String
+
+  data class Collection(
+    val items: List<SfmImageViewerItem>,
+    override val initialKey: String,
+    val formatSubtitlesLazily: Boolean = false,
+  ) : FilesImageViewerState
+
+  data class DuplicateSheet(val insightId: InsightId, override val initialKey: String) : FilesImageViewerState
+}
+
+data class FilesResolvedImageViewer(
+  val items: List<SfmImageViewerItem>,
+  val initialKey: String,
+  val isDuplicateSheet: Boolean,
+  val allSelectedForTrash: Boolean,
+  val formatSubtitlesLazily: Boolean = false,
+)
+
 data class FilesUiState(
   val activeLens: FilesLens = FilesLens.FOLDERS,
   val viewMode: FilesViewMode = FilesViewMode.GRID,
@@ -207,6 +232,7 @@ data class FilesUiState(
   val indexProgress: IndexProgress = IndexProgress.Idle,
   val actionSheetItem: FileEntryItem? = null,
   val activeInsightSheet: ActiveFileInsightSheet? = null,
+  val imageViewer: FilesImageViewerState? = null,
   val renameTarget: FileEntryItem? = null,
   val detailsTarget: FileEntryItem? = null,
   val addToDossierTarget: FileEntryItem? = null,
@@ -281,7 +307,65 @@ data class FilesUiState(
       activeLens == FilesLens.TYPES -> selectedType != null
       else -> false
     }
+
+  val resolvedImageViewer: FilesResolvedImageViewer? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+    when (val viewer = imageViewer) {
+      is FilesImageViewerState.Collection -> {
+        if (viewer.items.isEmpty()) {
+          null
+        } else {
+          FilesResolvedImageViewer(
+            items = viewer.items,
+            initialKey = viewer.initialKey,
+            isDuplicateSheet = false,
+            allSelectedForTrash = false,
+            formatSubtitlesLazily = viewer.formatSubtitlesLazily,
+          )
+        }
+      }
+      is FilesImageViewerState.DuplicateSheet -> {
+        val sheet = activeInsightSheet as? ActiveFileInsightSheet.Duplicate
+        if (sheet == null || sheet.insightId != viewer.insightId) {
+          null
+        } else {
+          val imageItems = sheet.members
+            .filter { FileVisualKind.isInlineImage(it.displayName, it.type) }
+            .map { member ->
+              SfmImageViewerItem(
+                key = member.documentId.relativePath,
+                file = member.file,
+                displayName = member.displayName,
+                subtitle = "${formatByteSize(member.sizeBytes)} · ${member.sourceLabel}",
+                lastModifiedEpochMillis = member.lastModifiedEpochMillis,
+                sizeBytes = member.sizeBytes,
+                isSelectedForTrash = member.isSelectedForTrash,
+              )
+            }
+          if (imageItems.isEmpty()) {
+            null
+          } else {
+            FilesResolvedImageViewer(
+              items = imageItems,
+              initialKey = viewer.initialKey,
+              isDuplicateSheet = true,
+              allSelectedForTrash = sheet.allSelectedForTrash,
+            )
+          }
+        }
+      }
+      null -> null
+    }
+  }
 }
+
+internal fun formatFilesViewerSubtitle(
+  item: SfmImageViewerItem,
+  nowEpochMillis: Long,
+): String = buildList {
+  if (item.sizeBytes > 0L) add(formatByteSize(item.sizeBytes))
+  if (item.subtitle.isNotBlank()) add(item.subtitle)
+  if (item.lastModifiedEpochMillis > 0L) add(formatRelativeDate(item.lastModifiedEpochMillis, nowEpochMillis))
+}.joinToString(" · ")
 
 internal fun availableDossierFilters(files: List<FileEntryItem>): List<DossierFilter> {
   val filters = mutableListOf<DossierFilter>(DossierFilter.All)

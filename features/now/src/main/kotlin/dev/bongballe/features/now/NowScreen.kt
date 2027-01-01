@@ -33,6 +33,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.bongballe.libs.base.openAddToCalendar
 import dev.bongballe.libs.base.openFileNatively
 import dev.bongballe.libs.design.SfmEmptyStateCard
+import dev.bongballe.libs.design.SfmImageViewerDialog
 import dev.bongballe.libs.design.SfmNestedScaffold
 import dev.bongballe.libs.design.SfmSnackbarHost
 import dev.bongballe.libs.design.SfmTopBar
@@ -40,6 +41,7 @@ import dev.bongballe.libs.design.SfmTopBarDefaults
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.InsightId
 import dev.zacsweers.metrox.viewmodel.metroViewModel
+import java.io.File
 import kotlinx.coroutines.launch
 import dev.bongballe.libs.design.R as DesignR
 
@@ -83,6 +85,15 @@ fun NowScreen(
     }
   }
 
+  val openFileExternally: (File) -> Unit = { file ->
+    actionScope.launch {
+      val opened = openFileNatively(context, file, viewModel.ioContext)
+      if (!opened) {
+        viewModel.showMessage("No app available to open this file.")
+      }
+    }
+  }
+
   NowScreenContent(
     uiState = uiState,
     snackbarHostState = snackbarHostState,
@@ -102,13 +113,12 @@ fun NowScreen(
       }
     },
     onOpenDocument = { docId ->
-      actionScope.launch {
-        val opened = openFileNatively(context, viewModel.resolveFile(docId), viewModel.ioContext)
-        if (!opened) {
-          viewModel.showMessage("No app available to open this file.")
-        }
+      if (!viewModel.tryOpenDeadlineImage(docId)) {
+        openFileExternally(viewModel.resolveFile(docId))
       }
     },
+    onDismissImageViewer = viewModel::dismissImageViewer,
+    onOpenExternalFile = openFileExternally,
     onDismissDeadline = { insightId ->
       viewModel.dismissDeadline(insightId, onResolveInsights)
     },
@@ -137,6 +147,8 @@ internal fun NowScreenContent(
   notificationsEnabled: Boolean = true,
   onEnableNotifications: () -> Unit = {},
   onExploreFiles: () -> Unit = {},
+  onDismissImageViewer: () -> Unit = {},
+  onOpenExternalFile: (File) -> Unit = {},
   snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
 ) {
   val colors = MaterialTheme.colorScheme
@@ -265,5 +277,14 @@ internal fun NowScreenContent(
         }
       }
     }
+  }
+
+  uiState.imageViewer?.let { viewer ->
+    SfmImageViewerDialog(
+      items = viewer.items,
+      initialKey = viewer.initialKey,
+      onDismissRequest = onDismissImageViewer,
+      onOpenExternal = { item -> item.file?.let(onOpenExternalFile) },
+    )
   }
 }

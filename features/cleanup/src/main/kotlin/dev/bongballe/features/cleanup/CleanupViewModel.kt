@@ -16,6 +16,7 @@ import dev.bongballe.libs.base.formatDuplicateLocationLabels
 import dev.bongballe.libs.base.formatRelativeDate
 import dev.bongballe.libs.base.qualifier.WithDispatcherType
 import dev.bongballe.libs.base.qualifier.WithScope
+import dev.bongballe.libs.design.FileVisualKind
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.IndexProgress
@@ -244,13 +245,18 @@ class CleanupViewModel internal constructor(
         state.activeFilter != CleanupFilter.All && state.activeFilter !in nextAvailableFilters -> CleanupFilter.All
         else -> state.activeFilter
       }
-      state.copy(
+      val nextState = state.copy(
         loaded = isLoaded,
         activeFilter = nextFilter,
         duplicateGroups = duplicateModels,
         largeFiles = largeModels,
         nowEpochMillis = nowEpochMillis,
       )
+      if (nextState.imageViewerTarget != null && nextState.resolvedImageViewer == null) {
+        nextState.copy(imageViewerTarget = null)
+      } else {
+        nextState
+      }
     }
     val memberCount = duplicateModels.sumOf { it.members.size }
     logcat(LOG_TAG, LogPriority.DEBUG) {
@@ -413,6 +419,29 @@ class CleanupViewModel internal constructor(
       updated[idx] = existing.copy(isSelectedForTrash = shouldTrash)
       state.copy(largeFiles = updated)
     }
+  }
+
+  fun tryOpenDuplicateImageViewer(insightId: InsightId, documentId: DocumentId): Boolean {
+    val group = _uiState.value.duplicateGroups.firstOrNull { it.insightId == insightId } ?: return false
+    val member = group.members.firstOrNull { it.documentId == documentId } ?: return false
+    if (!FileVisualKind.isInlineImage(member.displayName, member.type)) return false
+    _uiState.update {
+      it.copy(imageViewerTarget = CleanupImageViewerTarget.DuplicateGroup(insightId, documentId))
+    }
+    return true
+  }
+
+  fun tryOpenLargeFileImageViewer(documentId: DocumentId): Boolean {
+    val item = _uiState.value.visibleLargeFiles.firstOrNull { it.documentId == documentId } ?: return false
+    if (!FileVisualKind.isInlineImage(item.displayName, item.type)) return false
+    _uiState.update {
+      it.copy(imageViewerTarget = CleanupImageViewerTarget.LargeFiles(documentId))
+    }
+    return true
+  }
+
+  fun dismissImageViewer() {
+    _uiState.update { it.copy(imageViewerTarget = null) }
   }
 
   fun ignoreDuplicateGroup(insightId: InsightId, onResolved: (Collection<InsightId>) -> Unit = {}) {
