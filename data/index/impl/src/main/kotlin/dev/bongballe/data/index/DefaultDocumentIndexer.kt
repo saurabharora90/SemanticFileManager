@@ -383,6 +383,10 @@ internal constructor(
       var ocrUnavailableInPass = false
       val isFullMediaPass = syncMode == IndexSyncMode.FULL
       if (toProcess.isNotEmpty()) {
+        val docsWithExistingDeadlines = store.getAllInsights()
+          .asSequence()
+          .filterIsInstance<Insight.Deadline>()
+          .mapNotNullTo(HashSet()) { it.documentIds.firstOrNull() }
         emitProgress(
           IndexProgress.Indexing(
             processedCount = 0,
@@ -401,6 +405,7 @@ internal constructor(
             ocrEnabled = ocrEnabled,
             embedEnabled = embedEnabled,
             hasSizeCollision = (sizeCounts[candidate.sizeBytes] ?: 0) >= 2,
+            hasExistingDeadlines = candidate.id in docsWithExistingDeadlines,
             skipImageOcr = ocrUnavailableInPass,
             onOcrUnavailable = { ocrUnavailableInPass = true },
           )
@@ -574,6 +579,7 @@ internal constructor(
     ocrEnabled: Boolean,
     embedEnabled: Boolean,
     hasSizeCollision: Boolean,
+    hasExistingDeadlines: Boolean,
     skipImageOcr: Boolean,
     onOcrUnavailable: () -> Unit,
   ) {
@@ -587,7 +593,7 @@ internal constructor(
           extractedNumbers = emptySet(),
         ),
         chunks = emptyList(),
-        deadlines = emptyList(),
+        deadlines = if (hasExistingDeadlines) emptyList() else null,
       )
       return
     }
@@ -599,7 +605,12 @@ internal constructor(
     }
 
     if (candidate.type == DocumentType.OTHER) {
-      persistMetadataOnly(candidate, sha256, ExtractionStatus.METADATA_ONLY)
+      persistMetadataOnly(
+        candidate,
+        sha256,
+        ExtractionStatus.METADATA_ONLY,
+        clearExistingDeadlines = hasExistingDeadlines,
+      )
       return
     }
 
@@ -611,7 +622,13 @@ internal constructor(
     }
 
     if (!ocrEnabled && candidate.type == DocumentType.IMAGE) {
-      persistMetadataOnly(candidate, sha256, ExtractionStatus.METADATA_ONLY, imageFingerprint)
+      persistMetadataOnly(
+        candidate,
+        sha256,
+        ExtractionStatus.METADATA_ONLY,
+        imageFingerprint,
+        clearExistingDeadlines = hasExistingDeadlines,
+      )
       return
     }
 
@@ -628,14 +645,26 @@ internal constructor(
       logcat(LogPriority.WARN) {
         "Persisting FAILED status after encrypted PDF SecurityException: ${candidate.id.relativePath}: ${e.asLog()}"
       }
-      persistMetadataOnly(candidate, sha256, ExtractionStatus.FAILED, imageFingerprint)
+      persistMetadataOnly(
+        candidate,
+        sha256,
+        ExtractionStatus.FAILED,
+        imageFingerprint,
+        clearExistingDeadlines = hasExistingDeadlines,
+      )
       return
     } catch (e: IOException) {
       logcat(LogPriority.WARN) {
         "Persisting FAILED status after pageCount IOException (${candidate.type}): " +
           "${candidate.id.relativePath}: ${e.asLog()}"
       }
-      persistMetadataOnly(candidate, sha256, ExtractionStatus.FAILED, imageFingerprint)
+      persistMetadataOnly(
+        candidate,
+        sha256,
+        ExtractionStatus.FAILED,
+        imageFingerprint,
+        clearExistingDeadlines = hasExistingDeadlines,
+      )
       return
     }
 
@@ -667,7 +696,13 @@ internal constructor(
           logcat(LogPriority.WARN) {
             "Deferring doc as PENDING after OCR unavailable (script=${e.scriptName}): ${candidate.id.relativePath}"
           }
-          persistMetadataOnly(candidate, sha256, ExtractionStatus.PENDING, imageFingerprint)
+          persistMetadataOnly(
+            candidate,
+            sha256,
+            ExtractionStatus.PENDING,
+            imageFingerprint,
+            clearExistingDeadlines = hasExistingDeadlines,
+          )
           return
         } catch (e: UnsupportedOperationException) {
           logcat(LogPriority.WARN) {
@@ -680,14 +715,26 @@ internal constructor(
             "Persisting FAILED status after extractPages SecurityException: " +
               "${candidate.id.relativePath} pages=$batchStart..$batchEnd: ${e.asLog()}"
           }
-          persistMetadataOnly(candidate, sha256, ExtractionStatus.FAILED, imageFingerprint)
+          persistMetadataOnly(
+            candidate,
+            sha256,
+            ExtractionStatus.FAILED,
+            imageFingerprint,
+            clearExistingDeadlines = hasExistingDeadlines,
+          )
           return
         } catch (e: IOException) {
           logcat(LogPriority.WARN) {
             "Persisting FAILED status after extractPages IOException (${candidate.type}): " +
               "${candidate.id.relativePath} pages=$batchStart..$batchEnd: ${e.asLog()}"
           }
-          persistMetadataOnly(candidate, sha256, ExtractionStatus.FAILED, imageFingerprint)
+          persistMetadataOnly(
+            candidate,
+            sha256,
+            ExtractionStatus.FAILED,
+            imageFingerprint,
+            clearExistingDeadlines = hasExistingDeadlines,
+          )
           return
         }
 
@@ -754,6 +801,7 @@ internal constructor(
       pageCount = pageCount,
       hasUnocredPages = hasUnocredPages,
     )
+    val distinctDeadlines = deadlines.distinctBy { it.id }
     store.upsertDocument(
       document = IndexedDocument(
         metadata = enrichedMetadata,
@@ -761,7 +809,7 @@ internal constructor(
         extractedNumbers = extractedNumbers,
       ),
       chunks = indexedChunks,
-      deadlines = deadlines.distinctBy { it.id },
+      deadlines = if (distinctDeadlines.isNotEmpty() || hasExistingDeadlines) distinctDeadlines else null,
     )
     logcat(LogPriority.DEBUG) {
       "Indexed doc: ${candidate.displayName}, type=${candidate.type}, " +
@@ -788,6 +836,7 @@ internal constructor(
     sha256: String?,
     status: ExtractionStatus,
     imageFingerprint: dev.bongballe.data.files.ImageFingerprint? = null,
+    clearExistingDeadlines: Boolean = false,
   ) {
     val metadata = candidate.copy(
       sha256 = sha256,
@@ -804,7 +853,7 @@ internal constructor(
         extractedNumbers = emptySet(),
       ),
       chunks = emptyList(),
-      deadlines = emptyList(),
+      deadlines = if (clearExistingDeadlines) emptyList() else null,
     )
   }
 

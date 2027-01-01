@@ -126,9 +126,12 @@ internal class ObjectBoxIndexStore private constructor(
     }.map { json.decodeFromString<DocumentMetadata>(it) }
 
   override fun getDocument(id: DocumentId): IndexedDocument? =
-    documentBox.query(DocumentEntity_.relativePath.equal(id.relativePath)).build().use { query ->
-      query.findUnique()?.let(::toIndexedDocument)
-    }
+    documentBox
+      .query(DocumentEntity_.relativePath.equal(id.relativePath, QueryBuilder.StringOrder.CASE_SENSITIVE))
+      .build()
+      .use { query ->
+        query.findUnique()?.let(::toIndexedDocument)
+      }
 
   override fun upsertDocument(
     document: IndexedDocument,
@@ -145,7 +148,10 @@ internal class ObjectBoxIndexStore private constructor(
     val metadataJson = json.encodeToString(document.metadata)
     val numbersJson = json.encodeToString(document.extractedNumbers.toList())
     boxStore.runInTx {
-      val existingDoc = documentBox.query(DocumentEntity_.relativePath.equal(path)).build().use { it.findUnique() }
+      val existingDoc = documentBox
+        .query(DocumentEntity_.relativePath.equal(path, QueryBuilder.StringOrder.CASE_SENSITIVE))
+        .build()
+        .use { it.findUnique() }
       val docEntity = DocumentEntity(
         id = existingDoc?.id ?: 0L,
         relativePath = path,
@@ -157,11 +163,17 @@ internal class ObjectBoxIndexStore private constructor(
       )
       documentBox.put(docEntity)
 
-      val existingVectors = chunkVectorBox.query(ChunkVectorEntity_.documentPath.equal(path)).build().use { it.find() }
+      val existingVectors = chunkVectorBox
+        .query(ChunkVectorEntity_.documentPath.equal(path, QueryBuilder.StringOrder.CASE_SENSITIVE))
+        .build()
+        .use { it.find() }
       if (existingVectors.isNotEmpty()) {
         chunkVectorBox.remove(existingVectors)
       }
-      val existingChunks = chunkBox.query(ChunkEntity_.documentPath.equal(path)).build().use { it.find() }
+      val existingChunks = chunkBox
+        .query(ChunkEntity_.documentPath.equal(path, QueryBuilder.StringOrder.CASE_SENSITIVE))
+        .build()
+        .use { it.find() }
       if (existingChunks.isNotEmpty()) {
         chunkBox.remove(existingChunks)
       }
@@ -199,11 +211,14 @@ internal class ObjectBoxIndexStore private constructor(
   }
 
   private fun replaceDocumentDeadlinesInTx(docId: DocumentId, deadlines: List<Insight.Deadline>) {
-    val allEntities = insightBox.all
-    if (deadlines.isEmpty() && allEntities.isEmpty()) return
+    val prefix = "deadline:${docId.relativePath}:"
+    val prefixEntities = insightBox
+      .query(InsightEntity_.insightId.startsWith(prefix, QueryBuilder.StringOrder.CASE_SENSITIVE))
+      .build()
+      .use { it.find() }
     val existingForDoc = mutableListOf<Pair<InsightEntity, Insight.Deadline>>()
-    val existingByInsightId = HashMap<String, Pair<InsightEntity, Insight>>(allEntities.size)
-    for (entity in allEntities) {
+    val existingByInsightId = HashMap<String, Pair<InsightEntity, Insight>>(prefixEntities.size)
+    for (entity in prefixEntities) {
       val decoded = json.decodeFromString(Insight.serializer(), entity.json)
       existingByInsightId[entity.insightId] = entity to decoded
       if (decoded is Insight.Deadline && decoded.documentIds.firstOrNull() == docId) {
@@ -213,6 +228,21 @@ internal class ObjectBoxIndexStore private constructor(
     if (deadlines.isEmpty() && existingForDoc.isEmpty()) return
 
     val nextById = deadlines.distinctBy { it.id }.associateBy { it.id }
+    val extraIds = nextById.keys
+      .map { it.value }
+      .filter { it !in existingByInsightId && !it.startsWith(prefix) }
+      .toTypedArray()
+    if (extraIds.isNotEmpty()) {
+      val extraEntities = insightBox
+        .query(InsightEntity_.insightId.oneOf(extraIds, QueryBuilder.StringOrder.CASE_SENSITIVE))
+        .build()
+        .use { it.find() }
+      for (entity in extraEntities) {
+        val decoded = json.decodeFromString(Insight.serializer(), entity.json)
+        existingByInsightId[entity.insightId] = entity to decoded
+      }
+    }
+
     val toRemove = existingForDoc.filter { (_, d) -> d.id !in nextById }.map { (e, _) -> e }
     val toPut = mutableListOf<InsightEntity>()
     for ((id, fresh) in nextById) {
@@ -506,7 +536,10 @@ internal class ObjectBoxIndexStore private constructor(
 
   override fun updateInsightStatus(id: InsightId, status: InsightStatus) {
     boxStore.runInTx {
-      val existing = insightBox.query(InsightEntity_.insightId.equal(id.value)).build().use { it.findUnique() }
+      val existing = insightBox
+        .query(InsightEntity_.insightId.equal(id.value, QueryBuilder.StringOrder.CASE_SENSITIVE))
+        .build()
+        .use { it.findUnique() }
         ?: return@runInTx
       val decoded = json.decodeFromString(Insight.serializer(), existing.json)
       if (decoded.status == status) return@runInTx
@@ -524,7 +557,10 @@ internal class ObjectBoxIndexStore private constructor(
     if (ids.isEmpty()) return
     val rawIds = ids.map { it.value }.distinct().toTypedArray()
     boxStore.runInTx {
-      val entities = insightBox.query(InsightEntity_.insightId.oneOf(rawIds)).build().use { it.find() }
+      val entities = insightBox
+        .query(InsightEntity_.insightId.oneOf(rawIds, QueryBuilder.StringOrder.CASE_SENSITIVE))
+        .build()
+        .use { it.find() }
       val toPut = mutableListOf<InsightEntity>()
       for (existing in entities) {
         val decoded = json.decodeFromString(Insight.serializer(), existing.json)
@@ -541,7 +577,10 @@ internal class ObjectBoxIndexStore private constructor(
 
   override fun markInsightNotified(id: InsightId, notifiedAtEpochMillis: Long) {
     boxStore.runInTx {
-      val existing = insightBox.query(InsightEntity_.insightId.equal(id.value)).build().use { it.findUnique() }
+      val existing = insightBox
+        .query(InsightEntity_.insightId.equal(id.value, QueryBuilder.StringOrder.CASE_SENSITIVE))
+        .build()
+        .use { it.findUnique() }
         ?: return@runInTx
       val decoded = json.decodeFromString(Insight.serializer(), existing.json)
       if (decoded.notifiedAtEpochMillis == notifiedAtEpochMillis) return@runInTx
@@ -608,7 +647,7 @@ internal class ObjectBoxIndexStore private constructor(
     val paths = ids.map { it.relativePath }.toTypedArray()
     return boxStore.callInReadTx {
       val metadataJsons = documentBox
-        .query(DocumentEntity_.relativePath.oneOf(paths, io.objectbox.query.QueryBuilder.StringOrder.CASE_SENSITIVE))
+        .query(DocumentEntity_.relativePath.oneOf(paths, QueryBuilder.StringOrder.CASE_SENSITIVE))
         .build()
         .use { query ->
           query.property(DocumentEntity_.metadataJson).findStrings()

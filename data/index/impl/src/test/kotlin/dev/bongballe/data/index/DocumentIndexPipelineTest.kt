@@ -1941,4 +1941,73 @@ class DocumentIndexPipelineTest {
     assertThat(preserved.status).isEqualTo(dev.bongballe.libs.model.InsightStatus.SEEN)
     assertThat(preserved.notifiedAtEpochMillis).isEqualTo(42_000L)
   }
+
+  @Test
+  fun store_handlesCaseDifferingPathsWithoutCollision() {
+    val upperId = DocumentId("Documents/Lease.pdf")
+    val lowerId = DocumentId("Documents/lease.pdf")
+    val upperMeta = DocumentMetadata(
+      id = upperId,
+      displayName = "Lease.pdf",
+      type = dev.bongballe.libs.model.DocumentType.PDF,
+      sizeBytes = 100L,
+      lastModifiedEpochMillis = 1_000L,
+      extractionStatus = dev.bongballe.libs.model.ExtractionStatus.INDEXED,
+    )
+    val lowerMeta = upperMeta.copy(id = lowerId, displayName = "lease.pdf", sizeBytes = 200L)
+    val upperDeadline = Insight.Deadline(
+      id = dev.bongballe.libs.model.InsightId("deadline:${upperId.relativePath}:2027-06-01"),
+      status = dev.bongballe.libs.model.InsightStatus.NEW,
+      documentIds = listOf(upperId),
+      createdAtEpochMillis = 1_000L,
+      title = "Upper lease",
+      dueDateIso = "2027-06-01",
+      contextSnippet = "Upper due",
+    )
+    val lowerDeadline = upperDeadline.copy(
+      id = dev.bongballe.libs.model.InsightId("deadline:${lowerId.relativePath}:2027-06-01"),
+      documentIds = listOf(lowerId),
+      title = "Lower lease",
+      contextSnippet = "Lower due",
+    )
+
+    store.upsertDocument(
+      document = IndexedDocument(upperMeta, null),
+      chunks = listOf(
+        IndexedChunk(
+          chunk = dev.bongballe.libs.model.DocumentChunk(upperId, 1, 0, "Upper content"),
+          vector = null,
+        ),
+      ),
+      deadlines = listOf(upperDeadline),
+    )
+    store.upsertDocument(
+      document = IndexedDocument(lowerMeta, null),
+      chunks = listOf(
+        IndexedChunk(
+          chunk = dev.bongballe.libs.model.DocumentChunk(lowerId, 1, 0, "Lower content"),
+          vector = null,
+        ),
+      ),
+      deadlines = listOf(lowerDeadline),
+    )
+
+    assertThat(store.getDocument(upperId)?.metadata?.sizeBytes).isEqualTo(100L)
+    assertThat(store.getDocument(lowerId)?.metadata?.sizeBytes).isEqualTo(200L)
+    assertThat(store.getLeadingChunkTextsForDocuments(setOf(upperId))[upperId]).containsExactly("Upper content")
+    assertThat(store.getLeadingChunkTextsForDocuments(setOf(lowerId))[lowerId]).containsExactly("Lower content")
+
+    store.markInsightsSeen(listOf(upperDeadline.id))
+    assertThat(store.getAllInsights().first { it.id == upperDeadline.id }.status)
+      .isEqualTo(dev.bongballe.libs.model.InsightStatus.SEEN)
+    assertThat(store.getAllInsights().first { it.id == lowerDeadline.id }.status)
+      .isEqualTo(dev.bongballe.libs.model.InsightStatus.NEW)
+
+    store.updateInsightStatus(lowerDeadline.id, dev.bongballe.libs.model.InsightStatus.DISMISSED)
+    store.markInsightNotified(upperDeadline.id, notifiedAtEpochMillis = 9_999L)
+    assertThat(store.getAllInsights().first { it.id == upperDeadline.id }.notifiedAtEpochMillis).isEqualTo(9_999L)
+    assertThat(store.getAllInsights().first { it.id == lowerDeadline.id }.status)
+      .isEqualTo(dev.bongballe.libs.model.InsightStatus.DISMISSED)
+    assertThat(store.getAllInsights().first { it.id == lowerDeadline.id }.notifiedAtEpochMillis).isNull()
+  }
 }

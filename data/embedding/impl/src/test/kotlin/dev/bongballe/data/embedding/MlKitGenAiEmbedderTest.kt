@@ -770,6 +770,41 @@ class MlKitGenAiEmbedderTest {
     assertThat(probeModel.closed).isTrue()
   }
 
+  @Test
+  fun checkStatus_evictsAndClosesModelWhenIsDeprecatedThrowsRemoteException(): Unit = runBlocking {
+    val deprecationCalls = AtomicInteger(0)
+    val model = FakeEmbeddingModel(
+      signature = "embedding_gemma_v2",
+      supportedOutputDimensions = listOf(256),
+      onIsDeprecated = {
+        // First call is selectPreferredModel(); second call is periodic checkStatus() probe.
+        if (deprecationCalls.incrementAndGet() == 2) {
+          throw android.os.RemoteException("Binder died during deprecation check")
+        }
+      },
+    )
+    val probeModel = FakeEmbeddingModel(
+      signature = "embedding_gemma_v2",
+      supportedOutputDimensions = listOf(256),
+    )
+    val providerCalls = AtomicInteger(0)
+    val embedder = MlKitGenAiEmbedder(
+      targetDimension = 256,
+      deprecationCheckInterval = kotlin.time.Duration.ZERO,
+      modelsProvider = { listOf(if (providerCalls.incrementAndGet() == 1) model else probeModel) },
+    )
+
+    assertThat(embedder.resolveDescriptor(allowDownload = true))
+      .isEqualTo(EmbedderResolution.Ready(EmbedderDescriptor("embedding_gemma_v2", 256)))
+
+    assertThat(embedder.checkStatus())
+      .isEqualTo(EmbedderStatus.Ready(EmbedderDescriptor("embedding_gemma_v2", 256)))
+    assertThat(model.closed).isTrue()
+    assertThat(model.closeCount.get()).isEqualTo(1)
+    assertThat(providerCalls.get()).isEqualTo(2)
+    assertThat(probeModel.closed).isTrue()
+  }
+
   private class FakeEmbeddingModel(
     private val signature: String,
     private val supportedOutputDimensions: List<Int>,

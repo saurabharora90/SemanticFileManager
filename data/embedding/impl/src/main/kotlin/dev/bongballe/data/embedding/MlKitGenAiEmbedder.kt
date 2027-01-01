@@ -217,26 +217,36 @@ class MlKitGenAiEmbedder internal constructor(
     }
   }
 
-  private fun shouldCheckDeprecation(loaded: LoadedModel): Boolean {
+  private class ModelClosedDuringCheckException : RuntimeException()
+
+  private suspend fun isLoadedModelDeprecated(loaded: LoadedModel): Boolean {
     val nowNanos = System.nanoTime()
     val previousNanos = loaded.lastDeprecationCheckNanos.get()
     if (nowNanos - previousNanos < deprecationCheckInterval.inWholeNanoseconds) {
       return false
     }
-    return loaded.lastDeprecationCheckNanos.compareAndSet(previousNanos, nowNanos)
-  }
-
-  private class ModelClosedDuringCheckException : RuntimeException()
-
-  private suspend fun isLoadedModelDeprecated(loaded: LoadedModel): Boolean =
-    shouldCheckDeprecation(loaded) &&
-      try {
-        loaded.lease.withLease(onClosed = { throw ModelClosedDuringCheckException() }) { handle ->
-          isModelDeprecated(handle.model)
-        }
-      } catch (_: ModelClosedDuringCheckException) {
-        true
+    if (!loaded.lastDeprecationCheckNanos.compareAndSet(previousNanos, nowNanos)) {
+      return false
+    }
+    return try {
+      loaded.lease.withLease(onClosed = { throw ModelClosedDuringCheckException() }) { handle ->
+        handle.model.isDeprecated()
       }
+    } catch (_: ModelClosedDuringCheckException) {
+      true
+    } catch (ce: CancellationException) {
+      loaded.lastDeprecationCheckNanos.compareAndSet(nowNanos, previousNanos)
+      throw ce
+    } catch (e: RemoteException) {
+      logcat(LogPriority.WARN) { "ML Kit deprecation check RemoteException: ${e.asLog()}" }
+      evictLoadedModel(loaded)
+      true
+    } catch (e: GenAiException) {
+      logcat(LogPriority.WARN) { "ML Kit deprecation check failed: ${e.asLog()}" }
+      loaded.lastDeprecationCheckNanos.compareAndSet(nowNanos, previousNanos)
+      false
+    }
+  }
 
   private class CloseableEmbeddingModel(val model: EmbeddingModel) : AutoCloseable {
     override fun close() {
