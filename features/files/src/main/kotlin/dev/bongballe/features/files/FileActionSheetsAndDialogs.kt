@@ -136,7 +136,7 @@ internal fun FileActionSheetContent(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         SheetQuickActionTile(
-          iconRes = R.drawable.ic_files_share_clean,
+          iconRes = DesignR.drawable.ic_design_share_clean,
           label = "Share Clean",
           containerColor = colors.primaryContainer,
           contentColor = colors.onPrimaryContainer,
