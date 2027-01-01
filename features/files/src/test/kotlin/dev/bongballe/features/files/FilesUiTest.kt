@@ -28,10 +28,12 @@ import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.longClick
@@ -41,6 +43,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextClearance
@@ -332,10 +335,13 @@ class FilesUiTest {
     composeTestRule.waitForIdle()
 
     composeTestRule.onNodeWithText("4 collections").assertIsDisplayed()
-    composeTestRule.onNodeWithText("Merge").assertIsDisplayed().performClick()
+    composeTestRule.onNodeWithText("Merge")
+      .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+      .assertIsDisplayed()
+      .performClick()
     composeTestRule.waitForIdle()
 
-    val mergeButtonMatcher = hasText("Merge") and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button)
+    val mergeButtonMatcher = hasText("Merge") and hasAnyAncestor(isDialog())
     composeTestRule.onNodeWithText("Merge collections").assertIsDisplayed()
     composeTestRule.onNodeWithText("Select at least 2 collections. Files stay in their folders.").assertIsDisplayed()
     composeTestRule.onNode(mergeButtonMatcher).assertIsNotEnabled()
@@ -350,11 +356,17 @@ class FilesUiTest {
     composeTestRule.onNode(mergeButtonMatcher).assertIsNotEnabled()
     composeTestRule.onNode(hasText("2026 Taxes") and isToggleable()).performClick()
 
-    // Blank name disables confirm; non-blank name enables and submits.
+    // Blank name disables confirm and ignores IME Done; non-blank name enables and submits via IME Done.
     composeTestRule.onNode(hasSetTextAction()).performTextClearance()
     composeTestRule.onNodeWithText("Merge (2)").assertIsNotEnabled()
+    composeTestRule.onNode(hasSetTextAction()).performImeAction()
+    composeTestRule.waitForIdle()
+    assertThat(confirmedIds).isNull()
+    composeTestRule.onNodeWithText("Merge collections").assertIsDisplayed()
+
     composeTestRule.onNode(hasSetTextAction()).performTextInput("Home & Taxes")
-    composeTestRule.onNodeWithText("Merge (2)").assertIsEnabled().performClick()
+    composeTestRule.onNodeWithText("Merge (2)").assertIsEnabled()
+    composeTestRule.onNode(hasSetTextAction()).performImeAction()
     composeTestRule.waitForIdle()
 
     assertThat(confirmedIds).containsExactly("dos-apt", "dos-tax").inOrder()

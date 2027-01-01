@@ -220,7 +220,7 @@ class FilesViewModel internal constructor(
           val liveById = projection.dossiers.associateBy { it.id }
           val survivingSelected = merge.selectedIds.filter { it in liveById }
           val nextAnchor = merge.anchorDossierId?.takeIf { it in liveById }
-          val nextName = if (!merge.hasEditedName && survivingSelected != merge.selectedIds) {
+          val nextName = if (!merge.hasEditedName) {
             survivingSelected.firstOrNull()?.let { liveById[it]?.name }.orEmpty()
           } else {
             merge.targetName
@@ -908,20 +908,20 @@ class FilesViewModel internal constructor(
     }
     _uiState.update { it.copy(mergeDossiers = null) }
     viewModelScope.launch {
-      val merged = try {
-        appScope.async {
+      val merged = appScope.async {
+        try {
           val result = dossierRepository.mergeDossiers(orderedSourceIds, trimmedName)
           logcat(LogPriority.INFO) {
             "Dossier merge committed: sources=$orderedSourceIds, targetId=${result.id}"
           }
           result
-        }.await()
-      } catch (e: CancellationException) {
-        throw e
-      } catch (e: IllegalArgumentException) {
-        logcat(LogPriority.WARN) { "Dossier merge rejected for sources=$orderedSourceIds: ${e.asLog()}" }
-        null
-      }
+        } catch (e: CancellationException) {
+          throw e
+        } catch (e: IllegalArgumentException) {
+          logcat(LogPriority.WARN) { "Dossier merge rejected for sources=$orderedSourceIds: ${e.asLog()}" }
+          null
+        }
+      }.await()
       if (merged == null) {
         showMessage("Could not merge selected collections")
         return@launch

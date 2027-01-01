@@ -610,7 +610,7 @@ internal constructor(
       store.updateDossiers { existing ->
         val existingById = existing.associateBy { it.id }
         val sources = orderedIds.mapNotNull { existingById[it] }
-        require(sources.size >= 2) { "Could not find at least 2 dossiers to merge." }
+        require(sources.size == orderedIds.size) { "Could not find all dossiers to merge." }
         val combinedDocs = sources.flatMap { it.documentIds }.distinctBy { it.relativePath }
         val merged = Dossier(
           id = sources.first().id,

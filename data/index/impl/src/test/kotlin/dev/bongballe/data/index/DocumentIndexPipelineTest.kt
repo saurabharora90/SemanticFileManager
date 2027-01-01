@@ -174,6 +174,23 @@ class DocumentIndexPipelineTest {
   }
 
   @Test
+  fun dossierMerge_rejectsPartialMergeWhenAnySourceIsMissing(): Unit = runBlocking {
+    val d1 = Dossier(id = "d1", name = "First", documentIds = listOf(DocumentId("Documents/a.txt")))
+    val d2 = Dossier(id = "d2", name = "Second", documentIds = listOf(DocumentId("Documents/b.txt")))
+    store.replaceDossiers(listOf(d1, d2))
+
+    var threw = false
+    try {
+      dossierRepo.mergeDossiers(listOf("d1", "d2", "d-missing"), "Combined")
+    } catch (_: IllegalArgumentException) {
+      threw = true
+    }
+
+    assertThat(threw).isTrue()
+    assertThat(dossierRepo.observeDossiers().first()).containsExactly(d1, d2)
+  }
+
+  @Test
   fun dossierCrud_createAddAndRemoveDocumentDropsEmptyDossier(): Unit = runBlocking {
     val first = DocumentId("Documents/a.pdf")
     val second = DocumentId("Download/b.pdf")

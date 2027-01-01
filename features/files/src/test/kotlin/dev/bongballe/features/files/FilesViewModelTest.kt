@@ -521,6 +521,40 @@ class FilesViewModelTest {
     assertThat((vm.uiState.value.snackbarEvent as FilesSnackbarEvent.Message).text)
       .isEqualTo("Could not merge selected collections")
     fakeDossiers.onBeforeMerge = null
+
+    // Background rename refreshes unedited default name, but preserves manual edits.
+    fakeDossiers.dossiersFlow.value = listOf(
+      Dossier(id = "dos-1", name = "One", documentIds = listOf(docA)),
+      Dossier(id = "dos-2", name = "Two", documentIds = listOf(docB)),
+      Dossier(id = "dos-3", name = "Three", documentIds = listOf(docC)),
+    )
+    settle()
+    vm.openMergeDossiersSheet("dos-1")
+    vm.toggleMergeDossierSelection("dos-2")
+    fakeDossiers.dossiersFlow.value = fakeDossiers.dossiersFlow.value.map {
+      if (it.id == "dos-1") it.copy(name = "Renamed One") else it
+    }
+    settle()
+    assertThat(vm.uiState.value.mergeDossiers?.targetName).isEqualTo("Renamed One")
+
+    vm.updateMergeDossiersName("Custom Name")
+    fakeDossiers.dossiersFlow.value = fakeDossiers.dossiersFlow.value.map {
+      if (it.id == "dos-1") it.copy(name = "Renamed Again") else it
+    }
+    settle()
+    assertThat(vm.uiState.value.mergeDossiers?.targetName).isEqualTo("Custom Name")
+
+    // Stale 3-collection merge where 1 source vanishes concurrently fails atomically.
+    vm.toggleMergeDossierSelection("dos-3")
+    fakeDossiers.onBeforeMerge = { _, _ ->
+      fakeDossiers.dossiersFlow.value = fakeDossiers.dossiersFlow.value.filterNot { it.id == "dos-3" }
+    }
+    vm.confirmMergeDossiers()
+    settle()
+    assertThat((vm.uiState.value.snackbarEvent as FilesSnackbarEvent.Message).text)
+      .isEqualTo("Could not merge selected collections")
+    assertThat(fakeDossiers.dossiersFlow.value.map { it.id }).containsExactly("dos-1", "dos-2")
+    fakeDossiers.onBeforeMerge = null
   }
 
   @Test
@@ -2127,7 +2161,7 @@ class FilesViewModelTest {
       onBeforeMerge?.invoke(orderedIds, targetName)
       val existingById = dossiersFlow.value.associateBy { it.id }
       val sources = orderedIds.mapNotNull { existingById[it] }
-      require(sources.size >= 2) { "Could not find at least 2 dossiers to merge." }
+      require(sources.size == orderedIds.size) { "Could not find all dossiers to merge." }
       val idSet = orderedIds.toSet()
       val merged = Dossier(
         id = sources.first().id,

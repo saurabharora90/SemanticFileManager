@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -39,6 +40,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -70,6 +73,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -289,7 +295,7 @@ private fun DossiersMergePillButton(
   val typography = MaterialTheme.typography
   Surface(
     onClick = onClick,
-    modifier = modifier,
+    modifier = modifier.semantics { role = Role.Button },
     shape = CircleShape,
     color = colors.surfaceContainerHigh,
     contentColor = colors.onSurface,
@@ -1147,6 +1153,7 @@ internal fun MergeDossiersSheetContent(
   Column(
     modifier = modifier
       .fillMaxWidth()
+      .imePadding()
       .padding(horizontal = 20.dp)
       .padding(bottom = 24.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1187,6 +1194,14 @@ internal fun MergeDossiersSheetContent(
       onValueChange = onTargetNameChange,
       singleLine = true,
       label = { Text("Merged collection name") },
+      keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+      keyboardActions = KeyboardActions(
+        onDone = {
+          if (canConfirm) {
+            onConfirm()
+          }
+        },
+      ),
       modifier = Modifier.fillMaxWidth(),
     )
 

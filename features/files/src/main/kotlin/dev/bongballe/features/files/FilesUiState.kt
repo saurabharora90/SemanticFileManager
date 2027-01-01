@@ -413,6 +413,7 @@ internal fun filterDossierFiles(
 
 internal fun computeMergedFileCount(selected: List<DossierCardUiModel>): Int {
   val distinctLoaded = selected.flatMap { it.files }.distinctBy { it.relativePath }.size
+  // FilesStateProjector always sets fileCount = entries.size; this only applies to abbreviated test fixtures.
   val extraUnloaded = selected.sumOf { (it.fileCount - it.files.size).coerceAtLeast(0) }
   return distinctLoaded + extraUnloaded
 }
