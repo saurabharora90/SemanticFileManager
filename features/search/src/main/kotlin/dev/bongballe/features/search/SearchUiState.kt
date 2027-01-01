@@ -1,5 +1,7 @@
 package dev.bongballe.features.search
 
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
 import dev.bongballe.libs.model.AskAnswer
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentType
@@ -12,6 +14,28 @@ data class SearchLaunchRequest(
   val initialQuery: String = "",
   val dossierId: String? = null,
   val dossierName: String? = null,
+)
+
+val SearchLaunchRequestSaver: Saver<SearchLaunchRequest?, Any> = listSaver(
+  save = { request ->
+    if (request == null) {
+      emptyList()
+    } else {
+      listOf(request.id, request.initialQuery, request.dossierId, request.dossierName)
+    }
+  },
+  restore = { saved ->
+    if (saved.size < 4) {
+      null
+    } else {
+      SearchLaunchRequest(
+        id = (saved[0] as Number).toLong(),
+        initialQuery = saved[1] as String,
+        dossierId = saved[2] as String?,
+        dossierName = saved[3] as String?,
+      )
+    }
+  },
 )
 
 data class SearchResultItemUiModel(

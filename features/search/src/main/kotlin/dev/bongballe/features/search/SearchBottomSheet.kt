@@ -171,6 +171,7 @@ internal fun SearchSheetContent(
         item(key = "zero_query", contentType = "zero_query") {
           SearchZeroQueryContent(
             discovery = uiState.discovery,
+            scopedDossierName = uiState.scopedDossierName,
             onSelectSuggestion = onSelectSuggestion,
           )
         }

@@ -1,6 +1,11 @@
 package dev.bongballe.features.search
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -241,6 +246,71 @@ class SearchUiTest {
     } finally {
       appScope.cancel()
     }
+  }
+
+  @Test
+  fun zeroQuery_hidesGlobalSuggestionsWhileScopedToCollection() {
+    val state = SearchUiState(
+      scopedDossierId = "d1",
+      scopedDossierName = "Apartment Lease",
+      discovery = SearchDiscoverySnapshot(
+        searchableDocumentCount = 14,
+        searchableImageCount = 6,
+        suggestions = listOf(
+          SearchSuggestion("Japan Trip", SearchSuggestionSource.COLLECTION),
+          SearchSuggestion("password", SearchSuggestionSource.OCR_IMAGE),
+        ),
+      ),
+    )
+
+    composeTestRule.setContentWithTheme {
+      SearchSheetContent(
+        uiState = state,
+        onQueryChange = {},
+        onSubmitQuery = {},
+        onClearQuery = {},
+        onClearScope = {},
+        onSelectSuggestion = {},
+        onAskOnDevice = {},
+        onOpenDocument = {},
+        onDone = {},
+      )
+    }
+
+    composeTestRule.onNodeWithText("Japan Trip").assertDoesNotExist()
+    composeTestRule.onNodeWithText("Try searching inside your files").assertDoesNotExist()
+    composeTestRule.onNodeWithText(
+      "Searches and asks inside Apartment Lease on-device. Nothing leaves your phone.",
+    ).assertIsDisplayed()
+  }
+
+  @Test
+  fun searchLaunchRequestSaver_restoresNullAndScopedRequests() {
+    val restorationTester = StateRestorationTester(composeTestRule)
+    var current: SearchLaunchRequest? = null
+    lateinit var setter: (SearchLaunchRequest?) -> Unit
+    val scopedRequest = SearchLaunchRequest(
+      id = 7L,
+      initialQuery = "lease",
+      dossierId = "d1",
+      dossierName = "Apartment Lease",
+    )
+
+    restorationTester.setContent {
+      var savedRequest by rememberSaveable(stateSaver = SearchLaunchRequestSaver) {
+        mutableStateOf<SearchLaunchRequest?>(null)
+      }
+      current = savedRequest
+      setter = { savedRequest = it }
+    }
+
+    composeTestRule.runOnIdle { setter(scopedRequest) }
+    restorationTester.emulateSavedInstanceStateRestore()
+    composeTestRule.runOnIdle { assertThat(current).isEqualTo(scopedRequest) }
+
+    composeTestRule.runOnIdle { setter(null) }
+    restorationTester.emulateSavedInstanceStateRestore()
+    composeTestRule.runOnIdle { assertThat(current).isNull() }
   }
 
   private class StubSearchRepository : SearchRepository {

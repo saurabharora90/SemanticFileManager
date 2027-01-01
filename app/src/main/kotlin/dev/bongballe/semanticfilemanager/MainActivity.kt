@@ -60,6 +60,7 @@ import dev.bongballe.features.now.NowFocusRequest
 import dev.bongballe.features.now.NowScreen
 import dev.bongballe.features.search.SearchBottomSheet
 import dev.bongballe.features.search.SearchLaunchRequest
+import dev.bongballe.features.search.SearchLaunchRequestSaver
 import dev.bongballe.features.settings.SettingsScreen
 import dev.bongballe.libs.base.openAddToCalendar
 import dev.bongballe.libs.design.SfmModalBottomSheet
@@ -271,7 +272,9 @@ class MainActivity(
               }
               AppEntryDestination.AppShell -> {
                 val navigationState = rememberAppNavigationState()
-                var searchRequest by remember { mutableStateOf<SearchLaunchRequest?>(null) }
+                var searchRequest by rememberSaveable(stateSaver = SearchLaunchRequestSaver) {
+                  mutableStateOf<SearchLaunchRequest?>(null)
+                }
                 var nextSearchRequestId by rememberSaveable { mutableLongStateOf(1L) }
                 var shareCleanTarget by remember { mutableStateOf<DocumentId?>(null) }
                 var suppressBottomChrome by remember { mutableStateOf(false) }

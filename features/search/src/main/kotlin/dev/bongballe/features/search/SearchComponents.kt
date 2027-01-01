@@ -213,6 +213,7 @@ internal fun SearchZeroQueryContent(
   discovery: SearchDiscoverySnapshot,
   onSelectSuggestion: (String) -> Unit,
   modifier: Modifier = Modifier,
+  scopedDossierName: String? = null,
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
@@ -221,7 +222,7 @@ internal fun SearchZeroQueryContent(
     modifier = modifier.fillMaxWidth(),
     verticalArrangement = Arrangement.spacedBy(16.dp),
   ) {
-    if (discovery.suggestions.isNotEmpty()) {
+    if (scopedDossierName == null && discovery.suggestions.isNotEmpty()) {
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
           text = "Try searching inside your files",
@@ -265,7 +266,7 @@ internal fun SearchZeroQueryContent(
           modifier = Modifier.size(20.dp),
         )
         Text(
-          text = formatPrivacyInventoryMessage(discovery),
+          text = formatPrivacyInventoryMessage(discovery, scopedDossierName = scopedDossierName),
           style = typography.bodySmall,
           color = colors.onSurfaceVariant,
         )
@@ -495,7 +496,13 @@ internal fun SearchResultRow(
   )
 }
 
-internal fun formatPrivacyInventoryMessage(discovery: SearchDiscoverySnapshot): String {
+internal fun formatPrivacyInventoryMessage(
+  discovery: SearchDiscoverySnapshot,
+  scopedDossierName: String? = null,
+): String {
+  if (scopedDossierName != null) {
+    return "Searches and asks inside $scopedDossierName on-device. Nothing leaves your phone."
+  }
   val summary = formatSearchableInventorySummary(
     searchableDocumentCount = discovery.searchableDocumentCount,
     searchableImageCount = discovery.searchableImageCount,
