@@ -156,11 +156,38 @@ class SearchUiTest {
 
     composeTestRule.onNodeWithText("Page 4").assertIsDisplayed()
     composeTestRule.onNodeWithText("OCR").assertIsDisplayed()
-    composeTestRule.onNodeWithText("Ask on-device AI").performClick()
+    composeTestRule.onNodeWithText("Ask AI about these 2 files").performClick()
     assertThat(askClicked).isTrue()
 
     composeTestRule.onNodeWithText("espresso-receipt.jpg").performClick()
     assertThat(openedDoc).isEqualTo(imgId)
+  }
+
+  @Test
+  fun results_hidesAskChipWhenNoContentHitsExist() {
+    val state = SearchUiState(
+      query = "unknown-term",
+      llmAvailability = LlmAvailability.Ready("gemini-nano"),
+      contentHits = emptyList(),
+      instantHits = emptyList(),
+    )
+
+    composeTestRule.setContentWithTheme {
+      SearchSheetContent(
+        uiState = state,
+        onQueryChange = {},
+        onSubmitQuery = {},
+        onClearQuery = {},
+        onClearScope = {},
+        onSelectSuggestion = {},
+        onAskOnDevice = {},
+        onOpenDocument = {},
+        onDone = {},
+      )
+    }
+
+    composeTestRule.onNodeWithText("Ask AI", substring = true).assertDoesNotExist()
+    composeTestRule.onNodeWithText("Ask on-device AI").assertDoesNotExist()
   }
 
   @Test
@@ -190,6 +217,18 @@ class SearchUiTest {
           isGrounded = true,
         ),
       ),
+      contentHits = listOf(
+        SearchResultItemUiModel(
+          documentId = leaseId,
+          displayName = "Lease_2027_Renewal.pdf",
+          documentType = DocumentType.PDF,
+          sourceLabel = "Documents",
+          pageNumber = 2,
+          snippet = "Renewal signature requested before Nov 15.",
+          isContentMatch = true,
+          sizeBytes = 1_850_000L,
+        ),
+      ),
     )
 
     composeTestRule.setContentWithTheme {
@@ -207,6 +246,7 @@ class SearchUiTest {
     }
 
     composeTestRule.onNodeWithText("Sign before Nov 15 to lock in the current monthly rate.").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Matching files (1)").assertIsDisplayed()
     composeTestRule.onNodeWithText("In: Apartment Lease").performClick()
     assertThat(scopeCleared).isTrue()
 

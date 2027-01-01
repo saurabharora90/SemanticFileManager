@@ -75,7 +75,9 @@ data class SearchUiState(
     get() = trimmedQuery.isEmpty()
 
   val canAskOnDevice: Boolean
-    get() = llmAvailability is LlmAvailability.Ready && trimmedQuery.length >= MIN_ASK_QUERY_LENGTH
+    get() = llmAvailability is LlmAvailability.Ready &&
+      trimmedQuery.length >= MIN_ASK_QUERY_LENGTH &&
+      contentHits.isNotEmpty()
 
   val hasAnyResults: Boolean
     get() = contentHits.isNotEmpty() || instantHits.isNotEmpty() || askState.answer != null
