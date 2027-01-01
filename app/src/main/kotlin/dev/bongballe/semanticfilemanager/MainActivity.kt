@@ -52,6 +52,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import dev.bongballe.data.index.DocumentIndexer
+import dev.bongballe.data.index.SearchRepository
 import dev.bongballe.data.preferences.UserPreferencesRepository
 import dev.bongballe.features.cleanup.CleanupScreen
 import dev.bongballe.features.files.FilesScreen
@@ -92,6 +93,8 @@ import dev.zacsweers.metrox.viewmodel.LocalMetroViewModelFactory
 import dev.zacsweers.metrox.viewmodel.MetroViewModelFactory
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import logcat.LogPriority
 import logcat.logcat
@@ -102,6 +105,7 @@ import logcat.logcat
 class MainActivity(
   private val viewModelFactory: MetroViewModelFactory,
   private val documentIndexer: DocumentIndexer,
+  private val searchRepository: SearchRepository,
   private val userPreferencesRepository: UserPreferencesRepository,
   private val workScheduler: IndexWorkScheduler,
   private val resumeSyncGate: ResumeSyncGate,
@@ -346,12 +350,45 @@ class MainActivity(
                   }
                 }
 
+                var searchCalloutDismissed by rememberSaveable { mutableStateOf(false) }
+                val prefsSnapshot = userPreferences
+                val nudgeEligible = prefsSnapshot != null &&
+                  !prefsSnapshot.hasCompletedFirstSearch &&
+                  !prefsSnapshot.searchNudgeDismissed
+                val spotlightCommandBar = if (nudgeEligible) {
+                  val hasSearchableFilesFlow = remember(searchRepository) {
+                    searchRepository.observeSearchDiscovery(maxSuggestions = 0)
+                      .map { it.totalSearchableCount > 0 }
+                      .distinctUntilChanged()
+                  }
+                  val hasSearchableFiles by hasSearchableFilesFlow.collectAsStateWithLifecycle(initialValue = false)
+                  val isIndexReadyFlow = remember(documentIndexer) {
+                    documentIndexer.progress
+                      .map { progress ->
+                        progress !is IndexProgress.Scanning &&
+                          progress !is IndexProgress.Indexing &&
+                          progress !is IndexProgress.Failed
+                      }
+                      .distinctUntilChanged()
+                  }
+                  val isIndexReady by isIndexReadyFlow.collectAsStateWithLifecycle(initialValue = false)
+                  hasSearchableFiles && isIndexReady
+                } else {
+                  false
+                }
+
                 AppShell(
                   navigationState = navigationState,
                   onOpenCommandSearch = {
+                    searchCalloutDismissed = true
                     searchRequest = SearchLaunchRequest(id = nextSearchRequestId++)
                   },
                   hideBottomChrome = suppressBottomChrome,
+                  highlightCommandBar = spotlightCommandBar,
+                  showSearchCallout = spotlightCommandBar &&
+                    !searchCalloutDismissed &&
+                    navigationState.selectedTab == TopLevelTab.Now,
+                  onDismissSearchCallout = { searchCalloutDismissed = true },
                   nowContent = { onOpenSettings, nowModifier ->
                     NowScreen(
                       onOpenSettings = onOpenSettings,
@@ -386,6 +423,13 @@ class MainActivity(
                           openNotificationSettings(context)
                         }
                       },
+                      onOpenSearch = { initialQuery ->
+                        searchCalloutDismissed = true
+                        searchRequest = SearchLaunchRequest(
+                          id = nextSearchRequestId++,
+                          initialQuery = initialQuery.orEmpty(),
+                        )
+                      },
                       focusRequest = nowFocusRequest,
                       onConsumeFocusRequest = { nowFocusRequest = null },
                       onResolveInsights = insightNotificationPublisher::cancelNotifications,
@@ -403,6 +447,7 @@ class MainActivity(
                       onSuppressBottomChromeChange = { suppress -> suppressBottomChrome = suppress },
                       onAskAboutDossier = { dossierId, dossierName ->
                         logcat(LogPriority.DEBUG) { "Opened search sheet for collection" }
+                        searchCalloutDismissed = true
                         searchRequest = SearchLaunchRequest(
                           id = nextSearchRequestId++,
                           dossierId = dossierId,

@@ -1,8 +1,10 @@
 package dev.bongballe.features.now
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -22,6 +24,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -36,10 +39,13 @@ import dev.bongballe.libs.design.SfmEmptyStateCard
 import dev.bongballe.libs.design.SfmImageViewerDialog
 import dev.bongballe.libs.design.SfmNestedScaffold
 import dev.bongballe.libs.design.SfmSnackbarHost
+import dev.bongballe.libs.design.SfmSuggestionChip
+import dev.bongballe.libs.design.SfmSuggestionChipDefaults
 import dev.bongballe.libs.design.SfmTopBar
 import dev.bongballe.libs.design.SfmTopBarDefaults
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.InsightId
+import dev.bongballe.libs.model.SearchSuggestionSource
 import dev.zacsweers.metrox.viewmodel.metroViewModel
 import java.io.File
 import kotlinx.coroutines.launch
@@ -55,6 +61,7 @@ fun NowScreen(
   notificationsEnabled: Boolean,
   onEnableNotifications: () -> Unit,
   modifier: Modifier = Modifier,
+  onOpenSearch: (String?) -> Unit = {},
   focusRequest: NowFocusRequest? = null,
   onConsumeFocusRequest: () -> Unit = {},
   onResolveInsights: (Collection<InsightId>) -> Unit = {},
@@ -128,6 +135,8 @@ fun NowScreen(
     notificationsEnabled = notificationsEnabled,
     onEnableNotifications = onEnableNotifications,
     onExploreFiles = onExploreFiles,
+    onOpenSearch = onOpenSearch,
+    onDismissSearchNudge = viewModel::dismissSearchNudge,
     modifier = modifier,
   )
 }
@@ -149,6 +158,8 @@ internal fun NowScreenContent(
   onExploreFiles: () -> Unit = {},
   onDismissImageViewer: () -> Unit = {},
   onOpenExternalFile: (File) -> Unit = {},
+  onOpenSearch: (String?) -> Unit = {},
+  onDismissSearchNudge: () -> Unit = {},
   snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
 ) {
   val colors = MaterialTheme.colorScheme
@@ -164,7 +175,9 @@ internal fun NowScreenContent(
     if (target == scrolledFocusId) return@LaunchedEffect
     val deadlineIdx = uiState.deadlines.indexOfFirst { it.insightId.value == target }
     if (deadlineIdx >= 0) {
-      val headerItems = 1 + if (uiState.showIndexStatusCard) 1 else 0
+      val headerItems = 1 +
+        (if (uiState.showIndexStatusCard) 1 else 0) +
+        (if (uiState.searchNudge != null) 1 else 0)
       listState.animateScrollToItem(headerItems + deadlineIdx)
       scrolledFocusId = target
     }
@@ -202,6 +215,17 @@ internal fun NowScreenContent(
         item(key = "index_status", contentType = "index_status") {
           NowIndexStatusCard(
             indexProgress = uiState.indexProgress,
+            onScanPhotosNow = onScanPhotosNow,
+          )
+        }
+      }
+
+      uiState.searchNudge?.let { nudge ->
+        item(key = "ready_to_search", contentType = "ready_to_search") {
+          NowReadyToSearchCard(
+            nudge = nudge,
+            onOpenSearch = onOpenSearch,
+            onDismiss = onDismissSearchNudge,
             onScanPhotosNow = onScanPhotosNow,
           )
         }
@@ -272,6 +296,29 @@ internal fun NowScreenContent(
                 color = colors.onSurfaceVariant,
                 textAlign = TextAlign.Center,
               )
+            },
+            action = if (uiState.emptyStateSuggestions.isNotEmpty()) {
+              {
+                FlowRow(
+                  modifier = Modifier.padding(top = 6.dp),
+                  horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                  verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  uiState.emptyStateSuggestions.forEach { suggestion ->
+                    SfmSuggestionChip(
+                      label = suggestion.query,
+                      onClick = { onOpenSearch(suggestion.query) },
+                      badge = if (suggestion.source == SearchSuggestionSource.OCR_IMAGE) {
+                        { SfmSuggestionChipDefaults.OcrBadge() }
+                      } else {
+                        null
+                      },
+                    )
+                  }
+                }
+              }
+            } else {
+              null
             },
           )
         }

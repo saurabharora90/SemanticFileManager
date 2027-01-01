@@ -10,6 +10,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -30,6 +31,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
@@ -325,5 +327,77 @@ class AppShellUiTest {
     composeTestRule.onNode(hasText("Now") and isSelectable()).assertIsDisplayed()
     composeTestRule.onNode(hasText("Files") and isSelectable()).assertIsDisplayed()
     composeTestRule.onNodeWithText("Search / Ask").assertIsDisplayed()
+  }
+
+  @Test
+  fun appShell_searchSpotlightCalloutOpensSearchAndDismissesOnTapAndCollapse() {
+    var commandClicks = 0
+    var dismissClicks = 0
+    composeTestRule.setContentWithTheme {
+      val navState = rememberAppNavigationState(startTab = TopLevelTab.Now)
+      AppShell(
+        navigationState = navState,
+        onOpenCommandSearch = { commandClicks++ },
+        highlightCommandBar = true,
+        showSearchCallout = true,
+        onDismissSearchCallout = { dismissClicks++ },
+        nowContent = { _, nowModifier ->
+          LazyColumn(modifier = nowModifier.testTag("spotlightScrollList")) {
+            items(30) { index ->
+              Text(
+                text = "Row $index",
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .height(64.dp)
+                  .padding(horizontal = 16.dp),
+              )
+            }
+          }
+        },
+        filesContent = { _, _, _ -> Text("Files Content") },
+        settingsContent = { _, _ -> Text("Settings Content") },
+      )
+    }
+
+    composeTestRule.onNodeWithText("Tap anytime to search").assertIsDisplayed().performClick()
+    assertThat(dismissClicks).isEqualTo(1)
+    assertThat(commandClicks).isEqualTo(1)
+
+    composeTestRule.onNodeWithTag("spotlightScrollList").performTouchInput { swipeUp() }
+    composeTestRule.waitForIdle()
+    assertThat(dismissClicks).isEqualTo(2)
+  }
+
+  @Test
+  fun appShell_searchCalloutDoesNotInflateScaffoldBottomPadding() {
+    var showCallout by mutableStateOf(true)
+    var bottomPaddingWithCallout: Dp? = null
+    var bottomPaddingWithoutCallout: Dp? = null
+    composeTestRule.setContentWithTheme {
+      val navState = rememberAppNavigationState(startTab = TopLevelTab.Files)
+      AppShell(
+        navigationState = navState,
+        onOpenCommandSearch = {},
+        highlightCommandBar = true,
+        showSearchCallout = showCallout,
+        nowContent = { _, _ -> Text("Now Content") },
+        filesContent = { innerPadding, _, _ ->
+          if (showCallout) {
+            bottomPaddingWithCallout = innerPadding.calculateBottomPadding()
+          } else {
+            bottomPaddingWithoutCallout = innerPadding.calculateBottomPadding()
+          }
+          Text("Files Content")
+        },
+        settingsContent = { _, _ -> Text("Settings Content") },
+      )
+    }
+
+    composeTestRule.onNodeWithText("Tap anytime to search").assertIsDisplayed()
+    composeTestRule.runOnIdle { showCallout = false }
+    composeTestRule.waitForIdle()
+
+    assertThat(bottomPaddingWithCallout).isNotNull()
+    assertThat(bottomPaddingWithoutCallout).isEqualTo(bottomPaddingWithCallout)
   }
 }

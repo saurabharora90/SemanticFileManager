@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,7 +18,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -32,7 +35,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.bongballe.libs.base.formatByteSize
+import dev.bongballe.libs.base.formatSearchableInventorySummary
 import dev.bongballe.libs.base.isRedundantDeadlineSubtitle
+import dev.bongballe.libs.design.SfmChipRow
 import dev.bongballe.libs.design.SfmDeadlineCard
 import dev.bongballe.libs.design.SfmDeadlineCardDefaults
 import dev.bongballe.libs.design.SfmEmptyStateCard
@@ -41,8 +46,11 @@ import dev.bongballe.libs.design.SfmHeroCardDefaults
 import dev.bongballe.libs.design.SfmOutlinedButton
 import dev.bongballe.libs.design.SfmSectionHeader
 import dev.bongballe.libs.design.SfmSectionHeaderDefaults
+import dev.bongballe.libs.design.SfmSuggestionChip
+import dev.bongballe.libs.design.SfmSuggestionChipDefaults
 import dev.bongballe.libs.design.SfmTonalButton
 import dev.bongballe.libs.model.DocumentType
+import dev.bongballe.libs.model.SearchSuggestionSource
 import dev.bongballe.libs.design.R as DesignR
 
 @Composable
@@ -273,6 +281,265 @@ internal fun NowDossiersStrip(
 }
 
 @Composable
+internal fun NowReadyToSearchCard(
+  nudge: NowSearchNudgeUiModel,
+  onOpenSearch: (String?) -> Unit,
+  onDismiss: () -> Unit,
+  onScanPhotosNow: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  if (nudge.isCompact) {
+    NowReadyToSearchCompactCard(
+      nudge = nudge,
+      onOpenSearch = onOpenSearch,
+      onDismiss = onDismiss,
+      onScanPhotosNow = onScanPhotosNow,
+      modifier = modifier,
+    )
+  } else {
+    NowReadyToSearchHeroCard(
+      nudge = nudge,
+      onOpenSearch = onOpenSearch,
+      onDismiss = onDismiss,
+      onScanPhotosNow = onScanPhotosNow,
+      modifier = modifier,
+    )
+  }
+}
+
+@Composable
+private fun NowReadyToSearchHeroCard(
+  nudge: NowSearchNudgeUiModel,
+  onOpenSearch: (String?) -> Unit,
+  onDismiss: () -> Unit,
+  onScanPhotosNow: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val colors = MaterialTheme.colorScheme
+  val typography = MaterialTheme.typography
+  val fileWord = if (nudge.totalSearchableCount == 1) "file" else "files"
+  val hasDeferred = nudge.deferredCameraCount > 0 || nudge.pendingOcrModelCount > 0
+
+  SfmHeroCard(
+    modifier = modifier,
+    containerColor = colors.primaryContainer,
+    contentColor = colors.onPrimaryContainer,
+    eyebrow = { SfmHeroCardDefaults.Eyebrow("Ready · On-device") },
+    trailingContent = {
+      IconButton(onClick = onDismiss) {
+        Icon(
+          painter = painterResource(id = DesignR.drawable.ic_design_close),
+          contentDescription = "Dismiss",
+          tint = colors.onPrimaryContainer,
+          modifier = Modifier.size(18.dp),
+        )
+      }
+    },
+    title = {
+      SfmHeroCardDefaults.Title("Search inside ${nudge.totalSearchableCount} $fileWord")
+    },
+    subtitle = {
+      SfmHeroCardDefaults.Subtitle(formatSearchableInventorySubtitle(nudge))
+    },
+    supportingContent = if (nudge.suggestions.isNotEmpty()) {
+      {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text(
+            text = "Try from your files:",
+            style = typography.labelMediumEmphasized,
+            color = colors.onPrimaryContainer.copy(alpha = 0.85f),
+          )
+          FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            nudge.suggestions.forEach { suggestion ->
+              SfmSuggestionChip(
+                label = suggestion.query,
+                onClick = { onOpenSearch(suggestion.query) },
+                badge = if (suggestion.source == SearchSuggestionSource.OCR_IMAGE) {
+                  { SfmSuggestionChipDefaults.OcrBadge() }
+                } else {
+                  null
+                },
+              )
+            }
+          }
+        }
+      }
+    } else {
+      null
+    },
+    actionContent = {
+      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SfmTonalButton(
+          onClick = { onOpenSearch(null) },
+          containerColor = colors.primary,
+          contentColor = colors.onPrimary,
+        ) {
+          Icon(
+            painter = painterResource(id = DesignR.drawable.ic_design_search),
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+          )
+          Text(
+            text = "Search your files",
+            style = typography.labelLargeEmphasized,
+          )
+        }
+        if (hasDeferred) {
+          DeferredScanFooter(
+            nudge = nudge,
+            onScanPhotosNow = onScanPhotosNow,
+          )
+        }
+      }
+    },
+  )
+}
+
+@Composable
+private fun NowReadyToSearchCompactCard(
+  nudge: NowSearchNudgeUiModel,
+  onOpenSearch: (String?) -> Unit,
+  onDismiss: () -> Unit,
+  onScanPhotosNow: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val colors = MaterialTheme.colorScheme
+  val typography = MaterialTheme.typography
+  val fileWord = if (nudge.totalSearchableCount == 1) "file" else "files"
+  val hasDeferred = nudge.deferredCameraCount > 0 || nudge.pendingOcrModelCount > 0
+
+  Surface(
+    modifier = modifier.fillMaxWidth(),
+    shape = MaterialTheme.shapes.extraLarge,
+    color = colors.primaryContainer,
+    contentColor = colors.onPrimaryContainer,
+    border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.22f)),
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(top = 4.dp, bottom = 12.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(start = 16.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Icon(
+          painter = painterResource(id = DesignR.drawable.ic_design_sparkle),
+          contentDescription = null,
+          tint = colors.primary,
+          modifier = Modifier.size(18.dp),
+        )
+        Text(
+          text = "Search inside ${nudge.totalSearchableCount} $fileWord",
+          style = typography.titleSmallEmphasized,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f),
+        )
+        IconButton(onClick = onDismiss) {
+          Icon(
+            painter = painterResource(id = DesignR.drawable.ic_design_close),
+            contentDescription = "Dismiss",
+            tint = colors.onPrimaryContainer,
+            modifier = Modifier.size(16.dp),
+          )
+        }
+      }
+      if (nudge.suggestions.isNotEmpty()) {
+        SfmChipRow(
+          modifier = Modifier.fillMaxWidth(),
+          contentPadding = PaddingValues(horizontal = 16.dp),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          nudge.suggestions.forEach { suggestion ->
+            key("${suggestion.source}:${suggestion.query}") {
+              SfmSuggestionChip(
+                label = suggestion.query,
+                onClick = { onOpenSearch(suggestion.query) },
+                badge = if (suggestion.source == SearchSuggestionSource.OCR_IMAGE) {
+                  { SfmSuggestionChipDefaults.OcrBadge() }
+                } else {
+                  null
+                },
+              )
+            }
+          }
+        }
+      } else {
+        SfmTonalButton(
+          onClick = { onOpenSearch(null) },
+          modifier = Modifier.padding(horizontal = 16.dp),
+          containerColor = colors.primary,
+          contentColor = colors.onPrimary,
+        ) {
+          Icon(
+            painter = painterResource(id = DesignR.drawable.ic_design_search),
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+          )
+          Text(
+            text = "Search your files",
+            style = typography.labelLargeEmphasized,
+          )
+        }
+      }
+      if (hasDeferred) {
+        DeferredScanFooter(
+          nudge = nudge,
+          onScanPhotosNow = onScanPhotosNow,
+          modifier = Modifier.padding(horizontal = 16.dp),
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun DeferredScanFooter(
+  nudge: NowSearchNudgeUiModel,
+  onScanPhotosNow: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val colors = MaterialTheme.colorScheme
+  val typography = MaterialTheme.typography
+  Column(
+    modifier = modifier.fillMaxWidth(),
+    verticalArrangement = Arrangement.spacedBy(6.dp),
+  ) {
+    HorizontalDivider(color = colors.onPrimaryContainer.copy(alpha = 0.16f))
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+      Text(
+        text = formatDeferredFooterLabel(nudge),
+        style = typography.bodySmall,
+        color = colors.onPrimaryContainer.copy(alpha = 0.85f),
+        modifier = Modifier.weight(1f),
+      )
+      if (nudge.deferredCameraCount > 0) {
+        TextButton(onClick = onScanPhotosNow) {
+          Text(
+            text = "Scan now",
+            style = typography.labelLargeEmphasized,
+            color = colors.onPrimaryContainer,
+          )
+        }
+      }
+    }
+  }
+}
+
+@Composable
 internal fun NowIndexingEmptyStateCard(
   notificationsEnabled: Boolean,
   onEnableNotifications: () -> Unit,
@@ -282,12 +549,11 @@ internal fun NowIndexingEmptyStateCard(
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
   val subtitleText = if (notificationsEnabled) {
-    "Deadlines, duplicate cleanup, and collections will appear here once indexing completes. " +
-      "We'll notify you when it's ready. In the meantime, you can explore your files in the Files tab."
+    "We're reading your PDFs, docs, and screenshots on-device so you can search inside them. " +
+      "Deadlines, cleanup suggestions, and collections will appear here once ready. We'll notify you when it's done."
   } else {
-    "Deadlines, duplicate cleanup, and collections will appear here once indexing completes. " +
-      "Enable notifications to know when it's ready, or check back later. " +
-      "In the meantime, you can explore your files in the Files tab."
+    "We're reading your PDFs, docs, and screenshots on-device so you can search inside them. " +
+      "Enable notifications to know when it's ready, or check back later."
   }
 
   SfmEmptyStateCard(
@@ -302,7 +568,7 @@ internal fun NowIndexingEmptyStateCard(
     },
     title = {
       Text(
-        text = "Preparing intelligent insights",
+        text = "Getting your files ready",
         style = typography.titleMediumEmphasized,
         textAlign = TextAlign.Center,
       )
@@ -360,6 +626,26 @@ internal fun NowIndexingEmptyStateCard(
     },
   )
 }
+
+private fun formatSearchableInventorySubtitle(nudge: NowSearchNudgeUiModel): String {
+  val summary = formatSearchableInventorySummary(
+    searchableDocumentCount = nudge.searchableDocumentCount,
+    searchableImageCount = nudge.searchableImageCount,
+  )
+  val verb = if (nudge.totalSearchableCount == 1) "is" else "are"
+  return "$summary $verb now searchable by what's inside."
+}
+
+private fun formatDeferredFooterLabel(nudge: NowSearchNudgeUiModel): String = buildList {
+  if (nudge.deferredCameraCount > 0) {
+    val noun = if (nudge.deferredCameraCount == 1) "photo" else "photos"
+    add("${nudge.deferredCameraCount} camera $noun queued")
+  }
+  if (nudge.pendingOcrModelCount > 0) {
+    val noun = if (nudge.pendingOcrModelCount == 1) "file" else "files"
+    add("${nudge.pendingOcrModelCount} $noun waiting for OCR model")
+  }
+}.joinToString(" · ")
 
 private fun fileIconForType(type: DocumentType): Int = when (type) {
   DocumentType.PDF -> DesignR.drawable.ic_design_pdf

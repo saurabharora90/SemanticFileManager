@@ -16,6 +16,8 @@ import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentType
 import dev.bongballe.libs.model.IndexProgress
 import dev.bongballe.libs.model.InsightId
+import dev.bongballe.libs.model.SearchSuggestion
+import dev.bongballe.libs.model.SearchSuggestionSource
 import dev.bongballe.libs.screenshot.setContentWithTheme
 import org.junit.Rule
 import org.junit.Test
@@ -259,6 +261,156 @@ class NowUiTest {
 
     composeTestRule.onNodeWithText("Explore files").assertDoesNotExist()
     composeTestRule.onNodeWithText("Sign apartment lease").assertIsDisplayed()
+  }
+
+  @Test
+  fun readyToSearchHeroCard_triggersChipSearchPrimarySearchDismissAndScanNow() {
+    val openedQueries = mutableListOf<String?>()
+    var dismissClicks = 0
+    var scanClicks = 0
+    val state = NowUiState(
+      loaded = true,
+      indexProgress = IndexProgress.Completed(
+        indexedCount = 52,
+        skippedCount = 0,
+        removedCount = 0,
+        deferredCameraCount = 47,
+      ),
+      searchNudge = NowSearchNudgeUiModel(
+        searchableDocumentCount = 38,
+        searchableImageCount = 14,
+        suggestions = listOf(
+          SearchSuggestion(query = "Taxes", source = SearchSuggestionSource.COLLECTION),
+          SearchSuggestion(query = "wifi password", source = SearchSuggestionSource.OCR_IMAGE),
+          SearchSuggestion(query = "lease renewal", source = SearchSuggestionSource.DOCUMENT),
+        ),
+        deferredCameraCount = 47,
+        isCompact = false,
+      ),
+    )
+
+    composeTestRule.setContentWithTheme {
+      NowScreenContent(
+        uiState = state,
+        onOpenSettings = {},
+        onScanPhotosNow = { scanClicks++ },
+        onAddDeadlineToCalendar = {},
+        onOpenDocument = {},
+        onDismissDeadline = {},
+        onReviewCleanup = {},
+        onOpenDossier = {},
+        onSeeAllDossiers = {},
+        onOpenSearch = { openedQueries.add(it) },
+        onDismissSearchNudge = { dismissClicks++ },
+      )
+    }
+
+    composeTestRule.onNodeWithText("38 PDFs & docs and 14 images are now searchable by what's inside.")
+      .assertIsDisplayed()
+    composeTestRule.onNodeWithText("OCR").assertIsDisplayed()
+    composeTestRule.onNodeWithText("wifi password").performClick()
+    composeTestRule.onNodeWithText("Search your files").performClick()
+    composeTestRule.onNodeWithContentDescription("Dismiss").performClick()
+    composeTestRule.onNodeWithText("Scan now").performClick()
+
+    assertThat(openedQueries).containsExactly("wifi password", null).inOrder()
+    assertThat(dismissClicks).isEqualTo(1)
+    assertThat(scanClicks).isEqualTo(1)
+  }
+
+  @Test
+  fun readyToSearchCompactCard_rendersDeferredScanNowAndOpensSuggestion() {
+    val openedQueries = mutableListOf<String?>()
+    var scanClicks = 0
+    val state = NowUiState(
+      loaded = true,
+      indexProgress = IndexProgress.Completed(
+        indexedCount = 24,
+        skippedCount = 0,
+        removedCount = 0,
+        deferredCameraCount = 19,
+      ),
+      searchNudge = NowSearchNudgeUiModel(
+        searchableDocumentCount = 18,
+        searchableImageCount = 6,
+        suggestions = listOf(
+          SearchSuggestion(query = "Apartment", source = SearchSuggestionSource.COLLECTION),
+          SearchSuggestion(query = "receipt", source = SearchSuggestionSource.OCR_IMAGE),
+        ),
+        deferredCameraCount = 19,
+        isCompact = true,
+      ),
+      deadlines = listOf(
+        NowDeadlineCardUiModel(
+          insightId = InsightId("deadline:lease"),
+          title = "Sign apartment lease",
+          dueDateIso = "2026-11-15",
+          monthShort = "NOV",
+          dayOfMonth = "15",
+          relativeDuePhrase = "In 2 weeks",
+          documentId = DocumentId("Documents/Lease_2027.pdf"),
+          sourceFileName = "Lease_2027.pdf",
+          sourceType = DocumentType.PDF,
+          contextSnippet = "Due Nov 15",
+          isHighlighted = false,
+        ),
+      ),
+    )
+
+    composeTestRule.setContentWithTheme {
+      NowScreenContent(
+        uiState = state,
+        onOpenSettings = {},
+        onScanPhotosNow = { scanClicks++ },
+        onAddDeadlineToCalendar = {},
+        onOpenDocument = {},
+        onDismissDeadline = {},
+        onReviewCleanup = {},
+        onOpenDossier = {},
+        onSeeAllDossiers = {},
+        onOpenSearch = { openedQueries.add(it) },
+      )
+    }
+
+    composeTestRule.onNodeWithText("Sign apartment lease").assertIsDisplayed()
+    composeTestRule.onNodeWithText("receipt").performClick()
+    composeTestRule.onNodeWithText("Scan now").performClick()
+    assertThat(openedQueries).containsExactly("receipt")
+    assertThat(scanClicks).isEqualTo(1)
+  }
+
+  @Test
+  fun graduatedEmptyState_displaysSuggestionChipsAndOpensSearch() {
+    val openedQueries = mutableListOf<String?>()
+    val state = NowUiState(
+      loaded = true,
+      indexProgress = IndexProgress.Completed(indexedCount = 10, skippedCount = 0, removedCount = 0),
+      searchNudge = null,
+      emptyStateSuggestions = listOf(
+        SearchSuggestion(query = "Taxes", source = SearchSuggestionSource.COLLECTION),
+        SearchSuggestion(query = "warranty", source = SearchSuggestionSource.DOCUMENT),
+        SearchSuggestion(query = "receipt", source = SearchSuggestionSource.OCR_IMAGE),
+      ),
+    )
+
+    composeTestRule.setContentWithTheme {
+      NowScreenContent(
+        uiState = state,
+        onOpenSettings = {},
+        onScanPhotosNow = {},
+        onAddDeadlineToCalendar = {},
+        onOpenDocument = {},
+        onDismissDeadline = {},
+        onReviewCleanup = {},
+        onOpenDossier = {},
+        onSeeAllDossiers = {},
+        onOpenSearch = { openedQueries.add(it) },
+      )
+    }
+
+    composeTestRule.onNodeWithText("All caught up").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithText("warranty").performScrollTo().performClick()
+    assertThat(openedQueries).containsExactly("warranty")
   }
 
   @Test

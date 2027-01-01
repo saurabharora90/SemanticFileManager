@@ -156,4 +156,45 @@ class AppShellScreenshotTest {
     }
     composeTestRule.onRoot().captureRoboImage()
   }
+
+  @Test
+  fun now_tab_shell_search_spotlight() {
+    composeTestRule.setContent {
+      CompositionLocalProvider(LocalInspectionMode provides true) {
+        SemanticFileManagerTheme(dynamicColor = false) {
+          AppShell(
+            navigationState = rememberAppNavigationState(TopLevelTab.Now),
+            onOpenCommandSearch = {},
+            highlightCommandBar = true,
+            showSearchCallout = true,
+            nowContent = { onOpenSettings, nowModifier ->
+              SfmNestedScaffold(modifier = nowModifier) { innerPadding ->
+                Column(
+                  modifier = Modifier
+                    .padding(innerPadding)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                  verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                  TopLevelHeader(title = "Now", onOpenSettings = onOpenSettings)
+                  Surface(
+                    shape = MaterialTheme.shapes.extraLarge,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                  ) {
+                    Text(
+                      text = "Ready to search content",
+                      style = MaterialTheme.typography.bodyLarge,
+                      modifier = Modifier.padding(20.dp),
+                    )
+                  }
+                }
+              }
+            },
+            filesContent = { _, _, _ -> },
+            settingsContent = { _, _ -> },
+          )
+        }
+      }
+    }
+    composeTestRule.onRoot().captureRoboImage()
+  }
 }

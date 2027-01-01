@@ -14,6 +14,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import dev.bongballe.data.index.DossierRepository
 import dev.bongballe.data.index.InsightRepository
+import dev.bongballe.data.index.SearchRepository
 import dev.bongballe.data.preferences.UserPreferencesRepository
 import dev.bongballe.libs.base.DispatcherType
 import dev.bongballe.libs.base.buildAddToCalendarIntent
@@ -38,6 +39,7 @@ import logcat.logcat
 @Inject
 class InsightNotifier(
   private val context: Context,
+  private val searchRepository: SearchRepository,
   private val insightRepository: InsightRepository,
   private val dossierRepository: DossierRepository,
   private val userPreferencesRepository: UserPreferencesRepository,
@@ -88,13 +90,21 @@ class InsightNotifier(
       return@withContext false
     }
 
+    val searchableCount = searchRepository.observeSearchDiscovery(maxSuggestions = 0).first().totalSearchableCount
     val dossierCount = dossierRepository.observeDossiers().first().size
     ensureChannels()
-    val body = if (dossierCount > 0) {
-      val noun = if (dossierCount == 1) "collection" else "collections"
-      "Organized into $dossierCount $noun. Open Now to explore your insights."
+    val title = if (searchableCount > 0) "Your files are ready to search" else "Indexing complete"
+    val body = if (searchableCount > 0) {
+      val fileWord = if (searchableCount == 1) "file" else "files"
+      if (dossierCount > 0) {
+        val collectionWord = if (dossierCount == 1) "collection" else "collections"
+        "$searchableCount $fileWord indexed across $dossierCount $collectionWord. " +
+          "Open Now to search inside your files."
+      } else {
+        "$searchableCount $fileWord indexed on-device. Open Now to search inside your PDFs and images."
+      }
     } else {
-      "Your local files are indexed and ready. Open Now to explore."
+      "Your local files are indexed. Open Now to explore."
     }
     val deepLink = InsightDeepLink(
       target = InsightDeepLinkTarget.NOW,
@@ -108,7 +118,7 @@ class InsightNotifier(
     )
     val notification = NotificationCompat.Builder(context, InsightNotificationPlanner.CHANNEL_INDEX_COMPLETE)
       .setSmallIcon(R.drawable.ic_now_filled)
-      .setContentTitle("Indexing complete")
+      .setContentTitle(title)
       .setContentText(body)
       .setStyle(NotificationCompat.BigTextStyle().bigText(body))
       .setAutoCancel(true)
@@ -119,7 +129,9 @@ class InsightNotifier(
       notificationId = InsightNotificationPlanner.INDEX_COMPLETE_NOTIFICATION_ID,
       notification = notification,
     )
-    logcat(LOG_TAG, LogPriority.INFO) { "Published indexing complete notification: dossiers=$dossierCount" }
+    logcat(LOG_TAG, LogPriority.INFO) {
+      "Published indexing complete notification: searchable=$searchableCount, dossiers=$dossierCount"
+    }
     true
   }
 

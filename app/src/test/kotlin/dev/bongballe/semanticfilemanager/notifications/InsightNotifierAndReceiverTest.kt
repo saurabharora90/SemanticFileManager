@@ -12,6 +12,7 @@ import com.google.common.truth.Truth.assertThat
 import dev.bongballe.data.index.DossierLabelContext
 import dev.bongballe.data.index.DossierRepository
 import dev.bongballe.data.index.InsightRepository
+import dev.bongballe.data.index.SearchRepository
 import dev.bongballe.data.preferences.UserPreferencesRepository
 import dev.bongballe.libs.base.buildAddToCalendarIntent
 import dev.bongballe.libs.model.DocumentId
@@ -23,6 +24,8 @@ import dev.bongballe.libs.model.DuplicateKind
 import dev.bongballe.libs.model.Insight
 import dev.bongballe.libs.model.InsightId
 import dev.bongballe.libs.model.InsightStatus
+import dev.bongballe.libs.model.SearchDiscoverySnapshot
+import dev.bongballe.libs.model.SearchHit
 import dev.bongballe.libs.model.UserPreferences
 import dev.bongballe.semanticfilemanager.SemanticFileManagerApp
 import java.time.LocalDate
@@ -59,6 +62,7 @@ class InsightNotifierAndReceiverTest {
 
   private lateinit var app: SemanticFileManagerApp
   private lateinit var notificationManager: NotificationManager
+  private lateinit var searchRepo: FakeSearchRepository
   private lateinit var insightRepo: FakeInsightRepository
   private lateinit var dossierRepo: FakeDossierRepository
   private lateinit var prefsRepo: FakeUserPreferencesRepository
@@ -72,6 +76,7 @@ class InsightNotifierAndReceiverTest {
   fun setUp() {
     app = RuntimeEnvironment.getApplication() as SemanticFileManagerApp
     notificationManager = app.getSystemService(NotificationManager::class.java)
+    searchRepo = FakeSearchRepository()
     insightRepo = FakeInsightRepository()
     dossierRepo = FakeDossierRepository()
     prefsRepo = FakeUserPreferencesRepository()
@@ -125,7 +130,15 @@ class InsightNotifierAndReceiverTest {
     )
     insightRepo.insightsFlow.value = listOf(deadline, duplicate)
 
-    val notifier = InsightNotifier(app, insightRepo, dossierRepo, prefsRepo, trackingIoDispatcher, testScope)
+    val notifier = InsightNotifier(
+      app,
+      searchRepo,
+      insightRepo,
+      dossierRepo,
+      prefsRepo,
+      trackingIoDispatcher,
+      testScope,
+    )
     val posted = notifier.publishNewInsights(nowEpochMillis)
     assertThat(posted).isEqualTo(2)
     assertThat(ioDispatches.get()).isGreaterThan(0)
@@ -238,7 +251,15 @@ class InsightNotifierAndReceiverTest {
     )
     insightRepo.insightsFlow.value = deadlines + savings
 
-    val notifier = InsightNotifier(app, insightRepo, dossierRepo, prefsRepo, trackingIoDispatcher, testScope)
+    val notifier = InsightNotifier(
+      app,
+      searchRepo,
+      insightRepo,
+      dossierRepo,
+      prefsRepo,
+      trackingIoDispatcher,
+      testScope,
+    )
     assertThat(notifier.publishNewInsights(nowEpochMillis)).isEqualTo(2)
 
     val batchedNotif = shadowOf(notificationManager).getNotification(
@@ -288,36 +309,96 @@ class InsightNotifierAndReceiverTest {
     insightRepo.insightsFlow.value = listOf(deadline)
     shadowOf(notificationManager).setNotificationsEnabled(false)
 
-    val notifier = InsightNotifier(app, insightRepo, dossierRepo, prefsRepo, trackingIoDispatcher, testScope)
+    val notifier = InsightNotifier(
+      app,
+      searchRepo,
+      insightRepo,
+      dossierRepo,
+      prefsRepo,
+      trackingIoDispatcher,
+      testScope,
+    )
     assertThat(notifier.publishNewInsights(nowEpochMillis)).isEqualTo(0)
     assertThat(insightRepo.notifiedTimestamps).isEmpty()
     assertThat(shadowOf(notificationManager).allNotifications).isEmpty()
   }
 
   @Test
-  fun publishIndexingComplete_createsChannelAndPostsNowDeepLink(): Unit = runBlocking {
-    val notifier = InsightNotifier(app, insightRepo, dossierRepo, prefsRepo, trackingIoDispatcher, testScope)
+  fun publishIndexingComplete_createsChannelAndBranchesOnIndexedAndCollectionCounts(): Unit = runBlocking {
+    val notifier = InsightNotifier(
+      app,
+      searchRepo,
+      insightRepo,
+      dossierRepo,
+      prefsRepo,
+      trackingIoDispatcher,
+      testScope,
+    )
 
+    searchRepo.discoveryFlow.value = SearchDiscoverySnapshot()
     assertThat(notifier.publishIndexingComplete()).isTrue()
     val channels = shadowOf(notificationManager).notificationChannels.associateBy { it.id }
     assertThat(channels[InsightNotificationPlanner.CHANNEL_INDEX_COMPLETE]?.importance)
       .isEqualTo(NotificationManager.IMPORTANCE_DEFAULT)
-    val genericNotif = shadowOf(notificationManager).getNotification(
+    val zeroFilesNotif = shadowOf(notificationManager).getNotification(
       InsightNotificationPlanner.INDEX_COMPLETE_NOTIFICATION_ID,
     )
-    val deepLink = InsightDeepLinkCodec.fromIntent(shadowOf(genericNotif.contentIntent).savedIntent)
+    val deepLink = InsightDeepLinkCodec.fromIntent(shadowOf(zeroFilesNotif.contentIntent).savedIntent)
     assertThat(deepLink).isEqualTo(
       InsightDeepLink(
         target = InsightDeepLinkTarget.NOW,
         notificationId = InsightNotificationPlanner.INDEX_COMPLETE_NOTIFICATION_ID,
       ),
     )
+    assertThat(zeroFilesNotif.extras.getString(android.app.Notification.EXTRA_TEXT))
+      .contains("indexed")
+
+    searchRepo.discoveryFlow.value = SearchDiscoverySnapshot(
+      searchableDocumentCount = 8,
+      searchableImageCount = 4,
+    )
+    assertThat(notifier.publishIndexingComplete()).isTrue()
+    val filesNoCollectionsNotif = shadowOf(notificationManager).getNotification(
+      InsightNotificationPlanner.INDEX_COMPLETE_NOTIFICATION_ID,
+    )
+    assertThat(filesNoCollectionsNotif.extras.getString(android.app.Notification.EXTRA_TEXT))
+      .isEqualTo("12 files indexed on-device. Open Now to search inside your PDFs and images.")
+
+    dossierRepo.dossiersFlow.value = listOf(
+      Dossier(id = "dos-1", name = "Taxes", documentIds = listOf(DocumentId("Documents/w2.pdf"))),
+    )
+    assertThat(notifier.publishIndexingComplete()).isTrue()
+    val singleDossierNotif = shadowOf(notificationManager).getNotification(
+      InsightNotificationPlanner.INDEX_COMPLETE_NOTIFICATION_ID,
+    )
+    assertThat(singleDossierNotif.extras.getString(android.app.Notification.EXTRA_TEXT))
+      .contains("1 collection")
+
+    dossierRepo.dossiersFlow.value = listOf(
+      Dossier(id = "dos-1", name = "Taxes", documentIds = listOf(DocumentId("Documents/w2.pdf"))),
+      Dossier(id = "dos-2", name = "Apartment", documentIds = listOf(DocumentId("Documents/lease.pdf"))),
+    )
+    assertThat(notifier.publishIndexingComplete()).isTrue()
+    val multiDossierNotif = shadowOf(notificationManager).getNotification(
+      InsightNotificationPlanner.INDEX_COMPLETE_NOTIFICATION_ID,
+    )
+    assertThat(multiDossierNotif.extras.getString(android.app.Notification.EXTRA_TEXT))
+      .contains("2 collections")
+    assertThat(searchRepo.observedMaxSuggestions).containsExactly(0, 0, 0, 0)
   }
 
   @Test
   fun publishIndexingComplete_skipsWhenNotificationsDisabled(): Unit = runBlocking {
     shadowOf(notificationManager).setNotificationsEnabled(false)
-    val notifier = InsightNotifier(app, insightRepo, dossierRepo, prefsRepo, trackingIoDispatcher, testScope)
+    val notifier = InsightNotifier(
+      app,
+      searchRepo,
+      insightRepo,
+      dossierRepo,
+      prefsRepo,
+      trackingIoDispatcher,
+      testScope,
+    )
 
     assertThat(notifier.publishIndexingComplete()).isFalse()
     assertThat(shadowOf(notificationManager).allNotifications).isEmpty()
@@ -429,6 +510,29 @@ class InsightNotifierAndReceiverTest {
     }
     override suspend fun setSearchNudgeDismissed(dismissed: Boolean) {
       state.value = state.value.copy(searchNudgeDismissed = dismissed)
+    }
+  }
+
+  private class FakeSearchRepository : SearchRepository {
+    val discoveryFlow = MutableStateFlow(SearchDiscoverySnapshot())
+    val observedMaxSuggestions = mutableListOf<Int>()
+
+    override suspend fun instantSearch(
+      query: String,
+      limit: Int,
+      dossierId: String?,
+    ): List<DocumentMetadata> = emptyList()
+
+    override suspend fun search(
+      query: String,
+      limit: Int,
+      minScore: Float,
+      dossierId: String?,
+    ): List<SearchHit> = emptyList()
+
+    override fun observeSearchDiscovery(maxSuggestions: Int): Flow<SearchDiscoverySnapshot> {
+      observedMaxSuggestions.add(maxSuggestions)
+      return discoveryFlow
     }
   }
 }
