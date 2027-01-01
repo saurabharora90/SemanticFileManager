@@ -56,6 +56,7 @@ fun SfmFilterChip(
   selected: Boolean,
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
+  enabled: Boolean = true,
   showSelectedIcon: Boolean = true,
   leadingContent: (@Composable () -> Unit)? = null,
   label: @Composable () -> Unit,
@@ -74,6 +75,7 @@ fun SfmFilterChip(
   Surface(
     onClick = onClick,
     modifier = modifier,
+    enabled = enabled,
     shape = CircleShape,
     color = Color.Transparent,
     contentColor = contentColor.value,

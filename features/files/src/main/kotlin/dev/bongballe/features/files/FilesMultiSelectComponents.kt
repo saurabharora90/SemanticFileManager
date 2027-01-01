@@ -19,6 +19,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -85,7 +86,10 @@ internal fun SelectionTopBar(
         onClick = onToggleSelectAll,
         containerColor = colors.surfaceContainerLowest,
         contentColor = colors.primary,
-        modifier = Modifier.animateContentSize(motion.fastSpatialSpec()),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+        modifier = Modifier
+          .height(44.dp)
+          .animateContentSize(motion.fastSpatialSpec()),
       ) {
         Text(
           text = if (allVisibleSelected) "Clear all" else "Select all",

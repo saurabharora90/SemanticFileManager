@@ -237,7 +237,6 @@ internal fun sampleFilesUiState(
   ),
   totalTrashBytes = 10_033_970L,
   dossiers = sampleDossiers(),
-  reclaimableBytes = 356_515_840L,
   activeDossierId = activeDossierId,
   selectedPaths = selectedPaths,
   isLoading = false,

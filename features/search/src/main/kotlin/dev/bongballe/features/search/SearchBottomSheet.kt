@@ -18,6 +18,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -25,10 +26,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -39,8 +44,10 @@ import dev.bongballe.libs.design.SfmModalBottomSheet
 import dev.bongballe.libs.design.SfmSectionHeader
 import dev.bongballe.libs.design.SfmSectionHeaderDefaults
 import dev.bongballe.libs.design.SfmSnackbarHost
+import dev.bongballe.libs.design.rememberSfmBottomSheetState
 import dev.bongballe.libs.model.DocumentId
 import dev.zacsweers.metrox.viewmodel.metroViewModel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import dev.bongballe.libs.design.R as DesignR
 
@@ -54,11 +61,26 @@ fun SearchBottomSheet(
 ) {
   val context = LocalContext.current
   val actionScope = rememberCoroutineScope()
+  val keyboardController = LocalSoftwareKeyboardController.current
+  val sheetState = rememberSfmBottomSheetState()
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val snackbarHostState = remember { SnackbarHostState() }
+  var isSheetExpanded by remember(sheetState) {
+    mutableStateOf(sheetState.currentValue == SheetValue.Expanded && !sheetState.isAnimationRunning)
+  }
+  var isDismissing by remember { mutableStateOf(false) }
 
   LaunchedEffect(launchRequest.id) {
     viewModel.applyLaunchRequest(launchRequest)
+  }
+
+  LaunchedEffect(sheetState) {
+    if (!isSheetExpanded) {
+      snapshotFlow {
+        sheetState.currentValue == SheetValue.Expanded && !sheetState.isAnimationRunning
+      }.first { it }
+      isSheetExpanded = true
+    }
   }
 
   DisposableEffect(Unit) {
@@ -82,6 +104,20 @@ fun SearchBottomSheet(
     onDismissRequest()
   }
 
+  val dismissWithAnimation: () -> Unit = {
+    if (!isDismissing) {
+      isDismissing = true
+      keyboardController?.hide()
+      actionScope.launch {
+        try {
+          sheetState.hide()
+        } finally {
+          dismissSheet()
+        }
+      }
+    }
+  }
+
   val openDocument: (DocumentId) -> Unit = { docId ->
     viewModel.onResultOpened()
     actionScope.launch {
@@ -95,10 +131,11 @@ fun SearchBottomSheet(
   SfmModalBottomSheet(
     onDismissRequest = dismissSheet,
     modifier = modifier,
+    sheetState = sheetState,
   ) {
     SearchSheetContent(
       uiState = uiState,
-      focusRequestKey = launchRequest.id.takeIf { launchRequest.initialQuery.isBlank() },
+      focusRequestKey = launchRequest.id.takeIf { isSheetExpanded && launchRequest.initialQuery.isBlank() },
       snackbarHostState = snackbarHostState,
       onQueryChange = viewModel::onQueryChange,
       onSubmitQuery = viewModel::onSubmitQuery,
@@ -107,7 +144,7 @@ fun SearchBottomSheet(
       onSelectSuggestion = viewModel::onSelectSuggestion,
       onAskOnDevice = viewModel::askOnDevice,
       onOpenDocument = openDocument,
-      onDone = dismissSheet,
+      onDone = dismissWithAnimation,
     )
   }
 }

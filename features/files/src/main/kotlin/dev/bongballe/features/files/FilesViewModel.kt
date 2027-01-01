@@ -7,7 +7,6 @@ import dev.bongballe.data.files.DocumentTypeResolver
 import dev.bongballe.data.files.FileStorageRepository
 import dev.bongballe.data.files.StorageChangeObserver
 import dev.bongballe.data.files.StorageRootProvider
-import dev.bongballe.data.index.CleanupRepository
 import dev.bongballe.data.index.DocumentIndexer
 import dev.bongballe.data.index.DossierRepository
 import dev.bongballe.data.index.IndexSyncTrigger
@@ -79,7 +78,6 @@ class FilesViewModel internal constructor(
   private val storageRootProvider: StorageRootProvider,
   private val insightRepository: InsightRepository,
   private val dossierRepository: DossierRepository,
-  private val cleanupRepository: CleanupRepository,
   private val ioDispatcher: CoroutineDispatcher,
   private val appScope: CoroutineScope,
   private val clockMillis: () -> Long,
@@ -99,7 +97,6 @@ class FilesViewModel internal constructor(
     storageRootProvider: StorageRootProvider,
     insightRepository: InsightRepository,
     dossierRepository: DossierRepository,
-    cleanupRepository: CleanupRepository,
     indexSyncTrigger: IndexSyncTrigger,
     documentIndexer: DocumentIndexer,
     storageChangeObserver: StorageChangeObserver,
@@ -111,7 +108,6 @@ class FilesViewModel internal constructor(
     storageRootProvider = storageRootProvider,
     insightRepository = insightRepository,
     dossierRepository = dossierRepository,
-    cleanupRepository = cleanupRepository,
     ioDispatcher = ioDispatcher,
     appScope = appScope,
     clockMillis = { System.currentTimeMillis() },
@@ -173,7 +169,6 @@ class FilesViewModel internal constructor(
   private var hydrationJob: Job? = null
   private var trashJob: Job? = null
   private var emptyTrashJob: Job? = null
-  private var reclaimableJob: Job? = null
   private var folderPickerJob: Job? = null
 
   init {
@@ -184,7 +179,6 @@ class FilesViewModel internal constructor(
     loadCurrentDirectory()
     loadScannedBuckets(forceRefresh = false)
     loadTrash()
-    loadReclaimableBytes()
   }
 
   private fun startProjectionLoop() {
@@ -231,6 +225,9 @@ class FilesViewModel internal constructor(
             targetName = nextName,
           )
         }
+      }
+      val nextDeleteDossierTarget = state.deleteDossierTarget?.let { target ->
+        projection.dossiers.firstOrNull { it.id == target.id }
       }
       val typeMatches = state.selectedType == projection.selectedType
       val nextTypeFiles = if (typeMatches) projection.typeFiles else state.typeFiles
@@ -292,6 +289,7 @@ class FilesViewModel internal constructor(
         activeInsightSheet = nextActiveInsightSheet,
         imageViewer = nextImageViewer,
         detailsTarget = nextDetailsTarget,
+        deleteDossierTarget = nextDeleteDossierTarget,
         typeSummaries = projection.typeSummaries,
         typeFiles = nextTypeFiles,
         isLoadingTypeFiles = nextIsLoadingTypeFiles,
@@ -351,7 +349,6 @@ class FilesViewModel internal constructor(
               nowEpochMillis = now,
             )
           }
-          loadReclaimableBytes()
         }
     }
     viewModelScope.launch {
@@ -394,7 +391,6 @@ class FilesViewModel internal constructor(
         if (finishedPass) {
           loadCurrentDirectory()
           loadScannedBuckets(forceRefresh = !fileStorage.hasFreshScanSnapshot)
-          loadReclaimableBytes()
         }
       }
     }
@@ -628,7 +624,7 @@ class FilesViewModel internal constructor(
           loadScannedBuckets(forceRefresh = true)
         }
       }
-      FilesLens.DOSSIERS -> loadReclaimableAndScanned(forceRefresh = needsForcedScan)
+      FilesLens.DOSSIERS -> loadScannedBuckets(forceRefresh = needsForcedScan)
       FilesLens.TYPES -> loadScannedBuckets(forceRefresh = needsForcedScan)
       FilesLens.TRASH -> Unit
     }
@@ -771,7 +767,7 @@ class FilesViewModel internal constructor(
     }
     syncWatchedDirectory()
     val needsForcedScan = pendingScanRefreshOnLensExit.getAndSet(false)
-    loadReclaimableAndScanned(forceRefresh = needsForcedScan)
+    loadScannedBuckets(forceRefresh = needsForcedScan)
   }
 
   fun openDossiersLens() {
@@ -786,7 +782,7 @@ class FilesViewModel internal constructor(
     }
     syncWatchedDirectory()
     val needsForcedScan = pendingScanRefreshOnLensExit.getAndSet(false)
-    loadReclaimableAndScanned(forceRefresh = needsForcedScan)
+    loadScannedBuckets(forceRefresh = needsForcedScan)
   }
 
   fun selectDossierFilter(filter: DossierFilter) {
@@ -811,6 +807,29 @@ class FilesViewModel internal constructor(
 
   fun dismissRenameDossierDialog() {
     _uiState.update { it.copy(renameDossierTarget = null) }
+  }
+
+  fun openDeleteDossierDialog(dossier: DossierCardUiModel) {
+    _uiState.update { it.copy(deleteDossierTarget = dossier) }
+  }
+
+  fun dismissDeleteDossierDialog() {
+    _uiState.update { it.copy(deleteDossierTarget = null) }
+  }
+
+  fun confirmDeleteDossier(dossierId: String) {
+    val state = _uiState.value
+    val target = state.deleteDossierTarget?.takeIf { it.id == dossierId }
+      ?: state.dossiers.firstOrNull { it.id == dossierId }
+    _uiState.update { it.copy(deleteDossierTarget = null) }
+    if (target == null) return
+    val eligible = target.files.filter { it.documentId != null }
+    if (eligible.isEmpty()) {
+      logcat(LogPriority.DEBUG) { "Ignored collection trash with zero eligible files: id=$dossierId" }
+      showMessage("Only items inside storage can be moved to Trash")
+      return
+    }
+    trashItemsInternal(eligible, clearSelection = true)
   }
 
   fun confirmRenameDossier(dossierId: String, newName: String) {
@@ -1014,7 +1033,6 @@ class FilesViewModel internal constructor(
     loadCurrentDirectory()
     loadScannedBuckets(forceRefresh = true)
     loadTrash()
-    loadReclaimableBytes()
     val activePicker = _uiState.value.folderPicker
     if (activePicker != null) {
       folderPickerJob?.cancel()
@@ -1530,19 +1548,20 @@ class FilesViewModel internal constructor(
 
   fun trashSelectedItems() {
     val itemsToTrash = _uiState.value.selectedItems.filter { it.documentId != null }
-    _uiState.update { it.copy(selectedPaths = emptySet()) }
     if (itemsToTrash.isEmpty()) {
+      _uiState.update { it.copy(selectedPaths = emptySet()) }
       logcat(LogPriority.DEBUG) { "Ignored batch trash with zero eligible items" }
       showMessage("Only items inside storage can be moved to Trash")
       return
     }
-    trashItemsInternal(itemsToTrash)
+    trashItemsInternal(itemsToTrash, clearSelection = true)
   }
 
   private fun trashItemsInternal(
     items: List<FileEntryItem>,
     insightToResolve: Pair<InsightId, Set<DocumentId>>? = null,
     onResolveInsights: (Collection<InsightId>) -> Unit = {},
+    clearSelection: Boolean = false,
   ) {
     val eligible = items.filter { it.documentId != null }
     if (eligible.isEmpty()) return
@@ -1573,8 +1592,45 @@ class FilesViewModel internal constructor(
     hydrationJob?.cancel()
     beginTrashMutation()
 
-    _uiState.update { it.copy(selectedPaths = it.selectedPaths - targetPaths) }
     val previouslyHidden = sources.value.mutations.hiddenDocumentFilter()
+    // Apply optimistic removal and selection clear atomically so grid tiles do not pop back before disappearing.
+    _uiState.update { state ->
+      val nextFolders = state.folders.filterNot { isRemovedByTrash(it, targetIds, targetPaths, dirPrefixes) }
+      val nextFiles = state.files.filterNot { isRemovedByTrash(it, targetIds, targetPaths, dirPrefixes) }
+      val nextTypeFiles = state.typeFiles.filterNot { isRemovedByTrash(it, targetIds, targetPaths, dirPrefixes) }
+      val nextDossiers = state.dossiers.mapNotNull { dossier ->
+        val remaining = dossier.files.filterNot { isRemovedByTrash(it, targetIds, targetPaths, dirPrefixes) }
+        when {
+          remaining.size == dossier.files.size -> dossier
+          remaining.isEmpty() -> null
+          else -> {
+            val remainingFolders = remaining.map { it.parentLabel }.filter { it.isNotBlank() }.distinct()
+            dossier.copy(
+              fileCount = remaining.size,
+              folderCount = remainingFolders.size.coerceAtLeast(1),
+              sourceLabels = remainingFolders,
+              files = remaining,
+            )
+          }
+        }
+      }
+      val nextActiveDossier = state.activeDossierId?.let { id -> nextDossiers.firstOrNull { it.id == id } }
+      val nextActiveDossierId = if (state.activeDossierId != null && nextActiveDossier == null) {
+        null
+      } else {
+        state.activeDossierId
+      }
+      val nextSelectedPaths = if (clearSelection) emptySet() else state.selectedPaths - targetPaths
+      state.copy(
+        folders = nextFolders,
+        files = nextFiles,
+        typeFiles = nextTypeFiles,
+        dossiers = nextDossiers,
+        activeDossierId = nextActiveDossierId,
+        activeDossierFilter = normalizeDossierFilter(state.activeDossierFilter, nextActiveDossier),
+        selectedPaths = nextSelectedPaths,
+      )
+    }
     val pendingOp = PendingTrashOp(
       opId = opId,
       targetIds = targetIds,
@@ -1694,7 +1750,6 @@ class FilesViewModel internal constructor(
           refresh()
         } else {
           loadTrash()
-          loadReclaimableBytes()
           if (!sources.value.scanned.hasLoadedFromDisk) {
             loadScannedBuckets(forceRefresh = false)
           }
@@ -1827,7 +1882,6 @@ class FilesViewModel internal constructor(
       }
       loadCurrentDirectory()
       loadTrash()
-      loadReclaimableBytes()
       if (hadInFlightScan || !sources.value.scanned.hasLoadedFromDisk || needsDirectoryOrPartialRescan) {
         loadScannedBuckets(forceRefresh = needsDirectoryOrPartialRescan)
       }
@@ -1994,27 +2048,6 @@ class FilesViewModel internal constructor(
     }
     currentDirectoryJob = job
     return job
-  }
-
-  private fun loadReclaimableAndScanned(forceRefresh: Boolean = false) {
-    loadScannedBuckets(forceRefresh = forceRefresh)
-    loadReclaimableBytes()
-  }
-
-  @Suppress("TooGenericExceptionCaught")
-  private fun loadReclaimableBytes() {
-    reclaimableJob?.cancel()
-    reclaimableJob = viewModelScope.launch {
-      val bytes = try {
-        cleanupRepository.totalReclaimableBytes()
-      } catch (e: CancellationException) {
-        throw e
-      } catch (e: RuntimeException) {
-        logcat(LogPriority.WARN) { "Failed to compute reclaimable bytes: ${e.asLog()}" }
-        0L
-      }
-      _uiState.update { it.copy(reclaimableBytes = bytes) }
-    }
   }
 
   private fun loadScannedBuckets(forceRefresh: Boolean = false): Job? {

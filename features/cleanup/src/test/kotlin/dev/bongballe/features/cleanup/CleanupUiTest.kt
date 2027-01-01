@@ -24,6 +24,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
+import dev.bongballe.libs.base.formatByteSize
 import dev.bongballe.libs.design.SfmImageViewerDefaults
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentType
@@ -65,8 +66,8 @@ class CleanupUiTest {
       )
     }
 
-    composeTestRule.onNodeWithText("Exact (1)").performClick()
-    assertThat(selectedFilter).isEqualTo(CleanupFilter.Exact)
+    composeTestRule.onNodeWithText("Duplicates (2)").performClick()
+    assertThat(selectedFilter).isEqualTo(CleanupFilter.Duplicates)
 
     composeTestRule.onAllNodesWithText("Ignore")[0].performClick()
     assertThat(ignored).isEqualTo(InsightId("dup:exact:photo"))
@@ -288,12 +289,13 @@ class CleanupUiTest {
     val openedDocs = mutableListOf<DocumentId>()
     val toggledMembers = mutableListOf<Pair<InsightId, DocumentId>>()
     val toggledLarge = mutableListOf<DocumentId>()
+    var uiState by mutableStateOf(samplePopulatedState())
 
     composeTestRule.setContentWithTheme {
       CleanupScreenContent(
-        uiState = samplePopulatedState(),
+        uiState = uiState,
         onBack = {},
-        onSelectFilter = {},
+        onSelectFilter = { uiState = uiState.copy(activeFilter = it) },
         onToggleDuplicateMember = { insightId, docId -> toggledMembers.add(insightId to docId) },
         onToggleLargeFile = { docId -> toggledLarge.add(docId) },
         onOpenDuplicateMember = { _, docId -> openedDocs.add(docId) },
@@ -310,7 +312,7 @@ class CleanupUiTest {
     )
     assertThat(openedDocs).isEmpty()
 
-    composeTestRule.onNodeWithText("Exact (1)").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Duplicates (2)").assertIsDisplayed()
     val dupThumbnails = composeTestRule.onAllNodes(
       hasContentDescription("Open IMG-20250830-WA0001.jpg"),
     )
@@ -320,6 +322,9 @@ class CleanupUiTest {
     )
     assertThat(toggledMembers).hasSize(1)
 
+    composeTestRule.runOnIdle {
+      uiState = uiState.copy(activeFilter = CleanupFilter.LargeAndOld)
+    }
     composeTestRule.onNode(
       hasScrollAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange),
     ).performScrollToNode(hasText("Conference_2025.mp4"))
@@ -402,6 +407,86 @@ class CleanupUiTest {
     composeTestRule.onNodeWithText("Move all 2 copies to Trash", substring = true).assertIsDisplayed()
   }
 
+  @Test
+  fun cleanupScreen_bulkDuplicateSelectionBarAndStickyCtaDispatchCallbacks() {
+    val populated = samplePopulatedState()
+    val cleared = populated.copy(
+      duplicateGroups = populated.duplicateGroups.map { group ->
+        if (group.kind == DuplicateKind.EXACT) {
+          group.copy(members = group.members.map { it.copy(isSelectedForTrash = false) })
+        } else {
+          group
+        }
+      },
+    )
+    var uiState by mutableStateOf(populated)
+    var toggleAllClicks = 0
+    var trashSelectedClicks = 0
+
+    composeTestRule.setContentWithTheme {
+      CleanupScreenContent(
+        uiState = uiState,
+        onBack = {},
+        onSelectFilter = {},
+        onToggleDuplicateMember = { _, _ -> },
+        onToggleLargeFile = {},
+        onOpenDuplicateMember = { _, _ -> },
+        onOpenLargeFile = {},
+        onIgnoreDuplicateGroup = {},
+        onTrashDuplicateGroup = {},
+        onMoveSelectedLargeFilesToTrash = {},
+        onToggleSelectAllDuplicates = { toggleAllClicks++ },
+        onTrashSelectedDuplicates = { trashSelectedClicks++ },
+      )
+    }
+
+    val expectedCta = "Move 2 duplicates to Trash (${formatByteSize(populated.selectedDuplicateCopyBytes)})"
+    composeTestRule.onNodeWithText("2 copies selected · 1 kept per group").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Clear all").assertIsDisplayed().performClick()
+    assertThat(toggleAllClicks).isEqualTo(1)
+
+    composeTestRule.onNodeWithText(expectedCta).assertIsDisplayed().performClick()
+    assertThat(trashSelectedClicks).isEqualTo(1)
+
+    composeTestRule.runOnIdle { uiState = cleared }
+    composeTestRule.onNodeWithText("None selected").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Select all").assertIsDisplayed()
+    composeTestRule.onNodeWithText(expectedCta).assertDoesNotExist()
+  }
+
+  @Test
+  fun cleanupScreen_bulkDuplicateBottomBarShowsAllCopiesNotice() {
+    val base = samplePopulatedState()
+    val allSelectedFirst = base.copy(
+      duplicateGroups = base.duplicateGroups.mapIndexed { idx, group ->
+        if (idx == 0) {
+          group.copy(members = group.members.map { it.copy(isSelectedForTrash = true) })
+        } else {
+          group
+        }
+      },
+    )
+
+    composeTestRule.setContentWithTheme {
+      CleanupScreenContent(
+        uiState = allSelectedFirst,
+        onBack = {},
+        onSelectFilter = {},
+        onToggleDuplicateMember = { _, _ -> },
+        onToggleLargeFile = {},
+        onOpenDuplicateMember = { _, _ -> },
+        onOpenLargeFile = {},
+        onIgnoreDuplicateGroup = {},
+        onTrashDuplicateGroup = {},
+        onMoveSelectedLargeFilesToTrash = {},
+      )
+    }
+
+    composeTestRule.onNodeWithText("Some groups have all copies selected").assertIsDisplayed()
+    composeTestRule.onNodeWithText("3 copies selected").assertIsDisplayed()
+    composeTestRule.onNodeWithText("1 kept per group", substring = true).assertDoesNotExist()
+  }
+
   companion object {
     fun samplePopulatedState(): CleanupUiState = CleanupUiState(
       loaded = true,
@@ -430,6 +515,32 @@ class CleanupUiTest {
               type = DocumentType.IMAGE,
               sizeBytes = 1_024_000L,
               sourceLabel = "com.whatsapp/…/WhatsApp Images",
+              isSelectedForTrash = true,
+              isSuggestedKeep = false,
+            ),
+          ),
+        ),
+        CleanupDuplicateGroupUiModel(
+          insightId = InsightId("dup:exact:invoice"),
+          kind = DuplicateKind.EXACT,
+          title = "Exact duplicate · 2 files",
+          rationale = "Identical file in 2 folders",
+          members = listOf(
+            CleanupMemberUiModel(
+              documentId = DocumentId("Documents/Tax_Invoice_2026.pdf"),
+              displayName = "Tax_Invoice_2026.pdf",
+              type = DocumentType.PDF,
+              sizeBytes = 2_048_000L,
+              sourceLabel = "Documents",
+              isSelectedForTrash = false,
+              isSuggestedKeep = true,
+            ),
+            CleanupMemberUiModel(
+              documentId = DocumentId("Download/Tax_Invoice_2026.pdf"),
+              displayName = "Tax_Invoice_2026.pdf",
+              type = DocumentType.PDF,
+              sizeBytes = 2_048_000L,
+              sourceLabel = "Download",
               isSelectedForTrash = true,
               isSuggestedKeep = false,
             ),

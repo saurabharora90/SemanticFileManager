@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -47,6 +48,7 @@ import dev.bongballe.libs.base.formatByteSize
 import dev.bongballe.libs.base.formatTrashUndoMessage
 import dev.bongballe.libs.base.openFileNatively
 import dev.bongballe.libs.design.SfmChipRow
+import dev.bongballe.libs.design.SfmDuplicateGroupCardDefaults
 import dev.bongballe.libs.design.SfmEmptyStateCard
 import dev.bongballe.libs.design.SfmFilterChip
 import dev.bongballe.libs.design.SfmFilterChipDefaults
@@ -125,6 +127,8 @@ fun CleanupScreen(
     onBack = onBack,
     onSelectFilter = viewModel::selectFilter,
     onToggleDuplicateMember = viewModel::toggleDuplicateMemberForTrash,
+    onToggleSelectAllDuplicates = viewModel::toggleSelectAllVisibleDuplicates,
+    onTrashSelectedDuplicates = { viewModel.trashSelectedDuplicates(onResolveInsights) },
     onToggleLargeFile = viewModel::toggleLargeFileForTrash,
     onOpenDuplicateMember = { insightId, docId ->
       if (!viewModel.tryOpenDuplicateImageViewer(insightId, docId)) {
@@ -162,6 +166,8 @@ internal fun CleanupScreenContent(
   onTrashDuplicateGroup: (InsightId) -> Unit,
   onMoveSelectedLargeFilesToTrash: () -> Unit,
   modifier: Modifier = Modifier,
+  onToggleSelectAllDuplicates: () -> Unit = {},
+  onTrashSelectedDuplicates: () -> Unit = {},
   onDismissImageViewer: () -> Unit = {},
   onOpenExternalDocument: (DocumentId) -> Unit = {},
   snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
@@ -188,7 +194,9 @@ internal fun CleanupScreenContent(
     -1
   }
   if (pendingFocusId != null && pendingFocusIndex >= 0) {
-    val headerCount = if (uiState.showFilterChips) 2 else 1
+    val headerCount = 1 +
+      (if (uiState.showFilterChips) 1 else 0) +
+      (if (uiState.showBulkDuplicateControls) 1 else 0)
     LaunchedEffect(pendingFocusId) {
       listState.animateScrollToItem(headerCount + pendingFocusIndex)
       scrolledFocusId = pendingFocusId
@@ -215,50 +223,86 @@ internal fun CleanupScreenContent(
       }
     },
     bottomBar = {
-      val lastNonZeroLargeTrash = remember { LargeTrashSnapshot() }
-      SideEffect(uiState.selectedLargeCount, uiState.selectedLargeBytes) {
-        if (uiState.selectedLargeCount > 0) {
-          lastNonZeroLargeTrash.count = uiState.selectedLargeCount
-          lastNonZeroLargeTrash.bytes = uiState.selectedLargeBytes
+      val showBulkDuplicatesBar = uiState.showBulkDuplicateControls && uiState.selectedDuplicateCopyCount > 0
+      val showLargeFilesBar = uiState.selectedLargeCount > 0
+      val liveMode = when {
+        showBulkDuplicatesBar -> BottomTrashBarMode.BULK_DUPLICATES
+        showLargeFilesBar -> BottomTrashBarMode.LARGE_FILES
+        else -> null
+      }
+      val liveCount = when (liveMode) {
+        BottomTrashBarMode.BULK_DUPLICATES -> uiState.selectedDuplicateCopyCount
+        BottomTrashBarMode.LARGE_FILES -> uiState.selectedLargeCount
+        null -> 0
+      }
+      val liveBytes = when (liveMode) {
+        BottomTrashBarMode.BULK_DUPLICATES -> uiState.selectedDuplicateCopyBytes
+        BottomTrashBarMode.LARGE_FILES -> uiState.selectedLargeBytes
+        null -> 0L
+      }
+      val liveAllCopiesWarning = liveMode == BottomTrashBarMode.BULK_DUPLICATES && uiState.bulkHasAllCopiesSelectedGroup
+      val lastSnapshot = remember { BottomTrashBarSnapshot() }
+      SideEffect(liveMode, liveCount, liveBytes, liveAllCopiesWarning) {
+        if (liveMode != null) {
+          lastSnapshot.mode = liveMode
+          lastSnapshot.count = liveCount
+          lastSnapshot.bytes = liveBytes
+          lastSnapshot.hasAllCopiesWarning = liveAllCopiesWarning
         }
       }
-      val displayCount = if (uiState.selectedLargeCount > 0) {
-        uiState.selectedLargeCount
-      } else {
-        lastNonZeroLargeTrash.count
-      }
-      val displayBytes = if (uiState.selectedLargeCount > 0) {
-        uiState.selectedLargeBytes
-      } else {
-        lastNonZeroLargeTrash.bytes
-      }
+      val displayMode = liveMode ?: lastSnapshot.mode
+      val displayCount = if (liveMode != null) liveCount else lastSnapshot.count
+      val displayBytes = if (liveMode != null) liveBytes else lastSnapshot.bytes
+      val displayAllCopiesWarning = if (liveMode != null) liveAllCopiesWarning else lastSnapshot.hasAllCopiesWarning
+      val isBarVisible = uiState.loaded && !uiState.isEmpty && liveMode != null
+
       AnimatedVisibility(
-        visible = uiState.loaded && !uiState.isEmpty && uiState.selectedLargeCount > 0,
+        visible = isBarVisible,
         enter = slideInVertically(motion.defaultSpatialSpec()) { it } + fadeIn(motion.fastEffectsSpec()),
         exit = slideOutVertically(motion.defaultSpatialSpec()) { it } + fadeOut(motion.fastEffectsSpec()),
-        label = "largeFilesTrashBar",
+        label = "cleanupBottomTrashBar",
       ) {
         Surface(
           modifier = Modifier.fillMaxWidth(),
           color = colors.surface,
           shadowElevation = 6.dp,
         ) {
-          val ctaLabel = when (displayCount) {
-            1 -> "Move 1 large file to Trash (${formatByteSize(displayBytes)})"
-            else -> "Move $displayCount large files to Trash (${formatByteSize(displayBytes)})"
-          }
-          SfmTonalButton(
-            onClick = onMoveSelectedLargeFilesToTrash,
-            enabled = uiState.selectedLargeCount > 0 && !uiState.isBusyLargeTrash,
-            containerColor = colors.tertiary,
-            contentColor = colors.onTertiary,
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
+          Column(
             modifier = Modifier
               .fillMaxWidth()
               .navigationBarsPadding()
               .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
           ) {
-            Text(text = ctaLabel, style = typography.labelLargeEmphasized)
+            if (displayMode == BottomTrashBarMode.BULK_DUPLICATES && displayAllCopiesWarning) {
+              SfmDuplicateGroupCardDefaults.AllCopiesTrashNotice(
+                text = "Some groups have all copies selected",
+              )
+            }
+            val ctaLabel = when (displayMode) {
+              BottomTrashBarMode.BULK_DUPLICATES -> when (displayCount) {
+                1 -> "Move 1 duplicate to Trash (${formatByteSize(displayBytes)})"
+                else -> "Move $displayCount duplicates to Trash (${formatByteSize(displayBytes)})"
+              }
+              BottomTrashBarMode.LARGE_FILES -> when (displayCount) {
+                1 -> "Move 1 large file to Trash (${formatByteSize(displayBytes)})"
+                else -> "Move $displayCount large files to Trash (${formatByteSize(displayBytes)})"
+              }
+            }
+            val onCtaClick = when (displayMode) {
+              BottomTrashBarMode.BULK_DUPLICATES -> onTrashSelectedDuplicates
+              BottomTrashBarMode.LARGE_FILES -> onMoveSelectedLargeFilesToTrash
+            }
+            SfmTonalButton(
+              onClick = onCtaClick,
+              enabled = liveMode != null,
+              containerColor = colors.tertiary,
+              contentColor = colors.onTertiary,
+              contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Text(text = ctaLabel, style = typography.labelLargeEmphasized)
+            }
           }
         }
       }
@@ -321,11 +365,7 @@ internal fun CleanupScreenContent(
             ) {
               uiState.availableFilters.forEach { filter ->
                 key(filter.name) {
-                  val chipLabel = if (filter == CleanupFilter.All) {
-                    filter.label
-                  } else {
-                    "${filter.label} (${uiState.filterCount(filter)})"
-                  }
+                  val chipLabel = "${filter.label} (${uiState.filterCount(filter)})"
                   val selected = uiState.activeFilter == filter
                   SfmFilterChip(
                     selected = selected,
@@ -335,6 +375,24 @@ internal fun CleanupScreenContent(
                 }
               }
             }
+          }
+        }
+
+        if (uiState.showBulkDuplicateControls) {
+          item(key = "bulk_duplicate_bar", contentType = "bulk_duplicate_bar") {
+            BulkDuplicateSelectionBar(
+              selectedCount = uiState.selectedDuplicateCopyCount,
+              allDefaultSelected = uiState.allDefaultDuplicateCopiesSelected,
+              hasAllCopiesWarning = uiState.bulkHasAllCopiesSelectedGroup,
+              onToggleSelectAll = onToggleSelectAllDuplicates,
+              modifier = Modifier
+                .padding(bottom = 10.dp)
+                .animateItem(
+                  fadeInSpec = fadeSpec,
+                  placementSpec = placementSpec,
+                  fadeOutSpec = fadeSpec,
+                ),
+            )
           }
         }
 
@@ -387,7 +445,6 @@ internal fun CleanupScreenContent(
               shape = SfmGroupedCardDefaults.itemShape(index, uiState.visibleLargeFiles.size),
               onToggle = { onToggleLargeFile(item.documentId) },
               onOpen = { onOpenLargeFile(item.documentId) },
-              enabled = !uiState.isBusyLargeTrash,
               context = context,
               isPreview = isPreview,
               thumbnailSizePx = thumbnailSizePx,
@@ -429,4 +486,14 @@ internal fun CleanupScreenContent(
   }
 }
 
-private class LargeTrashSnapshot(var count: Int = 0, var bytes: Long = 0L)
+private enum class BottomTrashBarMode {
+  BULK_DUPLICATES,
+  LARGE_FILES,
+}
+
+private class BottomTrashBarSnapshot(
+  var mode: BottomTrashBarMode = BottomTrashBarMode.LARGE_FILES,
+  var count: Int = 0,
+  var bytes: Long = 0L,
+  var hasAllCopiesWarning: Boolean = false,
+)

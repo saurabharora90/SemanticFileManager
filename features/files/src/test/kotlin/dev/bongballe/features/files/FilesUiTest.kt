@@ -268,7 +268,6 @@ class FilesUiTest {
     val stateHolder = TestFilesStateHolder(
       sampleFilesUiState(activeLens = FilesLens.DOSSIERS).copy(
         dossiers = emptyList(),
-        reclaimableBytes = 0L,
         indexProgress = IndexProgress.Indexing(processedCount = 12, totalCount = 40),
       ),
     )
@@ -279,6 +278,7 @@ class FilesUiTest {
 
     val progressBar = SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo)
     composeTestRule.onNode(progressBar).assertIsDisplayed()
+    composeTestRule.onNodeWithText("reclaimable", substring = true, ignoreCase = true).assertDoesNotExist()
 
     composeTestRule.runOnUiThread {
       stateHolder.value = stateHolder.value.copy(indexProgress = IndexProgress.Idle)
@@ -405,6 +405,33 @@ class FilesUiTest {
     otherRow.assertIsOff()
     assertThat(anchorRow.getBoundsInRoot().top.value).isLessThan(otherRow.getBoundsInRoot().top.value)
     composeTestRule.onNode(hasSetTextAction() and hasText("2026 Taxes")).assertIsDisplayed()
+  }
+
+  @Test
+  fun filesContent_dossierDetailDeleteMenuOpensConfirmationAndDispatchesConfirm() {
+    var deletedDossierId: String? = null
+    val state = sampleFilesUiState(
+      activeLens = FilesLens.DOSSIERS,
+      activeDossierId = "dos-apt",
+    )
+
+    composeTestRule.setContentWithTheme {
+      TestFilesHost(
+        initialState = state,
+        onDeleteDossierConfirm = { deletedDossierId = it },
+      )
+    }
+
+    composeTestRule.onNodeWithContentDescription("Collection options").performClick()
+    composeTestRule.onNodeWithText("Move all files to Trash").assertIsDisplayed().performClick()
+
+    composeTestRule.onNodeWithText("Move all files to Trash?").assertIsDisplayed()
+    composeTestRule.onNodeWithText(
+      "Move all 4 files in \"Apartment\" to Trash? Files stay in Trash for 30 days.",
+    ).assertIsDisplayed()
+
+    composeTestRule.onNodeWithText("Move to Trash").performClick()
+    assertThat(deletedDossierId).isEqualTo("dos-apt")
   }
 
   @Test
@@ -1149,8 +1176,14 @@ class FilesUiTest {
       val allNames = imageItems.map { it.name }
       waitForLoadedImages(allNames, requestCounts)
 
+      val breadcrumbTopBefore = composeTestRule.onNodeWithContentDescription(
+        "Internal storage root",
+      ).getBoundsInRoot().top
       composeTestRule.onNodeWithContentDescription("Photo_1.png").performTouchInput { longClick() }
       composeTestRule.onNodeWithText("1 selected").assertIsDisplayed()
+      val breadcrumbTopSelected = composeTestRule.onNodeWithContentDescription("Internal storage root")
+        .getBoundsInRoot().top
+      assertThat(breadcrumbTopSelected).isEqualTo(breadcrumbTopBefore)
 
       val survivors = allNames.drop(1)
       composeTestRule.mainClock.autoAdvance = false
@@ -1162,6 +1195,9 @@ class FilesUiTest {
           if (frame > 0) {
             composeTestRule.mainClock.advanceTimeBy(16L)
           }
+          val breadcrumbTopFrame = composeTestRule.onNodeWithContentDescription("Internal storage root")
+            .getBoundsInRoot().top
+          assertThat(breadcrumbTopFrame).isEqualTo(breadcrumbTopBefore)
           for (name in survivors) {
             composeTestRule.onAllNodesWithText(name).assertCountEquals(0)
             composeTestRule.onNodeWithContentDescription(name).assertExists()
@@ -1248,8 +1284,12 @@ class FilesUiTest {
       val allNames = imageItems.map { it.name }
       waitForLoadedImages(allNames, requestCounts)
 
+      val drilldownTopBefore = composeTestRule.onNodeWithContentDescription("Back to All types").getBoundsInRoot().top
       composeTestRule.onNodeWithContentDescription("Photo_1.png").performTouchInput { longClick() }
       composeTestRule.onNodeWithText("1 selected").assertIsDisplayed()
+      val drilldownTopSelected = composeTestRule.onNodeWithContentDescription("Back to All types")
+        .getBoundsInRoot().top
+      assertThat(drilldownTopSelected).isEqualTo(drilldownTopBefore)
       val survivors = allNames.drop(1)
       composeTestRule.mainClock.autoAdvance = false
       try {
@@ -1259,6 +1299,9 @@ class FilesUiTest {
           if (frame > 0) {
             composeTestRule.mainClock.advanceTimeBy(16L)
           }
+          val drilldownTopFrame = composeTestRule.onNodeWithContentDescription("Back to All types")
+            .getBoundsInRoot().top
+          assertThat(drilldownTopFrame).isEqualTo(drilldownTopBefore)
           for (name in survivors) {
             composeTestRule.onAllNodesWithText(name).assertCountEquals(0)
             composeTestRule.onNodeWithContentDescription(name).assertExists()
@@ -1677,6 +1720,7 @@ class FilesUiTest {
     onBatchTrash: () -> Unit = {},
     onPinToggle: () -> Unit = {},
     onAskDossier: () -> Unit = {},
+    onDeleteDossierConfirm: (String) -> Unit = {},
     onSortSelect: (FilesSortOrder) -> Unit = {},
     onFileClick: (FileEntryItem) -> Unit = {},
     onOpenFile: (FileEntryItem) -> Unit = {},
@@ -1756,6 +1800,9 @@ class FilesUiTest {
       onDossierBack = { state = state.copy(activeDossierId = null) },
       onDossierTogglePin = onPinToggle,
       onDossierRenameClick = {},
+      onDossierDeleteClick = {
+        state = state.copy(deleteDossierTarget = state.activeDossier)
+      },
       onDossierFilterSelect = { filter -> state = state.copy(activeDossierFilter = filter) },
       onDossierAddToCalendar = {},
       onAskAboutDossier = onAskDossier,
@@ -1837,6 +1884,11 @@ class FilesUiTest {
         }
       },
       onMergeDossiersDismiss = { state = state.copy(mergeDossiers = null) },
+      onDeleteDossierConfirm = { dossierId ->
+        onDeleteDossierConfirm(dossierId)
+        state = state.copy(deleteDossierTarget = null)
+      },
+      onDeleteDossierDismiss = { state = state.copy(deleteDossierTarget = null) },
       onPickerNavigateUp = {},
       onPickerOpenFolder = {},
       onPickerConfirm = {},

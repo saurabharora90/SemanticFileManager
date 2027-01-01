@@ -63,6 +63,8 @@ internal constructor(
 
   private val canonicalStorageRoot: File by lazy { rootProvider.externalStorageRoot.canonicalFile }
   private val canonicalStorageRootPath: Path by lazy { canonicalStorageRoot.toPath() }
+  private val canonicalTrashDir: File by lazy { rootProvider.trashDirectory.canonicalFile }
+  private val canonicalTrashPrefix: String by lazy { canonicalTrashDir.path + File.separator }
   private val snapshotState = AtomicReference<SnapshotState>(SnapshotState.Empty)
   private val snapshotVersions = AtomicLong(0L)
   private val mutationGeneration = AtomicLong(0L)
@@ -362,13 +364,10 @@ internal constructor(
       require(sourceCanonical.path.startsWith(canonicalStorageRoot.path + File.separator)) {
         "Path traversal outside external storage root is forbidden: ${id.relativePath}"
       }
-      val trashCanonical = rootProvider.trashDirectory.canonicalFile
-      val trashPrefix = trashCanonical.path + File.separator
-      val sourcePrefix = sourceCanonical.path + File.separator
       require(
-        sourceCanonical != trashCanonical &&
-          !sourceCanonical.path.startsWith(trashPrefix) &&
-          !trashCanonical.path.startsWith(sourcePrefix),
+        sourceCanonical != canonicalTrashDir &&
+          !sourceCanonical.path.startsWith(canonicalTrashPrefix) &&
+          !canonicalTrashDir.path.startsWith(sourceCanonical.path + File.separator),
       ) {
         "Cannot trash the trash directory or its contents: ${id.relativePath}"
       }
@@ -379,7 +378,8 @@ internal constructor(
       val isDirectory = source.isDirectory
       val sizeBytes = computeEntrySize(source)
       val moved = serializeTrashTransition {
-        val trashDir = rootProvider.trashDirectory.apply { mkdirs() }
+        val trashDir = canonicalTrashDir
+        if (!trashDir.isDirectory) trashDir.mkdirs()
         val trashedPayload = File(trashDir, "$entryId$PAYLOAD_SUFFIX")
         val metaFile = File(trashDir, "$entryId$META_SUFFIX")
         // Write metadata BEFORE moving payload so a crash/low-disk error can never orphan the entry.

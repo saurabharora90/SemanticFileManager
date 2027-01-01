@@ -24,6 +24,7 @@ import dev.bongballe.libs.model.InsightStatus
 import dev.bongballe.libs.model.TrashedDocument
 import dev.bongballe.libs.model.UserPreferences
 import java.io.File
+import java.io.IOException
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -76,10 +77,10 @@ class CleanupViewModelTest {
     assertThat(state.loaded).isTrue()
     assertThat(state.showFilterChips).isTrue()
     assertThat(state.availableFilters).containsExactly(
-      CleanupFilter.All,
       CleanupFilter.Versions,
       CleanupFilter.LargeAndOld,
     ).inOrder()
+    assertThat(state.activeFilter).isEqualTo(CleanupFilter.Versions)
     assertThat(state.duplicateGroups.single().selectedCount).isEqualTo(2)
     assertThat(state.duplicateGroups.single().selectedBytes).isEqualTo(4_800_000L)
     assertThat(state.duplicateGroups.single().members.all { it.file != null }).isTrue()
@@ -104,6 +105,7 @@ class CleanupViewModelTest {
     assertThat(members.first { it.documentId == docKeep.id }.isSelectedForTrash).isTrue()
     assertThat(members.first { it.documentId == docCopyA.id }.isSelectedForTrash).isFalse()
 
+    vm.selectFilter(CleanupFilter.LargeAndOld)
     vm.toggleLargeFileForTrash(sampleLargeFile.id)
     assertThat(vm.uiState.value.largeFiles.single().isSelectedForTrash).isTrue()
     assertThat(vm.uiState.value.selectedLargeCount).isEqualTo(1)
@@ -183,7 +185,7 @@ class CleanupViewModelTest {
   }
 
   @Test
-  fun splitFilters_filterByKindAutoResetOnEmptyBucketAndFocusOverride() = runTest(testDispatcher) {
+  fun splitFilters_filterByKindAutoAdvanceOnEmptyBucketAndFocusOverride() = runTest(testDispatcher) {
     val insightRepo = FakeInsightRepository(listOf(sampleDuplicateInsight, sampleExactInsight, sampleSimilarInsight))
     val cleanupRepo = FakeCleanupRepository(listOf(sampleLargeFile))
     val fileStorage = FakeFileStorageRepository()
@@ -191,30 +193,29 @@ class CleanupViewModelTest {
     advanceUntilIdle()
 
     assertThat(vm.uiState.value.availableFilters).containsExactly(
-      CleanupFilter.All,
-      CleanupFilter.Exact,
+      CleanupFilter.Duplicates,
       CleanupFilter.Similar,
       CleanupFilter.Versions,
       CleanupFilter.LargeAndOld,
     ).inOrder()
-    assertThat(vm.uiState.value.filterCount(CleanupFilter.Exact)).isEqualTo(1)
+    assertThat(vm.uiState.value.activeFilter).isEqualTo(CleanupFilter.Duplicates)
+    assertThat(vm.uiState.value.filterCount(CleanupFilter.Duplicates)).isEqualTo(1)
     assertThat(vm.uiState.value.filterCount(CleanupFilter.Similar)).isEqualTo(1)
     assertThat(vm.uiState.value.filterCount(CleanupFilter.Versions)).isEqualTo(1)
     assertThat(vm.uiState.value.filterCount(CleanupFilter.LargeAndOld)).isEqualTo(1)
 
-    vm.selectFilter(CleanupFilter.Exact)
     assertThat(vm.uiState.value.visibleDuplicateGroups.map { it.insightId }).containsExactly(sampleExactInsight.id)
     assertThat(vm.uiState.value.visibleLargeFiles).isEmpty()
 
-    // Focusing an insight hidden by the active filter resets activeFilter back to All.
+    // Focusing an insight switches directly to its bucket.
     vm.setFocusInsightId(sampleSimilarInsight.id.value)
-    assertThat(vm.uiState.value.activeFilter).isEqualTo(CleanupFilter.All)
+    assertThat(vm.uiState.value.activeFilter).isEqualTo(CleanupFilter.Similar)
 
-    // Dismissing the sole Exact group while Exact filter is selected auto-resets to All.
-    vm.selectFilter(CleanupFilter.Exact)
+    // Dismissing the sole Duplicates group while Duplicates is selected auto-advances to Similar.
+    vm.selectFilter(CleanupFilter.Duplicates)
     vm.ignoreDuplicateGroup(sampleExactInsight.id)
     advanceUntilIdle()
-    assertThat(vm.uiState.value.activeFilter).isEqualTo(CleanupFilter.All)
+    assertThat(vm.uiState.value.activeFilter).isEqualTo(CleanupFilter.Similar)
 
     // Large-file bottom bar trash action only trashes checked visible large files.
     vm.selectFilter(CleanupFilter.LargeAndOld)
@@ -229,7 +230,7 @@ class CleanupViewModelTest {
     vm.moveSelectedLargeFilesToTrash()
     advanceUntilIdle()
     assertThat(fileStorage.trashedIds).containsExactly(sampleLargeFile.id)
-    assertThat(vm.uiState.value.activeFilter).isEqualTo(CleanupFilter.All)
+    assertThat(vm.uiState.value.activeFilter).isEqualTo(CleanupFilter.Similar)
   }
 
   @Test
@@ -252,6 +253,7 @@ class CleanupViewModelTest {
       assertThat(afterDupTrash.snackbarQueue.firstOrNull()).isInstanceOf(CleanupSnackbarEvent.UndoTrash::class.java)
 
       // Trash the large file separately.
+      vm.selectFilter(CleanupFilter.LargeAndOld)
       vm.toggleLargeFileForTrash(sampleLargeFile.id)
       vm.moveSelectedLargeFilesToTrash()
       advanceUntilIdle()
@@ -330,44 +332,52 @@ class CleanupViewModelTest {
   }
 
   @Test
-  fun setFocusInsightId_resetsFilterOnceAndAllowsUserFilterChangesAfterward() = runTest(testDispatcher) {
+  fun setFocusInsightId_switchesFilterOnceAndAllowsUserFilterChangesAfterward() = runTest(testDispatcher) {
     val insightRepo = FakeInsightRepository(listOf(sampleDuplicateInsight, sampleExactInsight, sampleSimilarInsight))
     val cleanupRepo = FakeCleanupRepository(listOf(sampleLargeFile))
     val vm = createViewModel(insightRepo = insightRepo, cleanupRepo = cleanupRepo)
     advanceUntilIdle()
 
-    vm.selectFilter(CleanupFilter.Exact)
+    vm.selectFilter(CleanupFilter.Duplicates)
     vm.setFocusInsightId(sampleSimilarInsight.id.value)
-    assertThat(vm.uiState.value.activeFilter).isEqualTo(CleanupFilter.All)
-
-    // After switching away, toggling a member must not bounce back to All.
-    vm.selectFilter(CleanupFilter.Similar)
-    vm.toggleDuplicateMemberForTrash(sampleSimilarInsight.id, simA.id)
     assertThat(vm.uiState.value.activeFilter).isEqualTo(CleanupFilter.Similar)
+
+    // After switching away, toggling a member must not bounce back to Similar.
+    vm.selectFilter(CleanupFilter.Versions)
+    vm.toggleDuplicateMemberForTrash(sampleDuplicateInsight.id, docKeep.id)
+    assertThat(vm.uiState.value.activeFilter).isEqualTo(CleanupFilter.Versions)
 
     // Re-emitting the same focusInsightId must not force a reset either.
     vm.setFocusInsightId(sampleSimilarInsight.id.value)
-    assertThat(vm.uiState.value.activeFilter).isEqualTo(CleanupFilter.Similar)
+    assertThat(vm.uiState.value.activeFilter).isEqualTo(CleanupFilter.Versions)
   }
 
   @Test
-  fun hiddenFilterChips_resetActiveFilterToAllWhenSingleBucketRemains() = runTest(testDispatcher) {
+  fun hiddenFilterChips_selectRemainingBucketWhenSingleBucketRemains() = runTest(testDispatcher) {
     val insightRepo = FakeInsightRepository(listOf(sampleExactInsight, sampleSimilarInsight))
     val vm = createViewModel(insightRepo = insightRepo)
     advanceUntilIdle()
 
-    vm.selectFilter(CleanupFilter.Exact)
+    vm.selectFilter(CleanupFilter.Similar)
     assertThat(vm.uiState.value.showFilterChips).isTrue()
 
     vm.ignoreDuplicateGroup(sampleSimilarInsight.id)
     advanceUntilIdle()
 
     assertThat(vm.uiState.value.showFilterChips).isFalse()
-    assertThat(vm.uiState.value.activeFilter).isEqualTo(CleanupFilter.All)
+    assertThat(vm.uiState.value.activeFilter).isEqualTo(CleanupFilter.Duplicates)
+
+    val vm2 = createViewModel(insightRepo = FakeInsightRepository(listOf(sampleExactInsight, sampleSimilarInsight)))
+    advanceUntilIdle()
+    vm2.ignoreDuplicateGroup(sampleExactInsight.id)
+    advanceUntilIdle()
+
+    assertThat(vm2.uiState.value.showFilterChips).isFalse()
+    assertThat(vm2.uiState.value.activeFilter).isEqualTo(CleanupFilter.Similar)
   }
 
   @Test
-  fun busyLocking_blocksConcurrentIgnoreTrashAndToggles() = runTest(testDispatcher) {
+  fun ignoreBusyLock_blocksConcurrentActionsAndTrashRemovesOptimistically() = runTest(testDispatcher) {
     val updateGate = CompletableDeferred<Unit>()
     val insightRepo = FakeInsightRepository(listOf(sampleDuplicateInsight), updateGate = updateGate)
     val fileStorage = FakeFileStorageRepository()
@@ -388,7 +398,7 @@ class CleanupViewModelTest {
     assertThat(insightRepo.updateCalls).isEqualTo(1)
     assertThat(fileStorage.trashedIds).isEmpty()
 
-    // While trashDuplicateGroup is in flight, ignore and member toggles are blocked.
+    // trashDuplicateGroup removes the group optimistically before disk I/O finishes.
     val trashGate = CompletableDeferred<Unit>()
     val gatedStorage = FakeFileStorageRepository(trashGate = trashGate)
     val dupRepo = FakeInsightRepository(listOf(sampleDuplicateInsight))
@@ -397,28 +407,26 @@ class CleanupViewModelTest {
     advanceUntilIdle()
 
     vm2.trashDuplicateGroup(sampleDuplicateInsight.id)
-    assertThat(vm2.uiState.value.duplicateGroups.single().isBusy).isTrue()
-    vm2.toggleDuplicateMemberForTrash(sampleDuplicateInsight.id, docKeep.id)
-    assertThat(
-      vm2.uiState.value.duplicateGroups.single().members.first { it.documentId == docKeep.id }.isSelectedForTrash,
-    ).isFalse()
-    vm2.ignoreDuplicateGroup(sampleDuplicateInsight.id)
+    assertThat(vm2.uiState.value.duplicateGroups).isEmpty()
+    assertThat(gatedStorage.trashedIds).isEmpty()
     trashGate.complete(Unit)
     advanceUntilIdle()
     assertThat(dupRepo.statusById[sampleDuplicateInsight.id]).isEqualTo(InsightStatus.DONE)
+    assertThat(gatedStorage.trashedIds).containsExactly(docCopyA.id, docCopyB.id)
 
-    // While moveSelectedLargeFilesToTrash is in flight, large-file toggles are blocked.
+    // moveSelectedLargeFilesToTrash removes the selected file optimistically before disk I/O finishes.
     val largeGate = CompletableDeferred<Unit>()
     val largeStorage = FakeFileStorageRepository(trashGate = largeGate)
     val vm3 = createViewModel(cleanupRepo = FakeCleanupRepository(listOf(sampleLargeFile)), fileStorage = largeStorage)
     advanceUntilIdle()
+    vm3.selectFilter(CleanupFilter.LargeAndOld)
     vm3.toggleLargeFileForTrash(sampleLargeFile.id)
     vm3.moveSelectedLargeFilesToTrash()
-    assertThat(vm3.uiState.value.isBusyLargeTrash).isTrue()
-    vm3.toggleLargeFileForTrash(sampleLargeFile.id)
-    assertThat(vm3.uiState.value.largeFiles.single().isSelectedForTrash).isTrue()
+    assertThat(vm3.uiState.value.largeFiles).isEmpty()
+    assertThat(largeStorage.trashedIds).isEmpty()
     largeGate.complete(Unit)
     advanceUntilIdle()
+    assertThat(largeStorage.trashedIds).containsExactly(sampleLargeFile.id)
   }
 
   @Test
@@ -487,7 +495,7 @@ class CleanupViewModelTest {
     assertThat(queueingDispatcher.pendingCount).isGreaterThan(0)
     assertThat(vm.uiState.value.loaded).isFalse()
 
-    vm.selectFilter(CleanupFilter.Exact)
+    vm.selectFilter(CleanupFilter.Duplicates)
     vm.setFocusInsightId(sampleDuplicateInsight.id.value)
 
     queueingDispatcher.drainAll()
@@ -495,7 +503,7 @@ class CleanupViewModelTest {
 
     val state = vm.uiState.value
     assertThat(state.loaded).isTrue()
-    assertThat(state.activeFilter).isEqualTo(CleanupFilter.All)
+    assertThat(state.activeFilter).isEqualTo(CleanupFilter.Versions)
     assertThat(state.duplicateGroups.first { it.insightId == sampleDuplicateInsight.id }.isHighlighted).isTrue()
   }
 
@@ -534,7 +542,7 @@ class CleanupViewModelTest {
     // Interleave toggles, filter selection, and focus while both rebuilds are in flight.
     vm.toggleDuplicateMemberForTrash(sampleExactInsight.id, exactA.id)
     vm.toggleLargeFileForTrash(sampleLargeFile.id)
-    vm.selectFilter(CleanupFilter.Exact)
+    vm.selectFilter(CleanupFilter.Duplicates)
     vm.setFocusInsightId(sampleSimilarInsight.id.value)
 
     // Complete generation B first.
@@ -554,7 +562,7 @@ class CleanupViewModelTest {
         .isSelectedForTrash,
     ).isTrue()
     assertThat(afterGenB.largeFiles.first { it.documentId == sampleLargeFile.id }.isSelectedForTrash).isTrue()
-    assertThat(afterGenB.activeFilter).isEqualTo(CleanupFilter.All)
+    assertThat(afterGenB.activeFilter).isEqualTo(CleanupFilter.Similar)
     assertThat(afterGenB.duplicateGroups.first { it.insightId == sampleSimilarInsight.id }.isHighlighted).isTrue()
 
     // Complete stale generation A second; it must be dropped without overwriting state.
@@ -572,7 +580,166 @@ class CleanupViewModelTest {
         .isSelectedForTrash,
     ).isTrue()
     assertThat(afterStaleGenA.largeFiles.first { it.documentId == sampleLargeFile.id }.isSelectedForTrash).isTrue()
-    assertThat(afterStaleGenA.activeFilter).isEqualTo(CleanupFilter.All)
+    assertThat(afterStaleGenA.activeFilter).isEqualTo(CleanupFilter.Similar)
+  }
+
+  @Test
+  fun defaultFilter_prefersDuplicatesOverLargeFilesWhenLargeFilesLoadFirst() = runTest(testDispatcher) {
+    val queueingDispatcher = QueueingDispatcher()
+    val insightRepo = FakeInsightRepository()
+    val cleanupRepo = FakeCleanupRepository(listOf(sampleLargeFile))
+    val vm = createViewModel(
+      insightRepo = insightRepo,
+      cleanupRepo = cleanupRepo,
+      defaultDispatcher = queueingDispatcher,
+    )
+
+    testDispatcher.scheduler.runCurrent()
+    queueingDispatcher.drainAll()
+    testDispatcher.scheduler.runCurrent()
+    assertThat(vm.uiState.value.activeFilter).isEqualTo(CleanupFilter.LargeAndOld)
+
+    insightRepo.setInsights(listOf(sampleExactInsight, sampleSimilarInsight))
+    testDispatcher.scheduler.runCurrent()
+    queueingDispatcher.drainAll()
+    advanceUntilIdle()
+    assertThat(vm.uiState.value.activeFilter).isEqualTo(CleanupFilter.Duplicates)
+  }
+
+  @Test
+  fun bulkDuplicateSelectAllAndTrashSelectedDuplicates_keepsSuggestedCopyAndUndoRestores() = runTest(testDispatcher) {
+    val exact2A = DocumentMetadata(
+      id = DocumentId("Documents/Tax_2026.pdf"),
+      displayName = "Tax_2026.pdf",
+      type = DocumentType.PDF,
+      sizeBytes = 2_000_000L,
+      lastModifiedEpochMillis = 1_767_000_000_000L,
+    )
+    val exact2B = DocumentMetadata(
+      id = DocumentId("Download/Tax_2026.pdf"),
+      displayName = "Tax_2026.pdf",
+      type = DocumentType.PDF,
+      sizeBytes = 2_000_000L,
+      lastModifiedEpochMillis = 1_766_900_000_000L,
+    )
+    val sampleExactInsight2 = Insight.Duplicate(
+      id = InsightId("dup:EXACT:tax"),
+      status = InsightStatus.NEW,
+      createdAtEpochMillis = 1_767_000_000_000L,
+      group = DuplicateGroup(
+        kind = DuplicateKind.EXACT,
+        suggestedKeepId = exact2A.id,
+        members = listOf(exact2A, exact2B),
+      ),
+    )
+    val insightRepo = FakeInsightRepository(listOf(sampleExactInsight, sampleExactInsight2, sampleSimilarInsight))
+    val fileStorage = FakeFileStorageRepository()
+    val resolved = mutableListOf<InsightId>()
+    val vm = createViewModel(insightRepo = insightRepo, fileStorage = fileStorage)
+    advanceUntilIdle()
+
+    val initial = vm.uiState.value
+    assertThat(initial.activeFilter).isEqualTo(CleanupFilter.Duplicates)
+    assertThat(initial.showBulkDuplicateControls).isTrue()
+    assertThat(initial.allDefaultDuplicateCopiesSelected).isTrue()
+    assertThat(initial.selectedDuplicateCopyCount).isEqualTo(2)
+
+    // First toggle clears all EXACT selections while leaving Similar untouched.
+    vm.toggleSelectAllVisibleDuplicates()
+    val cleared = vm.uiState.value
+    assertThat(cleared.selectedDuplicateCopyCount).isEqualTo(0)
+    assertThat(cleared.allDefaultDuplicateCopiesSelected).isFalse()
+    assertThat(
+      cleared.duplicateGroups
+        .first { it.insightId == sampleSimilarInsight.id }
+        .members
+        .first { it.documentId == simB.id }
+        .isSelectedForTrash,
+    ).isTrue()
+
+    // Second toggle selects all non-keep copies in EXACT without ever selecting suggestedKeep.
+    vm.toggleSelectAllVisibleDuplicates()
+    val reselected = vm.uiState.value
+    assertThat(reselected.selectedDuplicateCopyCount).isEqualTo(2)
+    assertThat(reselected.allDefaultDuplicateCopiesSelected).isTrue()
+    assertThat(reselected.bulkHasAllCopiesSelectedGroup).isFalse()
+    reselected.visibleDuplicateGroups.forEach { group ->
+      assertThat(group.members.first { it.isSuggestedKeep }.isSelectedForTrash).isFalse()
+    }
+
+    vm.trashSelectedDuplicates(onResolved = { resolved.addAll(it) })
+    // Removed immediately and auto-advanced to Similar before advanceUntilIdle completes async I/O.
+    assertThat(vm.uiState.value.duplicateGroups.map { it.insightId }).containsExactly(sampleSimilarInsight.id)
+    assertThat(vm.uiState.value.activeFilter).isEqualTo(CleanupFilter.Similar)
+
+    advanceUntilIdle()
+    assertThat(fileStorage.trashedIds).containsExactly(exactB.id, exact2B.id)
+    assertThat(insightRepo.statusById[sampleExactInsight.id]).isEqualTo(InsightStatus.DONE)
+    assertThat(insightRepo.statusById[sampleExactInsight2.id]).isEqualTo(InsightStatus.DONE)
+    assertThat(insightRepo.statusById[sampleSimilarInsight.id]).isEqualTo(InsightStatus.NEW)
+    assertThat(resolved).containsExactly(sampleExactInsight.id, sampleExactInsight2.id)
+
+    val undoEvent = vm.uiState.value.snackbarQueue.first() as CleanupSnackbarEvent.UndoTrash
+    assertThat(undoEvent.trashedItems).hasSize(2)
+    vm.undoTrash(undoEvent.trashedItems, undoEvent.resolvedInsightIds)
+    advanceUntilIdle()
+
+    assertThat(fileStorage.restoredIds).containsExactly(exactB.id, exact2B.id)
+    assertThat(insightRepo.statusById[sampleExactInsight.id]).isEqualTo(InsightStatus.SEEN)
+    assertThat(insightRepo.statusById[sampleExactInsight2.id]).isEqualTo(InsightStatus.SEEN)
+  }
+
+  @Test
+  fun optimisticTrash_rollsBackGroupAndLargeFileOnIoFailurePreservingSelection() = runTest(testDispatcher) {
+    val trashGate = CompletableDeferred<Unit>()
+    val failStorage = FakeFileStorageRepository(
+      trashGate = trashGate,
+      failIds = setOf(exactB.id, sampleLargeFile.id),
+    )
+    val insightRepo = FakeInsightRepository(listOf(sampleExactInsight))
+    val cleanupRepo = FakeCleanupRepository(listOf(sampleLargeFile))
+    val vm = createViewModel(insightRepo = insightRepo, cleanupRepo = cleanupRepo, fileStorage = failStorage)
+    advanceUntilIdle()
+
+    vm.trashDuplicateGroup(sampleExactInsight.id)
+    assertThat(vm.uiState.value.duplicateGroups).isEmpty()
+
+    trashGate.complete(Unit)
+    advanceUntilIdle()
+
+    val afterDupRollback = vm.uiState.value
+    assertThat(afterDupRollback.duplicateGroups.map { it.insightId }).containsExactly(sampleExactInsight.id)
+    assertThat(
+      afterDupRollback.duplicateGroups.single().members.first { it.documentId == exactB.id }.isSelectedForTrash,
+    ).isTrue()
+    assertThat(insightRepo.statusById[sampleExactInsight.id]).isEqualTo(InsightStatus.NEW)
+    assertThat((afterDupRollback.snackbarQueue.last() as CleanupSnackbarEvent.Message).text)
+      .isEqualTo("Could not move selected files to Trash.")
+
+    val largeGate = CompletableDeferred<Unit>()
+    val failLargeStorage = FakeFileStorageRepository(
+      trashGate = largeGate,
+      failIds = setOf(sampleLargeFile.id),
+    )
+    val vm2 = createViewModel(
+      cleanupRepo = FakeCleanupRepository(listOf(sampleLargeFile)),
+      fileStorage = failLargeStorage,
+    )
+    advanceUntilIdle()
+
+    vm2.selectFilter(CleanupFilter.LargeAndOld)
+    vm2.toggleLargeFileForTrash(sampleLargeFile.id)
+    vm2.moveSelectedLargeFilesToTrash()
+    assertThat(vm2.uiState.value.largeFiles).isEmpty()
+
+    largeGate.complete(Unit)
+    advanceUntilIdle()
+
+    val afterLargeRollback = vm2.uiState.value
+    assertThat(afterLargeRollback.largeFiles.map { it.documentId }).containsExactly(sampleLargeFile.id)
+    assertThat(afterLargeRollback.largeFiles.single().isSelectedForTrash).isTrue()
+    assertThat((afterLargeRollback.snackbarQueue.last() as CleanupSnackbarEvent.Message).text)
+      .isEqualTo("Could not move selected files to Trash.")
   }
 
   @Test
@@ -652,6 +819,7 @@ class CleanupViewModelTest {
     assertThat(vm.uiState.value.resolvedImageViewer).isNull()
 
     // Large files viewer skips non-image MP4 and syncs large file selection.
+    vm.selectFilter(CleanupFilter.LargeAndOld)
     assertThat(vm.tryOpenLargeFileImageViewer(sampleLargeFile.id)).isFalse()
     assertThat(vm.tryOpenLargeFileImageViewer(largeImage.id)).isTrue()
     val largeViewer = vm.uiState.value.resolvedImageViewer!!
@@ -774,6 +942,7 @@ class CleanupViewModelTest {
   private class FakeFileStorageRepository(
     private val onTrashStarted: (() -> Unit)? = null,
     private val trashGate: CompletableDeferred<Unit>? = null,
+    private val failIds: Set<DocumentId> = emptySet(),
   ) : FileStorageRepository {
     val trashedIds = mutableListOf<DocumentId>()
     val restoredIds = mutableListOf<DocumentId>()
@@ -790,6 +959,9 @@ class CleanupViewModelTest {
     override suspend fun trashDocument(id: DocumentId, nowEpochMillis: Long): TrashedDocument {
       onTrashStarted?.invoke()
       trashGate?.await()
+      if (id in failIds) {
+        throw IOException("Simulated failure for ${id.relativePath}")
+      }
       trashedIds.add(id)
       return TrashedDocument(
         id = id,
