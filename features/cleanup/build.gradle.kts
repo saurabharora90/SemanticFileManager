@@ -35,6 +35,7 @@ dependencies {
   implementation(libs.metrox.viewmodel)
   implementation(libs.metrox.viewmodel.compose)
 
+  testImplementation(project(":libs:testing:fakes"))
   testImplementation(project(":libs:testing:screenshot"))
   testImplementation(libs.bundles.common.test)
   testImplementation(libs.robolectric)

@@ -167,15 +167,19 @@ class CleanupViewModel internal constructor(
 
   private fun refreshLargeFiles() {
     viewModelScope.launch {
-      val now = clockMillis()
-      val large = cleanupRepository.findLargeAndStaleFiles(nowEpochMillis = now)
-      latestLargeFiles = large
-      val validLargeIds = large.map { it.id }.toSet()
-      largeFileSelections = largeFileSelections.intersect(validLargeIds)
-      largeFilesLoaded = true
-      pruneOptimisticallyTrashedIds()
-      rebuildAndPublishState(nowEpochMillis = now)
+      refreshLargeFilesInternal()
     }
+  }
+
+  private suspend fun refreshLargeFilesInternal() {
+    val now = clockMillis()
+    val large = cleanupRepository.findLargeAndStaleFiles(nowEpochMillis = now)
+    latestLargeFiles = large
+    val validLargeIds = large.map { it.id }.toSet()
+    largeFileSelections = largeFileSelections.intersect(validLargeIds)
+    largeFilesLoaded = true
+    pruneOptimisticallyTrashedIds()
+    rebuildAndPublishState(nowEpochMillis = now)
   }
 
   private fun pruneOptimisticallyTrashedIds() {
@@ -248,23 +252,24 @@ class CleanupViewModel internal constructor(
     }
     publishedGeneration = generation
     publishedInsightsLoaded = publishedInsightsLoaded || currentInsightsLoaded
-    _uiState.update { state ->
-      val nextFilter = when {
-        focusedFilter != null -> {
-          userSelectedFilter = true
-          focusedFilter
-        }
-        nextAvailableFilters.isEmpty() -> {
-          userSelectedFilter = false
-          CleanupFilter.Duplicates
-        }
-        state.activeFilter !in nextAvailableFilters -> {
-          userSelectedFilter = false
-          nextAvailableFilters.first()
-        }
-        !userSelectedFilter -> nextAvailableFilters.first()
-        else -> state.activeFilter
+    val previousFilter = _uiState.value.activeFilter
+    val nextFilter = when {
+      focusedFilter != null -> {
+        userSelectedFilter = true
+        focusedFilter
       }
+      nextAvailableFilters.isEmpty() -> {
+        userSelectedFilter = false
+        CleanupFilter.Duplicates
+      }
+      previousFilter !in nextAvailableFilters -> {
+        userSelectedFilter = false
+        nextAvailableFilters.first()
+      }
+      !userSelectedFilter -> nextAvailableFilters.first()
+      else -> previousFilter
+    }
+    _uiState.update { state ->
       val nextState = state.copy(
         loaded = isLoaded,
         activeFilter = nextFilter,
@@ -386,13 +391,11 @@ class CleanupViewModel internal constructor(
     if (pendingFocusFilterReset && hasCurrentPublishedInsights) {
       pendingFocusFilterReset = false
     }
+    if (focusedFilter != null) {
+      userSelectedFilter = true
+    }
     _uiState.update { state ->
-      val nextFilter = if (focusedFilter != null) {
-        userSelectedFilter = true
-        focusedFilter
-      } else {
-        state.activeFilter
-      }
+      val nextFilter = focusedFilter ?: state.activeFilter
       state.copy(
         focusInsightId = insightId,
         activeFilter = nextFilter,
@@ -597,49 +600,52 @@ class CleanupViewModel internal constructor(
     if (distinctIds.isEmpty()) return
     val targetIdSet = distinctIds.toSet()
     val opId = mutationOpIds.getAndIncrement()
-    val previouslyTrashed = optimisticallyTrashedIds
     val now = clockMillis()
 
     pendingTrashOps[opId] = targetIdSet
     optimisticallyTrashedIds = optimisticallyTrashedIds + targetIdSet
+    val hadPendingRebuild = publishedGeneration != rebuildGeneration
+    val optimisticGeneration = ++rebuildGeneration
 
     // Apply optimistic removal immediately so taps feel instant with no dimmed freeze.
-    _uiState.update { state ->
-      val nextGroups = state.duplicateGroups.mapNotNull { group ->
-        val remaining = group.members.filterNot { it.documentId in targetIdSet }
-        when {
-          remaining.size == group.members.size -> group
-          remaining.size < 2 -> null
-          else -> {
-            val promotedMembers = if (remaining.none { it.isSuggestedKeep }) {
-              remaining.mapIndexed { idx, member ->
-                if (idx == 0) member.copy(isSuggestedKeep = true) else member
-              }
-            } else {
-              remaining
+    val previousState = _uiState.value
+    val nextGroups = previousState.duplicateGroups.mapNotNull { group ->
+      val remaining = group.members.filterNot { it.documentId in targetIdSet }
+      when {
+        remaining.size == group.members.size -> group
+        remaining.size < 2 -> null
+        else -> {
+          val promotedMembers = if (remaining.none { it.isSuggestedKeep }) {
+            remaining.mapIndexed { idx, member ->
+              if (idx == 0) member.copy(isSuggestedKeep = true) else member
             }
-            val relativePaths = promotedMembers.map { it.documentId.relativePath }
-            group.copy(
-              title = formatDuplicateGroupTitle(group.kind, promotedMembers.size),
-              rationale = formatDuplicateGroupRationale(group.kind, relativePaths),
-              members = promotedMembers,
-            )
+          } else {
+            remaining
           }
+          val relativePaths = promotedMembers.map { it.documentId.relativePath }
+          group.copy(
+            title = formatDuplicateGroupTitle(group.kind, promotedMembers.size),
+            rationale = formatDuplicateGroupRationale(group.kind, relativePaths),
+            members = promotedMembers,
+          )
         }
       }
-      val nextLarge = state.largeFiles.filterNot { it.documentId in targetIdSet }
-      val nextAvailableFilters = computeAvailableCleanupFilters(nextGroups, nextLarge)
-      val nextFilter = when {
-        nextAvailableFilters.isEmpty() -> {
-          userSelectedFilter = false
-          CleanupFilter.Duplicates
-        }
-        state.activeFilter !in nextAvailableFilters -> {
-          userSelectedFilter = false
-          nextAvailableFilters.first()
-        }
-        else -> state.activeFilter
+    }
+    val nextLarge = previousState.largeFiles.filterNot { it.documentId in targetIdSet }
+    val nextAvailableFilters = computeAvailableCleanupFilters(nextGroups, nextLarge)
+    val nextFilter = when {
+      nextAvailableFilters.isEmpty() -> {
+        userSelectedFilter = false
+        CleanupFilter.Duplicates
       }
+      previousState.activeFilter !in nextAvailableFilters -> {
+        userSelectedFilter = false
+        nextAvailableFilters.first()
+      }
+      else -> previousState.activeFilter
+    }
+    publishedGeneration = optimisticGeneration
+    _uiState.update { state ->
       val nextState = state.copy(
         activeFilter = nextFilter,
         duplicateGroups = nextGroups,
@@ -651,15 +657,33 @@ class CleanupViewModel internal constructor(
         nextState
       }
     }
+    if (hadPendingRebuild) {
+      viewModelScope.launch { rebuildAndPublishState() }
+    }
 
     viewModelScope.launch {
       val outcome = try {
         appScope.async {
           val batch = trashDocumentIds(distinctIds, now)
           val resolvedInsights = mutableListOf<InsightId>()
-          val combinedTrashed = previouslyTrashed + batch.trashedIds
+          val verifiedTrashed = if (groupResolutionTargets.isEmpty()) {
+            batch.trashedIds
+          } else {
+            val diskTrashedIds = try {
+              fileStorage.listTrashedDocuments().mapTo(HashSet()) { it.id }
+            } catch (ce: CancellationException) {
+              throw ce
+            } catch (e: IOException) {
+              logcat(LOG_TAG, LogPriority.WARN) { "Could not read trashed list: ${e.asLog()}" }
+              emptySet()
+            } catch (e: SecurityException) {
+              logcat(LOG_TAG, LogPriority.WARN) { "Trash list denied: ${e.asLog()}" }
+              emptySet()
+            }
+            diskTrashedIds + batch.trashedIds
+          }
           for ((insightId, allMembers) in groupResolutionTargets) {
-            val remainingCount = (allMembers - combinedTrashed).size
+            val remainingCount = (allMembers - verifiedTrashed).size
             if (allMembers.size >= 2 && remainingCount <= 1) {
               insightRepository.updateStatus(insightId, InsightStatus.DONE)
               resolvedInsights.add(insightId)
@@ -753,21 +777,30 @@ class CleanupViewModel internal constructor(
             logcat(LOG_TAG, LogPriority.WARN) { "Restore denied for ${id.relativePath}: ${e.asLog()}" }
           }
         }
-        for (insightId in resolvedInsightIds) {
-          insightRepository.updateStatus(insightId, InsightStatus.SEEN)
-        }
         if (restored.isNotEmpty()) {
+          for (insightId in resolvedInsightIds) {
+            insightRepository.updateStatus(insightId, InsightStatus.SEEN)
+          }
           indexSyncTrigger.requestImmediateSync()
         }
         logcat(LOG_TAG, LogPriority.INFO) {
-          "Undid cleanup trash: restored=${restored.size}, reopenedInsights=${resolvedInsightIds.size}"
+          "Undid cleanup trash: restored=${restored.size}, " +
+            "reopenedInsights=${if (restored.isNotEmpty()) resolvedInsightIds.size else 0}"
         }
         restored
       }.await()
+      if (restoredIds.isEmpty()) {
+        showMessage("Could not restore files from Trash.")
+        return@launch
+      }
       optimisticallyTrashedIds = optimisticallyTrashedIds - restoredIds
-      rebuildAndPublishState()
-      refreshLargeFiles()
-      showMessage("Restored files from Trash")
+      refreshLargeFilesInternal()
+      val message = if (restoredIds.size < trashedItems.size) {
+        "Restored ${restoredIds.size} of ${trashedItems.size} files from Trash"
+      } else {
+        "Restored files from Trash"
+      }
+      showMessage(message)
     }
   }
 

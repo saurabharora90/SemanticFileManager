@@ -9,10 +9,14 @@ import dev.bongballe.data.llm.DocumentAskRepository
 import dev.bongballe.data.preferences.UserPreferencesRepository
 import dev.bongballe.libs.base.DispatcherType
 import dev.bongballe.libs.base.deriveSourceLabel
+import dev.bongballe.libs.base.formatByteSize
 import dev.bongballe.libs.base.qualifier.WithDispatcherType
 import dev.bongballe.libs.base.qualifier.WithScope
+import dev.bongballe.libs.design.FileVisualKind
+import dev.bongballe.libs.design.SfmImageViewerItem
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
+import dev.bongballe.libs.model.DocumentType
 import dev.bongballe.libs.model.LlmAvailability
 import dev.bongballe.libs.model.SearchHit
 import dev.zacsweers.metro.AppScope
@@ -113,6 +117,7 @@ class SearchViewModel internal constructor(
           lastCompletedQuery = null
           _uiState.update {
             it.copy(
+              resultsQuery = "",
               isSearching = false,
               contentHits = emptyList(),
               instantHits = emptyList(),
@@ -128,7 +133,8 @@ class SearchViewModel internal constructor(
         val instantModels = instantDocs.map(::toInstantItem)
         _uiState.update { state ->
           if (state.trimmedQuery == trimmed && state.scopedDossierId == dossierId) {
-            state.copy(instantHits = instantModels)
+            val existingContentIds = state.contentHits.mapTo(HashSet(state.contentHits.size)) { it.documentId }
+            state.copy(instantHits = instantModels.filter { it.documentId !in existingContentIds })
           } else {
             state
           }
@@ -158,6 +164,7 @@ class SearchViewModel internal constructor(
         _uiState.update { state ->
           if (state.trimmedQuery == trimmed && state.scopedDossierId == dossierId) {
             state.copy(
+              resultsQuery = trimmed,
               isSearching = false,
               contentHits = contentModels,
               instantHits = dedupedInstant,
@@ -215,6 +222,7 @@ class SearchViewModel internal constructor(
     _uiState.update { state ->
       state.copy(
         query = request.initialQuery,
+        resultsQuery = "",
         queryRevision = state.queryRevision + 1L,
         scopedDossierId = request.dossierId,
         scopedDossierName = request.dossierName,
@@ -222,6 +230,7 @@ class SearchViewModel internal constructor(
         instantHits = emptyList(),
         isSearching = trimmedInitial.isNotEmpty(),
         askState = SearchAskUiState(),
+        imageViewer = null,
       )
     }
     refreshLlmAvailability()
@@ -379,11 +388,13 @@ class SearchViewModel internal constructor(
     _uiState.update {
       it.copy(
         query = "",
+        resultsQuery = "",
         queryRevision = it.queryRevision + 1L,
         isSearching = false,
         contentHits = emptyList(),
         instantHits = emptyList(),
         askState = SearchAskUiState(),
+        imageViewer = null,
       )
     }
     dispatchQuery(query = "", dossierId = dossierId, immediate = true)
@@ -398,10 +409,12 @@ class SearchViewModel internal constructor(
       it.copy(
         scopedDossierId = null,
         scopedDossierName = null,
+        resultsQuery = if (hasQuery) "" else it.resultsQuery,
         contentHits = if (hasQuery) emptyList() else it.contentHits,
         instantHits = if (hasQuery) emptyList() else it.instantHits,
         isSearching = hasQuery,
         askState = SearchAskUiState(),
+        imageViewer = null,
       )
     }
     if (hasQuery) {
@@ -414,6 +427,57 @@ class SearchViewModel internal constructor(
   }
 
   fun resolveFile(documentId: DocumentId): File = fileStorage.resolveFile(documentId)
+
+  fun tryOpenResultImage(documentId: DocumentId): Boolean {
+    val state = _uiState.value
+    val hitItem = state.contentHits.firstOrNull { it.documentId == documentId }
+      ?: state.instantHits.firstOrNull { it.documentId == documentId }
+    val viewerItem = if (hitItem != null) {
+      if (!FileVisualKind.isInlineImage(hitItem.displayName, hitItem.documentType)) return false
+      val subtitle = buildList {
+        hitItem.sizeBytes?.takeIf { it > 0L }?.let { add(formatByteSize(it)) }
+        if (hitItem.sourceLabel.isNotBlank()) add(hitItem.sourceLabel)
+      }.joinToString(" · ")
+      SfmImageViewerItem(
+        key = hitItem.documentId.relativePath,
+        file = hitItem.file ?: fileStorage.resolveFile(hitItem.documentId),
+        displayName = hitItem.displayName,
+        subtitle = subtitle,
+        lastModifiedEpochMillis = hitItem.lastModifiedEpochMillis ?: 0L,
+        sizeBytes = hitItem.sizeBytes ?: 0L,
+        isSelected = null,
+      )
+    } else {
+      val citation = state.askState.answer?.citations?.firstOrNull { it.documentId == documentId }
+        ?: state.askState.comparisonState.comparison?.citations?.firstOrNull { it.documentId == documentId }
+        ?: return false
+      if (!FileVisualKind.isInlineImage(citation.displayName, DocumentType.OTHER)) {
+        return false
+      }
+      SfmImageViewerItem(
+        key = citation.documentId.relativePath,
+        file = fileStorage.resolveFile(citation.documentId),
+        displayName = citation.displayName,
+        subtitle = deriveSourceLabel(citation.documentId.relativePath),
+        lastModifiedEpochMillis = 0L,
+        sizeBytes = 0L,
+        isSelected = null,
+      )
+    }
+    _uiState.update {
+      it.copy(
+        imageViewer = SearchImageViewerState(
+          items = listOf(viewerItem),
+          initialKey = viewerItem.key,
+        ),
+      )
+    }
+    return true
+  }
+
+  fun dismissImageViewer() {
+    _uiState.update { it.copy(imageViewer = null) }
+  }
 
   fun showMessage(text: String) {
     val event = SearchSnackbarEvent(id = snackbarIds.getAndIncrement(), text = text)

@@ -1,12 +1,6 @@
 package dev.bongballe.features.search
 
 import com.google.common.truth.Truth.assertThat
-import dev.bongballe.data.files.FileStorageRepository
-import dev.bongballe.data.files.ImageFingerprint
-import dev.bongballe.data.index.DocumentCatalogRepository
-import dev.bongballe.data.index.SearchRepository
-import dev.bongballe.data.llm.DocumentAskRepository
-import dev.bongballe.data.preferences.UserPreferencesRepository
 import dev.bongballe.libs.model.AskAnswer
 import dev.bongballe.libs.model.Citation
 import dev.bongballe.libs.model.DocumentComparison
@@ -18,14 +12,14 @@ import dev.bongballe.libs.model.SearchDiscoverySnapshot
 import dev.bongballe.libs.model.SearchHit
 import dev.bongballe.libs.model.SearchSuggestion
 import dev.bongballe.libs.model.SearchSuggestionSource
-import dev.bongballe.libs.model.TrashedDocument
-import dev.bongballe.libs.model.UserPreferences
-import java.io.File
+import dev.bongballe.libs.testing.fakes.FakeDocumentAskRepository
+import dev.bongballe.libs.testing.fakes.FakeDocumentCatalogRepository
+import dev.bongballe.libs.testing.fakes.FakeFileStorageRepository
+import dev.bongballe.libs.testing.fakes.FakeSearchRepository
+import dev.bongballe.libs.testing.fakes.FakeUserPreferencesRepository
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -41,10 +35,10 @@ class SearchViewModelTest {
 
   private val dispatcher = StandardTestDispatcher()
   private lateinit var appScope: TestScope
-  private lateinit var searchRepo: FakeSearchRepository
+  private lateinit var searchRepo: TestSearchRepository
   private lateinit var catalogRepo: FakeDocumentCatalogRepository
-  private lateinit var askRepo: FakeDocumentAskRepository
-  private lateinit var prefsRepo: FakeUserPreferencesRepository
+  private lateinit var askRepo: TestAskRepository
+  private lateinit var prefsRepo: TestPreferencesRepository
   private lateinit var viewModel: SearchViewModel
 
   private val pdfId = DocumentId("Documents/espresso-manual.pdf")
@@ -55,7 +49,7 @@ class SearchViewModelTest {
   fun setUp() {
     Dispatchers.setMain(dispatcher)
     appScope = TestScope(dispatcher)
-    searchRepo = FakeSearchRepository(
+    searchRepo = TestSearchRepository(
       discoveryInitial = SearchDiscoverySnapshot(
         searchableDocumentCount = 12,
         searchableImageCount = 8,
@@ -97,8 +91,8 @@ class SearchViewModelTest {
         imgId to metadata(imgId, "espresso-receipt.jpg", DocumentType.IMAGE, 620L),
       ),
     )
-    askRepo = FakeDocumentAskRepository()
-    prefsRepo = FakeUserPreferencesRepository()
+    askRepo = TestAskRepository()
+    prefsRepo = TestPreferencesRepository()
     viewModel = SearchViewModel(
       searchRepository = searchRepo,
       documentCatalogRepository = catalogRepo,
@@ -307,7 +301,7 @@ class SearchViewModelTest {
         documentType = DocumentType.PDF,
       ),
     )
-    val customSearch = FakeSearchRepository(
+    val customSearch = TestSearchRepository(
       discoveryInitial = SearchDiscoverySnapshot(),
       instantByQuery = emptyMap(),
       hitsByQuery = mapOf(nlQuestion to hits),
@@ -448,6 +442,102 @@ class SearchViewModelTest {
     assertThat(viewModel.uiState.value.askState.comparisonState.comparison).isNull()
   }
 
+  @Test
+  fun debounce_excludesExistingContentHitsFromInstantHitsAndDefersResultsQuery() = runTest(dispatcher) {
+    val firstDocs = listOf(metadata(pdfId, "espresso-manual.pdf", DocumentType.PDF, 3_200L))
+    val firstHits = listOf(
+      SearchHit(
+        documentId = pdfId,
+        displayName = "espresso-manual.pdf",
+        pageNumber = 4,
+        snippet = "24-month limited warranty.",
+        score = 0.9f,
+        documentType = DocumentType.PDF,
+      ),
+    )
+    val customSearch = TestSearchRepository(
+      discoveryInitial = SearchDiscoverySnapshot(),
+      instantByQuery = mapOf(
+        "es" to firstDocs,
+        "esp" to firstDocs + metadata(filenameOnlyId, "espresso-notes.txt", DocumentType.TEXT, 512L),
+      ),
+      hitsByQuery = mapOf(
+        "es" to firstHits,
+        "esp" to listOf(
+          SearchHit(
+            documentId = imgId,
+            displayName = "espresso-receipt.jpg",
+            pageNumber = 1,
+            snippet = "Receipt.",
+            score = 0.8f,
+            documentType = DocumentType.IMAGE,
+          ),
+        ),
+      ),
+    )
+    val vm = SearchViewModel(
+      searchRepository = customSearch,
+      documentCatalogRepository = catalogRepo,
+      documentAskRepository = askRepo,
+      fileStorage = FakeFileStorageRepository(),
+      userPreferencesRepository = prefsRepo,
+      appScope = appScope,
+      ioDispatcher = dispatcher,
+      debounceMillis = 150L,
+      autoLoad = true,
+    )
+
+    vm.onQueryChange("es")
+    advanceUntilIdle()
+    assertThat(vm.uiState.value.contentHits.map { it.documentId }).containsExactly(pdfId)
+    assertThat(vm.uiState.value.resultsQuery).isEqualTo("es")
+
+    vm.onQueryChange("esp")
+    dispatcher.scheduler.runCurrent()
+    // During debounce window, stale content hit pdfId must not duplicate in instantHits and resultsQuery stays "es".
+    assertThat(vm.uiState.value.instantHits.map { it.documentId }).containsExactly(filenameOnlyId)
+    assertThat(vm.uiState.value.resultsQuery).isEqualTo("es")
+
+    dispatcher.scheduler.advanceTimeBy(150L)
+    advanceUntilIdle()
+    assertThat(vm.uiState.value.contentHits.map { it.documentId }).containsExactly(imgId)
+    assertThat(vm.uiState.value.resultsQuery).isEqualTo("esp")
+  }
+
+  @Test
+  fun imageViewer_opensResultAndCitationImagesRejectsPdfAndClearsOnDismissOrClear() = runTest(dispatcher) {
+    val citationImgId = DocumentId("DCIM/citation_photo.png")
+    askRepo.availability = LlmAvailability.Ready("gemini-nano")
+    askRepo.deferredAnswer = CompletableDeferred(
+      AskAnswer(
+        answer = "See photo [1].",
+        citations = listOf(Citation(1, citationImgId, "citation_photo.png", pageNumber = 1, excerpt = "photo")),
+        isGrounded = true,
+      ),
+    )
+    viewModel.applyLaunchRequest(SearchLaunchRequest(id = 20L, initialQuery = "espresso"))
+    advanceUntilIdle()
+
+    assertThat(viewModel.tryOpenResultImage(pdfId)).isFalse()
+    assertThat(viewModel.uiState.value.imageViewer).isNull()
+
+    assertThat(viewModel.tryOpenResultImage(imgId)).isTrue()
+    val viewer = checkNotNull(viewModel.uiState.value.imageViewer)
+    assertThat(viewer.items.single().displayName).isEqualTo("espresso-receipt.jpg")
+    assertThat(viewer.items.single().subtitle).contains("Screenshots")
+
+    viewModel.dismissImageViewer()
+    assertThat(viewModel.uiState.value.imageViewer).isNull()
+
+    viewModel.askOnDevice()
+    advanceUntilIdle()
+    assertThat(viewModel.tryOpenResultImage(citationImgId)).isTrue()
+    assertThat(viewModel.uiState.value.imageViewer?.items?.single()?.displayName).isEqualTo("citation_photo.png")
+
+    viewModel.clearQuery()
+    assertThat(viewModel.uiState.value.imageViewer).isNull()
+  }
+
   private fun metadata(id: DocumentId, name: String, type: DocumentType, sizeBytes: Long) =
     DocumentMetadata(
       id = id,
@@ -457,12 +547,11 @@ class SearchViewModelTest {
       lastModifiedEpochMillis = 1_700_000_000_000L,
     )
 
-  private class FakeSearchRepository(
+  private class TestSearchRepository(
     discoveryInitial: SearchDiscoverySnapshot,
     private val instantByQuery: Map<String, List<DocumentMetadata>>,
     private val hitsByQuery: Map<String, List<SearchHit>>,
-  ) : SearchRepository {
-    val discoveryFlow = MutableStateFlow(discoveryInitial)
+  ) : FakeSearchRepository(initialDiscovery = discoveryInitial) {
     val searchQueries = mutableListOf<String>()
     var lastInstantDossierId: String? = "unset"
     var lastSearchDossierId: String? = "unset"
@@ -486,78 +575,34 @@ class SearchViewModelTest {
       searchQueries.add(query)
       return hitsByQuery[query].orEmpty().take(limit)
     }
-
-    override fun observeSearchDiscovery(maxSuggestions: Int): Flow<SearchDiscoverySnapshot> = discoveryFlow
   }
 
-  private class FakeDocumentCatalogRepository(private val byId: Map<DocumentId, DocumentMetadata>) :
-    DocumentCatalogRepository {
-    override suspend fun getMetadataByIds(ids: Set<DocumentId>): Map<DocumentId, DocumentMetadata> =
-      byId.filterKeys { it in ids }
-  }
-
-  private class FakeDocumentAskRepository : DocumentAskRepository {
-    var availability: LlmAvailability = LlmAvailability.Unavailable("Not ready")
+  private class TestAskRepository : FakeDocumentAskRepository() {
     var deferredAnswer: CompletableDeferred<AskAnswer>? = null
     var deferredComparison: CompletableDeferred<DocumentComparison>? = null
     var lastDossierId: String? = null
-    var askCalls: Int = 0
     var compareCalls: Int = 0
-    var availabilityCalls: Int = 0
+    val availabilityCalls: Int get() = checkAvailabilityCalls
 
-    override suspend fun checkAvailability(): LlmAvailability {
-      availabilityCalls++
-      return availability
-    }
-    override suspend fun prepareModel(): LlmAvailability = availability
     override suspend fun ask(question: String, dossierId: String?, maxContextChunks: Int): AskAnswer {
       askCalls++
       lastDossierId = dossierId
       return deferredAnswer?.await()
         ?: AskAnswer(answer = "Stub answer", citations = emptyList(), isGrounded = false)
     }
+
     override suspend fun compareVersions(previousId: DocumentId, latestId: DocumentId): DocumentComparison {
       compareCalls++
       return deferredComparison?.await() ?: error("No deferredComparison configured")
     }
-    override suspend fun suggestDossierLabel(documentTitles: List<String>, excerpts: List<String>): String? = null
   }
 
-  private class FakeUserPreferencesRepository : UserPreferencesRepository {
-    val state = MutableStateFlow(UserPreferences())
+  private class TestPreferencesRepository : FakeUserPreferencesRepository() {
     var firstSearchWrites: Int = 0
-    override val preferences: Flow<UserPreferences> = state
-    override suspend fun getPreferences(): UserPreferences = state.value
-    override suspend fun addExcludedDir(relativeDir: String) = Unit
-    override suspend fun removeExcludedDir(relativeDir: String) = Unit
-    override suspend fun setOcrEnabled(enabled: Boolean) = Unit
-    override suspend fun setSmartDossierLabelsEnabled(enabled: Boolean) = Unit
-    override suspend fun setDeadlineRemindersEnabled(enabled: Boolean) = Unit
-    override suspend fun setDuplicateAlertsEnabled(enabled: Boolean) = Unit
-    override suspend fun setWeeklyStorageDigestEnabled(enabled: Boolean) = Unit
-    override suspend fun setOnboardingCompleted(completed: Boolean) = Unit
-    override suspend fun setLastStorageDigestNotifiedEpochMillis(epochMillis: Long) = Unit
+
     override suspend fun setHasCompletedFirstSearch(completed: Boolean) {
       firstSearchWrites++
-      state.value = state.value.copy(hasCompletedFirstSearch = completed)
+      super.setHasCompletedFirstSearch(completed)
     }
-    override suspend fun setSearchNudgeDismissed(dismissed: Boolean) {
-      state.value = state.value.copy(searchNudgeDismissed = dismissed)
-    }
-  }
-
-  private class FakeFileStorageRepository : FileStorageRepository {
-    override suspend fun scanDocuments(excludedRelativeDirs: Set<String>): List<DocumentMetadata> = emptyList()
-    override fun resolveFile(id: DocumentId): File = File("/tmp", id.relativePath)
-    override suspend fun computeSha256(id: DocumentId): String = "0"
-    override suspend fun computeImageFingerprint(id: DocumentId): ImageFingerprint? = null
-    override suspend fun trashDocument(id: DocumentId, nowEpochMillis: Long): TrashedDocument = error("Unused")
-    override suspend fun restoreDocument(id: DocumentId): Boolean = false
-    override suspend fun listTrashedDocuments(): List<TrashedDocument> = emptyList()
-    override suspend fun purgeExpiredTrash(nowEpochMillis: Long, retentionMillis: Long): Int = 0
-    override suspend fun listDirectory(directory: File): List<File> = emptyList()
-    override suspend fun renameFile(file: File, newName: String): File? = file
-    override suspend fun moveFile(file: File, targetDirectory: File): File? = file
-    override suspend fun copyFile(file: File, targetDirectory: File): File? = file
   }
 }

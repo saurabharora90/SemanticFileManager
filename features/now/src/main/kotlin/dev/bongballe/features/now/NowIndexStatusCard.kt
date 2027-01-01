@@ -52,17 +52,12 @@ internal fun NowIndexStatusCard(
     targetValue = targetContainerColor,
     animationSpec = motion.defaultEffectsSpec(),
   )
-  val contentColorState = rememberLazyAnimatedColor(
-    targetValue = targetContentColor,
-    animationSpec = motion.defaultEffectsSpec(),
-  )
-  val contentColor = contentColorState.value
 
   Surface(
     modifier = modifier.fillMaxWidth(),
     shape = shape,
     color = Color.Transparent,
-    contentColor = contentColor,
+    contentColor = targetContentColor,
   ) {
     AnimatedContent(
       targetState = indexProgress,
@@ -98,8 +93,8 @@ internal fun NowIndexStatusCard(
             )
             LinearProgressIndicator(
               modifier = Modifier.fillMaxWidth(),
-              color = contentColor,
-              trackColor = contentColor.copy(alpha = 0.2f),
+              color = targetContentColor,
+              trackColor = targetContentColor.copy(alpha = 0.2f),
             )
           }
           is IndexProgress.Indexing -> {
@@ -122,8 +117,8 @@ internal fun NowIndexStatusCard(
             LinearProgressIndicator(
               progress = { animatedFraction },
               modifier = Modifier.fillMaxWidth(),
-              color = contentColor,
-              trackColor = contentColor.copy(alpha = 0.2f),
+              color = targetContentColor,
+              trackColor = targetContentColor.copy(alpha = 0.2f),
             )
           }
           is IndexProgress.Completed -> {
@@ -157,7 +152,7 @@ internal fun NowIndexStatusCard(
                 Spacer(modifier = Modifier.height(2.dp))
                 SfmOutlinedButton(
                   onClick = onScanPhotosNow,
-                  contentColor = contentColor,
+                  contentColor = targetContentColor,
                 ) {
                   Text(
                     text = "Scan photos now",

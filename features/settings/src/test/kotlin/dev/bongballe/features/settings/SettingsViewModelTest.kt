@@ -11,24 +11,18 @@ import dev.bongballe.data.embedding.EmbedderStatus
 import dev.bongballe.data.embedding.EmbeddingQuotaExceededException
 import dev.bongballe.data.embedding.EmbeddingTask
 import dev.bongballe.data.embedding.TextEmbedder
-import dev.bongballe.data.files.FileStorageRepository
-import dev.bongballe.data.files.ImageFingerprint
 import dev.bongballe.data.files.StorageRootProvider
-import dev.bongballe.data.index.DocumentIndexer
-import dev.bongballe.data.index.IndexSyncTrigger
-import dev.bongballe.data.llm.DocumentAskRepository
-import dev.bongballe.data.preferences.UserPreferencesRepository
 import dev.bongballe.libs.base.AppConfig
-import dev.bongballe.libs.model.AskAnswer
-import dev.bongballe.libs.model.DocumentComparison
-import dev.bongballe.libs.model.DocumentId
-import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.IndexProgress
 import dev.bongballe.libs.model.IndexStats
-import dev.bongballe.libs.model.IndexSyncMode
 import dev.bongballe.libs.model.LlmAvailability
-import dev.bongballe.libs.model.TrashedDocument
 import dev.bongballe.libs.model.UserPreferences
+import dev.bongballe.libs.testing.fakes.FakeAppConfig
+import dev.bongballe.libs.testing.fakes.FakeDocumentAskRepository
+import dev.bongballe.libs.testing.fakes.FakeDocumentIndexer
+import dev.bongballe.libs.testing.fakes.FakeFileStorageRepository
+import dev.bongballe.libs.testing.fakes.FakeIndexSyncTrigger
+import dev.bongballe.libs.testing.fakes.FakeUserPreferencesRepository
 import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.CompletableDeferred
@@ -37,10 +31,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -75,7 +65,7 @@ class SettingsViewModelTest {
   @Test
   fun prepareLocalModel_transitionsDownloadingToReadyAndShowsSnackbar() = runTest(testDispatcher) {
     val prepareGate = CompletableDeferred<LlmAvailability>()
-    val askRepo = FakeDocumentAskRepository(
+    val askRepo = TestDocumentAskRepository(
       availability = LlmAvailability.Downloadable,
       onPrepare = { prepareGate.await() },
     )
@@ -96,9 +86,9 @@ class SettingsViewModelTest {
 
   @Test
   fun togglesAndFolderExclusions_triggerExpectedSyncs() = runTest(testDispatcher) {
-    val prefs = FakeUserPreferencesRepository(UserPreferences(ocrEnabled = false))
-    val syncTrigger = RecordingIndexSyncTrigger()
-    val indexer = FakeDocumentIndexer(stats = SettingsTestFixtures.sampleStats)
+    val prefs = TestUserPreferencesRepository(UserPreferences(ocrEnabled = false))
+    val syncTrigger = FakeIndexSyncTrigger()
+    val indexer = TestDocumentIndexer(stats = SettingsTestFixtures.sampleStats)
     val vm = createViewModel(prefs = prefs, indexer = indexer, syncTrigger = syncTrigger)
 
     advanceUntilIdle()
@@ -111,12 +101,12 @@ class SettingsViewModelTest {
     vm.setOcrEnabled(true)
     advanceUntilIdle()
     assertThat(prefs.state.value.ocrEnabled).isTrue()
-    assertThat(syncTrigger.immediateSyncCount).isEqualTo(1)
+    assertThat(syncTrigger.immediateSyncRequests).isEqualTo(1)
 
     vm.setOcrEnabled(false)
     advanceUntilIdle()
     assertThat(prefs.state.value.ocrEnabled).isFalse()
-    assertThat(syncTrigger.immediateSyncCount).isEqualTo(1)
+    assertThat(syncTrigger.immediateSyncRequests).isEqualTo(1)
 
     vm.setSmartDossierLabelsEnabled(false)
     vm.setDeadlineRemindersEnabled(false)
@@ -131,15 +121,15 @@ class SettingsViewModelTest {
     vm.addExcludedFolder("DCIM/Private")
     advanceUntilIdle()
     assertThat(prefs.state.value.excludedRelativeDirs).containsExactly("DCIM/Private")
-    assertThat(syncTrigger.immediateSyncCount).isEqualTo(2)
+    assertThat(syncTrigger.immediateSyncRequests).isEqualTo(2)
 
     vm.removeExcludedFolder("DCIM/Private")
     advanceUntilIdle()
     assertThat(prefs.state.value.excludedRelativeDirs).isEmpty()
-    assertThat(syncTrigger.immediateSyncCount).isEqualTo(3)
+    assertThat(syncTrigger.immediateSyncRequests).isEqualTo(3)
 
     vm.scanAllFilesNow()
-    assertThat(syncTrigger.fullSyncCount).isEqualTo(1)
+    assertThat(syncTrigger.fullSyncRequests).isEqualTo(1)
   }
 
   @Test
@@ -155,7 +145,7 @@ class SettingsViewModelTest {
     val workInvoices = File(work, "Invoices").apply { mkdirs() }
     File(tempRoot, "Documents").apply { mkdirs() }
 
-    val prefs = FakeUserPreferencesRepository(UserPreferences(excludedRelativeDirs = setOf("DCIM/Work")))
+    val prefs = TestUserPreferencesRepository(UserPreferences(excludedRelativeDirs = setOf("DCIM/Work")))
     val vm = createViewModel(prefs = prefs)
     advanceUntilIdle()
 
@@ -209,7 +199,7 @@ class SettingsViewModelTest {
     val listGate = CompletableDeferred<Unit>()
     val listStarted = CompletableDeferred<Unit>()
     val vm = createViewModel(
-      fileStorage = FakeFileStorageRepository(
+      fileStorage = TestFileStorageRepository(
         onListDirectory = {
           listStarted.complete(Unit)
           listGate.await()
@@ -232,17 +222,17 @@ class SettingsViewModelTest {
 
   @Test
   fun progressTransition_completedToCompletedRefreshesStats() = runTest(testDispatcher) {
-    val indexer = FakeDocumentIndexer(stats = IndexStats(totalDocumentCount = 10))
+    val indexer = TestDocumentIndexer(stats = IndexStats(totalDocumentCount = 10))
     val vm = createViewModel(indexer = indexer)
     advanceUntilIdle()
     assertThat(indexer.getStatsCalls).isEqualTo(1)
 
-    indexer.emitProgress(IndexProgress.Completed(indexedCount = 1, skippedCount = 9, removedCount = 0))
+    indexer.mutableProgress.value = IndexProgress.Completed(indexedCount = 1, skippedCount = 9, removedCount = 0)
     advanceUntilIdle()
     assertThat(indexer.getStatsCalls).isEqualTo(2)
 
     // Conflated transition directly from Completed -> Completed still refreshes stats.
-    indexer.emitProgress(IndexProgress.Completed(indexedCount = 2, skippedCount = 9, removedCount = 0))
+    indexer.mutableProgress.value = IndexProgress.Completed(indexedCount = 2, skippedCount = 9, removedCount = 0)
     advanceUntilIdle()
     assertThat(indexer.getStatsCalls).isEqualTo(3)
   }
@@ -252,11 +242,11 @@ class SettingsViewModelTest {
     runBlocking {
       val gate = CompletableDeferred<Unit>()
       val started = CompletableDeferred<Unit>()
-      val prefs = FakeUserPreferencesRepository(
+      val prefs = TestUserPreferencesRepository(
         writeStarted = started,
         writeGate = gate,
       )
-      val syncTrigger = RecordingIndexSyncTrigger()
+      val syncTrigger = FakeIndexSyncTrigger()
       val store = ViewModelStore()
       val factory = viewModelFactory {
         initializer { createViewModel(prefs = prefs, syncTrigger = syncTrigger) }
@@ -273,7 +263,7 @@ class SettingsViewModelTest {
       testScheduler.advanceUntilIdle()
 
       assertThat(prefs.state.value.excludedRelativeDirs).containsExactly("Documents/Private")
-      assertThat(syncTrigger.immediateSyncCount).isEqualTo(1)
+      assertThat(syncTrigger.immediateSyncRequests).isEqualTo(1)
     }
   }
 
@@ -318,11 +308,55 @@ class SettingsViewModelTest {
   }
 
   @Test
+  fun openLocalAiModelSheet_duringPrepareLocalModel_preservesPreparationAndResetsFlagOnCompletionOrFailure() =
+    runTest(testDispatcher) {
+      val prepareGate = CompletableDeferred<LlmAvailability>()
+      val askRepo = TestDocumentAskRepository(
+        availability = LlmAvailability.Downloadable,
+        onPrepare = { prepareGate.await() },
+      )
+      val vm = createViewModel(askRepo = askRepo)
+      advanceUntilIdle()
+
+      vm.prepareLocalModel()
+      testScheduler.runCurrent()
+      assertThat(vm.uiState.value.isPreparingLocalModel).isTrue()
+      assertThat(vm.uiState.value.localModel.availability).isEqualTo(LlmAvailability.Downloading)
+
+      vm.openLocalAiModelSheet()
+      testScheduler.runCurrent()
+      assertThat(vm.uiState.value.activeSheet).isEqualTo(SettingsSheet.LocalAiModel)
+      assertThat(vm.uiState.value.isPreparingLocalModel).isTrue()
+      assertThat(vm.uiState.value.localModel.availability).isEqualTo(LlmAvailability.Downloading)
+
+      prepareGate.complete(LlmAvailability.Ready("Gemini Nano"))
+      advanceUntilIdle()
+      assertThat(vm.uiState.value.isPreparingLocalModel).isFalse()
+      assertThat(vm.uiState.value.localModel.availability).isEqualTo(LlmAvailability.Ready("Gemini Nano"))
+
+      // Failure also clears isPreparingLocalModel via finally.
+      val failingGate = CompletableDeferred<LlmAvailability>()
+      val failingAskRepo = TestDocumentAskRepository(
+        availability = LlmAvailability.Downloadable,
+        onPrepare = { failingGate.await() },
+      )
+      val failingVm = createViewModel(askRepo = failingAskRepo)
+      advanceUntilIdle()
+      failingVm.prepareLocalModel()
+      testScheduler.runCurrent()
+      assertThat(failingVm.uiState.value.isPreparingLocalModel).isTrue()
+
+      failingGate.cancel()
+      advanceUntilIdle()
+      assertThat(failingVm.uiState.value.isPreparingLocalModel).isFalse()
+    }
+
+  @Test
   fun confirmWipeIndex_survivesViewModelStoreClear() {
     runBlocking {
       val gate = CompletableDeferred<Unit>()
       val started = CompletableDeferred<Unit>()
-      val indexer = FakeDocumentIndexer(
+      val indexer = TestDocumentIndexer(
         wipeStarted = started,
         wipeGate = gate,
       )
@@ -341,14 +375,14 @@ class SettingsViewModelTest {
       gate.complete(Unit)
       testScheduler.advanceUntilIdle()
 
-      assertThat(indexer.wipeCount).isEqualTo(1)
+      assertThat(indexer.wipeCalls).isEqualTo(1)
     }
   }
 
   @Test
   fun debugVersionLabel_exposedOnlyWhenDebugToolsEnabled() {
     val debugVm = createViewModel(
-      appConfig = FakeAppConfig(isDebug = true, versionName = "0.2.3", versionCode = 7),
+      appConfig = FakeAppConfig(isDebug = true, buildType = "debug", versionName = "0.2.3", versionCode = 7),
     )
     val internalVm = createViewModel(
       appConfig = FakeAppConfig(
@@ -360,7 +394,7 @@ class SettingsViewModelTest {
       ),
     )
     val releaseVm = createViewModel(
-      appConfig = FakeAppConfig(isDebug = false, versionName = "0.2.3", versionCode = 7),
+      appConfig = FakeAppConfig(isDebug = false, buildType = "release", versionName = "0.2.3", versionCode = 7),
     )
 
     val debugLabel = debugVm.uiState.value.debugVersionLabel
@@ -374,13 +408,16 @@ class SettingsViewModelTest {
     get() = testDispatcher.scheduler
 
   private fun createViewModel(
-    prefs: FakeUserPreferencesRepository = FakeUserPreferencesRepository(),
-    indexer: FakeDocumentIndexer = FakeDocumentIndexer(),
-    syncTrigger: RecordingIndexSyncTrigger = RecordingIndexSyncTrigger(),
-    askRepo: FakeDocumentAskRepository = FakeDocumentAskRepository(),
-    fileStorage: FakeFileStorageRepository = FakeFileStorageRepository(),
+    prefs: TestUserPreferencesRepository = TestUserPreferencesRepository(),
+    indexer: TestDocumentIndexer = TestDocumentIndexer(),
+    syncTrigger: FakeIndexSyncTrigger = FakeIndexSyncTrigger(),
+    askRepo: TestDocumentAskRepository = TestDocumentAskRepository(),
+    fileStorage: TestFileStorageRepository = TestFileStorageRepository(),
     textEmbedder: FakeTextEmbedder = FakeTextEmbedder(),
-    appConfig: AppConfig = FakeAppConfig(),
+    appConfig: AppConfig = FakeAppConfig(
+      applicationId = "dev.bongballe.semanticfilemanager.dev",
+      versionName = "0.1.0",
+    ),
   ): SettingsViewModel = SettingsViewModel(
     userPreferencesRepository = prefs,
     documentIndexer = indexer,
@@ -398,139 +435,42 @@ class SettingsViewModelTest {
     autoLoad = true,
   )
 
-  private data class FakeAppConfig(
-    override val isDebug: Boolean = true,
-    override val isDebugToolsEnabled: Boolean = isDebug,
-    override val applicationId: String = "dev.bongballe.semanticfilemanager.dev",
-    override val buildType: String = if (isDebug) "debug" else "release",
-    override val versionName: String = "0.1.0",
-    override val versionCode: Int = 1,
-  ) : AppConfig
-
-  private class FakeUserPreferencesRepository(
+  private class TestUserPreferencesRepository(
     initial: UserPreferences = UserPreferences(),
     private val writeStarted: CompletableDeferred<Unit>? = null,
     private val writeGate: CompletableDeferred<Unit>? = null,
-  ) : UserPreferencesRepository {
-    val state = MutableStateFlow(initial)
-    override val preferences: Flow<UserPreferences> = state
-
-    override suspend fun getPreferences(): UserPreferences = state.value
-
+  ) : FakeUserPreferencesRepository(initial) {
     override suspend fun addExcludedDir(relativeDir: String) {
       writeStarted?.complete(Unit)
       writeGate?.await()
-      state.update { it.copy(excludedRelativeDirs = it.excludedRelativeDirs + relativeDir) }
-    }
-
-    override suspend fun removeExcludedDir(relativeDir: String) {
-      state.update { it.copy(excludedRelativeDirs = it.excludedRelativeDirs - relativeDir) }
-    }
-
-    override suspend fun setOcrEnabled(enabled: Boolean) {
-      state.update { it.copy(ocrEnabled = enabled) }
-    }
-
-    override suspend fun setSmartDossierLabelsEnabled(enabled: Boolean) {
-      state.update { it.copy(smartDossierLabelsEnabled = enabled) }
-    }
-
-    override suspend fun setDeadlineRemindersEnabled(enabled: Boolean) {
-      state.update { it.copy(deadlineRemindersEnabled = enabled) }
-    }
-
-    override suspend fun setDuplicateAlertsEnabled(enabled: Boolean) {
-      state.update { it.copy(duplicateAlertsEnabled = enabled) }
-    }
-
-    override suspend fun setWeeklyStorageDigestEnabled(enabled: Boolean) {
-      state.update { it.copy(weeklyStorageDigestEnabled = enabled) }
-    }
-
-    override suspend fun setOnboardingCompleted(completed: Boolean) {
-      state.update { it.copy(onboardingCompleted = completed) }
-    }
-
-    override suspend fun setLastStorageDigestNotifiedEpochMillis(epochMillis: Long) {
-      state.update { it.copy(lastStorageDigestNotifiedEpochMillis = epochMillis) }
-    }
-
-    override suspend fun setHasCompletedFirstSearch(completed: Boolean) {
-      state.update { it.copy(hasCompletedFirstSearch = completed) }
-    }
-
-    override suspend fun setSearchNudgeDismissed(dismissed: Boolean) {
-      state.update { it.copy(searchNudgeDismissed = dismissed) }
+      super.addExcludedDir(relativeDir)
     }
   }
 
-  private class FakeDocumentIndexer(
-    private val stats: IndexStats = IndexStats(),
+  private class TestDocumentIndexer(
+    stats: IndexStats = IndexStats(),
     private val wipeStarted: CompletableDeferred<Unit>? = null,
     private val wipeGate: CompletableDeferred<Unit>? = null,
-  ) : DocumentIndexer {
-    var wipeCount = 0
+  ) : FakeDocumentIndexer(stats = stats) {
     var getStatsCalls = 0
-    private val _progress = MutableStateFlow<IndexProgress>(IndexProgress.Idle)
-    override val progress: StateFlow<IndexProgress> = _progress
-
-    fun emitProgress(next: IndexProgress) {
-      _progress.value = next
-    }
-
-    override suspend fun sync(
-      excludedRelativeDirs: Set<String>,
-      nowEpochMillis: Long,
-      syncMode: IndexSyncMode,
-      ocrEnabled: Boolean,
-      preferencesProvider: (suspend () -> UserPreferences)?,
-      clockMillis: (() -> Long)?,
-      onProgress: (IndexProgress) -> Unit,
-    ): IndexProgress.Completed = IndexProgress.Completed(0, 0, 0)
 
     override suspend fun getStats(): IndexStats {
       getStatsCalls++
-      return stats
+      return super.getStats()
     }
 
     override suspend fun wipeIndex() {
       wipeStarted?.complete(Unit)
       wipeGate?.await()
-      wipeCount++
+      super.wipeIndex()
     }
   }
 
-  private class RecordingIndexSyncTrigger : IndexSyncTrigger {
-    var immediateSyncCount = 0
-    var fullSyncCount = 0
-
-    override fun requestImmediateSync() {
-      immediateSyncCount++
-    }
-
-    override fun requestFullSync() {
-      fullSyncCount++
-    }
-  }
-
-  private class FakeDocumentAskRepository(
-    private val availability: LlmAvailability = LlmAvailability.Ready(modelName = "Gemini Nano"),
+  private class TestDocumentAskRepository(
+    availability: LlmAvailability = LlmAvailability.Ready(modelName = "Gemini Nano"),
     private val onPrepare: suspend () -> LlmAvailability = { availability },
-  ) : DocumentAskRepository {
-    override suspend fun checkAvailability(): LlmAvailability = availability
-
+  ) : FakeDocumentAskRepository(availability = availability) {
     override suspend fun prepareModel(): LlmAvailability = onPrepare()
-
-    override suspend fun ask(
-      question: String,
-      dossierId: String?,
-      maxContextChunks: Int,
-    ): AskAnswer = error("Unused in test")
-
-    override suspend fun compareVersions(previousId: DocumentId, latestId: DocumentId): DocumentComparison =
-      error("Unused in test")
-
-    override suspend fun suggestDossierLabel(documentTitles: List<String>, excerpts: List<String>): String? = null
   }
 
   private class FakeTextEmbedder(
@@ -550,23 +490,11 @@ class SettingsViewModelTest {
     override suspend fun embed(text: String, task: EmbeddingTask, title: String?): FloatArray = FloatArray(0)
   }
 
-  private class FakeFileStorageRepository(private val onListDirectory: (suspend () -> Unit)? = null) :
-    FileStorageRepository {
-    override suspend fun scanDocuments(excludedRelativeDirs: Set<String>): List<DocumentMetadata> = emptyList()
-    override fun resolveFile(id: DocumentId): File = error("Unused in test")
-    override suspend fun computeSha256(id: DocumentId): String = error("Unused in test")
-    override suspend fun computeImageFingerprint(id: DocumentId): ImageFingerprint? = null
+  private class TestFileStorageRepository(private val onListDirectory: (suspend () -> Unit)? = null) :
+    FakeFileStorageRepository() {
     override suspend fun listDirectory(directory: File): List<File> {
       onListDirectory?.invoke()
       return directory.listFiles()?.toList().orEmpty()
     }
-    override suspend fun renameFile(file: File, newName: String): File? = null
-    override suspend fun moveFile(file: File, targetDirectory: File): File? = null
-    override suspend fun copyFile(file: File, targetDirectory: File): File? = null
-    override suspend fun trashDocument(id: DocumentId, nowEpochMillis: Long): TrashedDocument =
-      error("Unused in test")
-    override suspend fun restoreDocument(id: DocumentId): Boolean = false
-    override suspend fun listTrashedDocuments(): List<TrashedDocument> = emptyList()
-    override suspend fun purgeExpiredTrash(nowEpochMillis: Long, retentionMillis: Long): Int = 0
   }
 }

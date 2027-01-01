@@ -84,6 +84,12 @@ fun NowScreen(
     }
   }
 
+  LaunchedEffect(uiState.loaded, uiState.unseenInsightIds) {
+    if (uiState.loaded && uiState.unseenInsightIds.isNotEmpty()) {
+      viewModel.markVisibleInsightsSeen()
+    }
+  }
+
   val snackbarEvent = uiState.snackbarEvent
   if (snackbarEvent != null) {
     LaunchedEffect(snackbarEvent.id) {

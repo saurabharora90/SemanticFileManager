@@ -2,6 +2,7 @@ package dev.bongballe.features.search
 
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
+import dev.bongballe.libs.design.SfmImageViewerItem
 import dev.bongballe.libs.model.AskAnswer
 import dev.bongballe.libs.model.DocumentComparison
 import dev.bongballe.libs.model.DocumentId
@@ -60,10 +61,13 @@ data class SearchAskUiState(
   val comparisonState: SearchComparisonUiState = SearchComparisonUiState(),
 )
 
+data class SearchImageViewerState(val items: List<SfmImageViewerItem>, val initialKey: String)
+
 data class SearchSnackbarEvent(val id: Long, val text: String)
 
 data class SearchUiState(
   val query: String = "",
+  val resultsQuery: String = query,
   val queryRevision: Long = 0L,
   val scopedDossierId: String? = null,
   val scopedDossierName: String? = null,
@@ -73,6 +77,7 @@ data class SearchUiState(
   val instantHits: List<SearchResultItemUiModel> = emptyList(),
   val llmAvailability: LlmAvailability? = null,
   val askState: SearchAskUiState = SearchAskUiState(),
+  val imageViewer: SearchImageViewerState? = null,
   val snackbarEvent: SearchSnackbarEvent? = null,
 ) {
   val trimmedQuery: String
