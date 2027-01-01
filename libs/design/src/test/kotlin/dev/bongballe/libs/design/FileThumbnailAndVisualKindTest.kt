@@ -530,4 +530,112 @@ class FileThumbnailAndVisualKindTest {
     assertThat(resolve(coil3.size.Size.ORIGINAL))
       .isEqualTo(FileThumbnailFetcher.DEFAULT_THUMBNAIL_PX)
   }
+
+  @Test
+  fun factory_boundsAsyncDiskWritesWithDropOldestChannel(): Unit = kotlinx.coroutines.runBlocking {
+    val context = org.robolectric.RuntimeEnvironment.getApplication()
+    val inFlightCount = FileThumbnailFetcher.MAX_CONCURRENT_DISK_WRITES
+    val capacity = FileThumbnailFetcher.DISK_WRITE_QUEUE_CAPACITY
+    val droppedCount = 5
+    val totalRequests = inFlightCount + capacity + droppedCount
+    val expectedCompletedCount = inFlightCount + capacity
+
+    val workersBlocked = java.util.concurrent.CountDownLatch(inFlightCount)
+    val releaseWorkers = java.util.concurrent.CountDownLatch(1)
+    val allCommitted = java.util.concurrent.CountDownLatch(expectedCompletedCount)
+    val committedKeys = java.util.Collections.synchronizedList(mutableListOf<String>())
+    val gate = java.util.concurrent.atomic.AtomicInteger(0)
+
+    val blockingDiskCache = object : coil3.disk.DiskCache {
+      override val size: Long = 0L
+      override val maxSize: Long = 10L * 1024L * 1024L
+      override val directory: okio.Path = okio.Path.Companion.run { tempDir.absolutePath.toPath() }
+      override val fileSystem: okio.FileSystem = okio.FileSystem.SYSTEM
+      override fun openSnapshot(key: String): coil3.disk.DiskCache.Snapshot? = null
+      override fun openEditor(key: String): coil3.disk.DiskCache.Editor {
+        if (gate.incrementAndGet() <= inFlightCount) {
+          workersBlocked.countDown()
+          check(releaseWorkers.await(5L, java.util.concurrent.TimeUnit.SECONDS)) {
+            "Timed out waiting to release blocked disk-write workers"
+          }
+        }
+        val dataFile = File(tempDir, "entry_${key.hashCode()}.bin")
+        val metadataFile = File(tempDir, "meta_${key.hashCode()}.bin")
+        return object : coil3.disk.DiskCache.Editor {
+          override val data: okio.Path = okio.Path.Companion.run { dataFile.absolutePath.toPath() }
+          override val metadata: okio.Path = okio.Path.Companion.run { metadataFile.absolutePath.toPath() }
+          override fun commit() {
+            committedKeys.add(key)
+            allCommitted.countDown()
+          }
+          override fun commitAndOpenSnapshot(): coil3.disk.DiskCache.Snapshot? {
+            commit()
+            return null
+          }
+          override fun abort() = Unit
+        }
+      }
+      override fun remove(key: String): Boolean = false
+      override fun clear() = Unit
+      override fun shutdown() = Unit
+    }
+
+    val writeScope = kotlinx.coroutines.CoroutineScope(
+      kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO,
+    )
+    val imageLoader = coil3.ImageLoader.Builder(context)
+      .diskCache(blockingDiskCache)
+      .build()
+    try {
+      val factory = FileThumbnailFetcher.Factory(
+        ioDispatcher = kotlinx.coroutines.Dispatchers.IO,
+        diskWriteScope = writeScope,
+      )
+      val sourceFile = File(tempDir, "queued.txt").apply {
+        writeText("Title\nBody text for thumbnail preview.")
+      }
+      val size = coil3.size.Size(coil3.size.Dimension(120), coil3.size.Dimension(120))
+      val request = FilePreviewRequest(
+        file = sourceFile,
+        kind = FileVisualKind.TEXT,
+        lastModifiedEpochMillis = 1_000L,
+        sizeBytes = sourceFile.length(),
+      )
+
+      suspend fun fetchKey(index: Int) {
+        val options = coil3.request.Options(
+          context = context,
+          size = size,
+          diskCacheKey = "k$index",
+        )
+        val fetcher = checkNotNull(factory.create(request, options, imageLoader))
+        assertThat(fetcher.fetch()).isInstanceOf(coil3.fetch.ImageFetchResult::class.java)
+      }
+
+      // Fill and block both disk-write workers before overflowing the channel.
+      for (i in 0 until inFlightCount) {
+        fetchKey(i)
+      }
+      assertThat(workersBlocked.await(5L, java.util.concurrent.TimeUnit.SECONDS)).isTrue()
+
+      for (i in inFlightCount until totalRequests) {
+        fetchKey(i)
+      }
+
+      releaseWorkers.countDown()
+      assertThat(allCommitted.await(5L, java.util.concurrent.TimeUnit.SECONDS)).isTrue()
+      // Give any unexpected extra item a brief moment to run if it were not dropped.
+      kotlinx.coroutines.delay(100L)
+
+      val expectedKeys = (0 until inFlightCount).map { "k$it:${FileThumbnailFetcher.COMPACT_THUMBNAIL_PX}" } +
+        (inFlightCount + droppedCount until totalRequests).map {
+          "k$it:${FileThumbnailFetcher.COMPACT_THUMBNAIL_PX}"
+        }
+      assertThat(committedKeys).containsExactlyElementsIn(expectedKeys)
+    } finally {
+      releaseWorkers.countDown()
+      writeScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+      imageLoader.shutdown()
+    }
+  }
 }

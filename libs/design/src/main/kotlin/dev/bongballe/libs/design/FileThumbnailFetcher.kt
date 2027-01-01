@@ -38,6 +38,8 @@ import kotlin.math.roundToInt
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -79,7 +81,7 @@ class FileThumbnailFetcher(
   internal val renderContext: CoroutineContext,
   private val diskIoContext: CoroutineContext,
   private val diskCache: DiskCache? = null,
-  private val diskWriteScope: CoroutineScope? = null,
+  private val enqueueDiskWrite: ((DiskCache, String, String, Bitmap) -> Unit)? = null,
   private val failedKeysCache: LruCache<String, Boolean>? = null,
 ) : Fetcher {
 
@@ -149,14 +151,12 @@ class FileThumbnailFetcher(
 
     var diskWriteMs = 0L
     if (useDiskCache && options.diskCachePolicy.writeEnabled) {
-      if (diskWriteScope != null) {
-        diskWriteScope.launch(diskIoContext) {
-          writeBitmapToDiskCache(cache, diskKey, bitmap)
-        }
+      if (enqueueDiskWrite != null) {
+        enqueueDiskWrite.invoke(cache, diskKey, request.file.name, bitmap)
       } else {
         diskWriteMs = withContext(diskIoContext) {
           val writeStart = TimeSource.Monotonic.markNow()
-          writeBitmapToDiskCache(cache, diskKey, bitmap)
+          writeBitmapToDiskCache(cache, diskKey, request.file.name, bitmap)
           writeStart.elapsedNow().inWholeMilliseconds
         }
       }
@@ -183,37 +183,12 @@ class FileThumbnailFetcher(
     null
   }
 
-  private fun writeBitmapToDiskCache(cache: DiskCache, key: String, bitmap: Bitmap) {
-    if (bitmap.isRecycled || bitmap.config == Bitmap.Config.HARDWARE) return
-    val editor = try {
-      cache.openEditor(key)
-    } catch (e: IOException) {
-      logcat(LogPriority.DEBUG) { "Thumbnail disk cache editor failed for ${request.file.name}: ${e.asLog()}" }
-      null
-    } ?: return
-
-    var committed = false
-    try {
-      var compressed = false
-      cache.fileSystem.write(editor.data) {
-        compressed = bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSY, THUMBNAIL_WEBP_QUALITY, outputStream())
-      }
-      if (compressed) {
-        editor.commit()
-        committed = true
-      }
-    } catch (e: IOException) {
-      logcat(LogPriority.DEBUG) { "Thumbnail disk cache write failed for ${request.file.name}: ${e.asLog()}" }
-    } finally {
-      if (!committed) {
-        try {
-          editor.abort()
-        } catch (e: IOException) {
-          logcat(LogPriority.DEBUG) { "Thumbnail disk cache abort failed for ${request.file.name}: ${e.asLog()}" }
-        }
-      }
-    }
-  }
+  private data class PendingDiskWrite(
+    val cache: DiskCache,
+    val diskKey: String,
+    val fileName: String,
+    val bitmap: Bitmap,
+  )
 
   class Factory(private val ioDispatcher: CoroutineDispatcher, private val diskWriteScope: CoroutineScope? = null) :
     Fetcher.Factory<FilePreviewRequest> {
@@ -226,6 +201,29 @@ class FileThumbnailFetcher(
     private val diskWriteContext: CoroutineContext =
       ioDispatcher.limitedParallelism(MAX_CONCURRENT_DISK_WRITES)
     private val failedKeysCache = LruCache<String, Boolean>(NEGATIVE_CACHE_MAX_ENTRIES)
+    private val diskWriteQueue: Channel<PendingDiskWrite> by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+      val scope = requireNotNull(diskWriteScope)
+      Channel<PendingDiskWrite>(
+        capacity = DISK_WRITE_QUEUE_CAPACITY,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+      ).also { channel ->
+        repeat(MAX_CONCURRENT_DISK_WRITES) {
+          scope.launch(diskWriteContext) {
+            for (item in channel) {
+              writeBitmapToDiskCache(item.cache, item.diskKey, item.fileName, item.bitmap)
+            }
+          }
+        }
+      }
+    }
+    private val enqueueDiskWrite: ((DiskCache, String, String, Bitmap) -> Unit)? =
+      if (diskWriteScope != null) {
+        { cache, diskKey, fileName, bitmap ->
+          diskWriteQueue.trySend(PendingDiskWrite(cache, diskKey, fileName, bitmap))
+        }
+      } else {
+        null
+      }
 
     override fun create(
       data: FilePreviewRequest,
@@ -241,9 +239,9 @@ class FileThumbnailFetcher(
         request = data,
         options = options,
         renderContext = renderCtx,
-        diskIoContext = if (diskWriteScope != null) diskWriteContext else ioDispatcher,
+        diskIoContext = ioDispatcher,
         diskCache = imageLoader.diskCache,
-        diskWriteScope = diskWriteScope,
+        enqueueDiskWrite = enqueueDiskWrite,
         failedKeysCache = failedKeysCache,
       )
     } else {
@@ -255,14 +253,53 @@ class FileThumbnailFetcher(
     internal const val COMPACT_THUMBNAIL_PX = 160
     internal const val DEFAULT_THUMBNAIL_PX = 256
     internal const val MAX_THUMBNAIL_PX = 512
+    internal const val MAX_CONCURRENT_DISK_WRITES = 2
+    internal const val DISK_WRITE_QUEUE_CAPACITY = 16
+    private const val LOG_TAG = "FileThumbnailFetcher"
     private const val MAX_CONCURRENT_GENERAL_RENDERS = 4
     private const val MAX_CONCURRENT_PDF_RENDERS = 1
     private const val MAX_CONCURRENT_VIDEO_RENDERS = 2
-    private const val MAX_CONCURRENT_DISK_WRITES = 2
     private const val NEGATIVE_CACHE_MAX_ENTRIES = 256
     private const val SLOW_RENDER_LOG_THRESHOLD_MS = 50L
     private const val THUMBNAIL_WEBP_QUALITY = 80
     private const val MIME_WEBP = "image/webp"
+
+    internal fun writeBitmapToDiskCache(
+      cache: DiskCache,
+      key: String,
+      fileName: String,
+      bitmap: Bitmap,
+    ) {
+      if (bitmap.isRecycled || bitmap.config == Bitmap.Config.HARDWARE) return
+      val editor = try {
+        cache.openEditor(key)
+      } catch (e: IOException) {
+        logcat(LOG_TAG, LogPriority.DEBUG) { "Thumbnail disk cache editor failed for $fileName: ${e.asLog()}" }
+        null
+      } ?: return
+
+      var committed = false
+      try {
+        var compressed = false
+        cache.fileSystem.write(editor.data) {
+          compressed = bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSY, THUMBNAIL_WEBP_QUALITY, outputStream())
+        }
+        if (compressed) {
+          editor.commit()
+          committed = true
+        }
+      } catch (e: IOException) {
+        logcat(LOG_TAG, LogPriority.DEBUG) { "Thumbnail disk cache write failed for $fileName: ${e.asLog()}" }
+      } finally {
+        if (!committed) {
+          try {
+            editor.abort()
+          } catch (e: IOException) {
+            logcat(LOG_TAG, LogPriority.DEBUG) { "Thumbnail disk cache abort failed for $fileName: ${e.asLog()}" }
+          }
+        }
+      }
+    }
 
     internal fun snapTargetSizePx(requestedPx: Int): Int = when {
       requestedPx <= COMPACT_THUMBNAIL_PX -> COMPACT_THUMBNAIL_PX
