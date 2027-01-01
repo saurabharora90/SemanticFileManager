@@ -144,22 +144,5 @@ class CompositePiiEntityDetectorTest {
       a2.bounds to PiiKind.ACCOUNT_OR_ROUTING,
       a3.bounds to PiiKind.ACCOUNT_OR_ROUTING,
     )
-
-    val byBounds = regions.associateBy { it.bounds }
-    val addressGroupIds = listOf(w1, w2, w3, w4, w5, w6).map { byBounds.getValue(it.bounds).groupId }
-    assertThat(addressGroupIds.distinct()).hasSize(1)
-    assertThat(addressGroupIds.first()).isNotNull()
-
-    val cardGroupIds = listOf(c1, c2, c3, c4).map { byBounds.getValue(it.bounds).groupId }
-    assertThat(cardGroupIds.distinct()).hasSize(1)
-    assertThat(cardGroupIds.first()).isNotNull()
-
-    val phoneGroupIds = listOf(p1, p2).map { byBounds.getValue(it.bounds).groupId }
-    assertThat(phoneGroupIds.distinct()).hasSize(1)
-    assertThat(phoneGroupIds.first()).isNotNull()
-
-    val accountGroupIds = listOf(a1, a2, a3).map { byBounds.getValue(it.bounds).groupId }
-    assertThat(accountGroupIds.distinct()).hasSize(1)
-    assertThat(accountGroupIds.first()).isNotNull()
   }
 }

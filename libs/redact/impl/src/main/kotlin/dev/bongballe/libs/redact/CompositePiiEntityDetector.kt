@@ -55,7 +55,6 @@ internal constructor(
 
       fun appendMappedSpans(spans: List<DetectedEntitySpan>) {
         for (span in spans) {
-          val groupId = "p${page.pageNumber}:${span.kind.name}:${span.startOffset}:${span.endOffset}"
           for (boxSpan in boxSpans) {
             val overlaps = boxSpan.start < span.endOffset && span.startOffset < boxSpan.end
             if (overlaps) {
@@ -67,7 +66,6 @@ internal constructor(
                     bounds = box.bounds,
                     kind = span.kind,
                     matchedText = span.matchedText,
-                    groupId = groupId,
                   ),
                 )
               }
