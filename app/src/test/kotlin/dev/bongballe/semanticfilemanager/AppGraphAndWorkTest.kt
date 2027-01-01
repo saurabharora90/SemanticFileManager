@@ -778,6 +778,22 @@ class AppGraphAndWorkTest {
         ),
       )
       assertThat(immediateInput.getBoolean(IndexWorker.INPUT_ENSURE_OBSERVER, false)).isTrue()
+      assertThat(immediateInput.getBoolean(IndexWorker.INPUT_RESCHEDULE_OBSERVER, true)).isFalse()
+
+      // Observer-originated quota retry folds rescheduleObserver into ensureObserver and clears rescheduleObserver.
+      val observerInput = scheduler.buildQuotaRetryInputData(
+        QuotaRetryRequest(
+          syncMode = IndexSyncMode.IMMEDIATE,
+          delayMillis = 30_000L,
+          rescheduleObserver = true,
+          ensureObserver = false,
+          notifyOnComplete = false,
+          requireChargingIdle = false,
+          originWorkId = UUID.randomUUID(),
+        ),
+      )
+      assertThat(observerInput.getBoolean(IndexWorker.INPUT_RESCHEDULE_OBSERVER, true)).isFalse()
+      assertThat(observerInput.getBoolean(IndexWorker.INPUT_ENSURE_OBSERVER, false)).isTrue()
 
       val fullInput = scheduler.buildQuotaRetryInputData(
         QuotaRetryRequest(

@@ -155,9 +155,11 @@ class IndexWorkScheduler(
 
   internal fun buildQuotaRetryInputData(request: QuotaRetryRequest): Data {
     val ensureObserver =
-      request.ensureObserver || (!request.requireChargingIdle && request.syncMode == IndexSyncMode.IMMEDIATE)
+      request.ensureObserver ||
+        request.rescheduleObserver ||
+        (!request.requireChargingIdle && request.syncMode == IndexSyncMode.IMMEDIATE)
     return Data.Builder()
-      .putBoolean(IndexWorker.INPUT_RESCHEDULE_OBSERVER, request.rescheduleObserver)
+      .putBoolean(IndexWorker.INPUT_RESCHEDULE_OBSERVER, false)
       .putBoolean(IndexWorker.INPUT_ENSURE_OBSERVER, ensureObserver)
       .putBoolean(IndexWorker.INPUT_NOTIFY_ON_COMPLETE, request.notifyOnComplete)
       .putBoolean(IndexWorker.INPUT_REQUIRE_CHARGING_IDLE, request.requireChargingIdle)
@@ -205,11 +207,11 @@ class IndexWorkScheduler(
 
     logcat(LogPriority.DEBUG) {
       "Scheduling quota retry sync: unique=$uniqueName, policy=$policy, mode=${request.syncMode}, " +
-        "delayMs=$clampedDelayMillis, rescheduleObserver=${request.rescheduleObserver}, " +
+        "delayMs=$clampedDelayMillis, rescheduleObserver=false, " +
         "ensureObserver=${input.getBoolean(IndexWorker.INPUT_ENSURE_OBSERVER, false)}, " +
         "requireChargingIdle=${request.requireChargingIdle}"
     }
-    workManager.enqueueUniqueWork(uniqueName, policy, builder.build())
+    workManager.enqueueUniqueWork(uniqueName, policy, builder.build()).result.get()
   }
 
   private fun enqueueEnsureMediaStoreObserver() {
