@@ -43,6 +43,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -95,9 +97,7 @@ import dev.bongballe.libs.model.IndexProgress
 @Composable
 internal fun DossiersLensContent(
   dossiers: List<DossierCardUiModel>,
-  reclaimableBytes: Long,
   bottomContentPadding: PaddingValues,
-  onReviewReclaimable: () -> Unit,
   onDossierClick: (DossierCardUiModel) -> Unit,
   modifier: Modifier = Modifier,
   listState: LazyListState = rememberLazyListState(),
@@ -108,7 +108,6 @@ internal fun DossiersLensContent(
   onMergeClick: () -> Unit = {},
 ) {
   val colors = MaterialTheme.colorScheme
-  val typography = MaterialTheme.typography
   val motion = MaterialTheme.motionScheme
   val fadeSpec = remember(motion) { motion.defaultEffectsSpec<Float>() }
   val placementSpec = remember(motion) { motion.defaultSpatialSpec<IntOffset>() }
@@ -125,46 +124,6 @@ internal fun DossiersLensContent(
     ),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
-    if (reclaimableBytes > 0L) {
-      item(key = "reclaimable_banner", contentType = "reclaimable_banner") {
-        Surface(
-          onClick = onReviewReclaimable,
-          modifier = Modifier
-            .fillMaxWidth()
-            .animateItem(
-              fadeInSpec = fadeSpec,
-              placementSpec = placementSpec,
-              fadeOutSpec = fadeSpec,
-            ),
-          shape = MaterialTheme.shapes.extraLarge,
-          color = colors.tertiaryContainer,
-          contentColor = colors.onTertiaryContainer,
-        ) {
-          Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-          ) {
-            Icon(
-              painter = painterResource(id = R.drawable.ic_files_sparkle),
-              contentDescription = null,
-              modifier = Modifier.size(18.dp),
-            )
-            Text(
-              text = "${formatByteSize(reclaimableBytes)} reclaimable · Review",
-              style = typography.titleSmallEmphasized,
-              modifier = Modifier.weight(1f),
-            )
-            Icon(
-              painter = painterResource(id = R.drawable.ic_files_chevron_right),
-              contentDescription = null,
-              modifier = Modifier.size(20.dp),
-            )
-          }
-        }
-      }
-    }
-
     if (dossiers.isEmpty()) {
       val emptyContentType = if (indexProgress is IndexProgress.Scanning || indexProgress is IndexProgress.Indexing) {
         "indexing_card"
@@ -611,6 +570,7 @@ internal fun DossierDetailContent(
   onBack: () -> Unit,
   onTogglePin: () -> Unit,
   onRenameClick: () -> Unit,
+  onDeleteClick: () -> Unit,
   onFilterSelect: (DossierFilter) -> Unit,
   onAddToCalendar: (DossierDeadlineUi) -> Unit,
   onFileClick: (FileEntryItem) -> Unit,
@@ -682,6 +642,7 @@ internal fun DossierDetailContent(
           onTogglePin = onTogglePin,
           onRenameClick = onRenameClick,
           onMergeClick = onMergeClick,
+          onDeleteClick = onDeleteClick,
         )
       }
     }
@@ -795,6 +756,7 @@ private fun DossierDetailTopBar(
   onTogglePin: () -> Unit,
   onRenameClick: () -> Unit,
   onMergeClick: () -> Unit,
+  onDeleteClick: () -> Unit,
 ) {
   val colors = MaterialTheme.colorScheme
   val motion = MaterialTheme.motionScheme
@@ -842,6 +804,13 @@ private fun DossierDetailTopBar(
         DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
           DropdownMenuItem(
             text = { Text("Rename collection") },
+            leadingIcon = {
+              Icon(
+                painter = painterResource(id = R.drawable.ic_files_edit),
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+              )
+            },
             onClick = {
               menuExpanded = false
               onRenameClick()
@@ -850,12 +819,34 @@ private fun DossierDetailTopBar(
           if (canMerge) {
             DropdownMenuItem(
               text = { Text("Merge collections") },
+              leadingIcon = {
+                Icon(
+                  painter = painterResource(id = R.drawable.ic_files_merge),
+                  contentDescription = null,
+                  modifier = Modifier.size(18.dp),
+                )
+              },
               onClick = {
                 menuExpanded = false
                 onMergeClick()
               },
             )
           }
+          DropdownMenuItem(
+            text = { Text("Move all files to Trash", color = colors.error) },
+            leadingIcon = {
+              Icon(
+                painter = painterResource(id = R.drawable.ic_files_trash),
+                contentDescription = null,
+                tint = colors.error,
+                modifier = Modifier.size(18.dp),
+              )
+            },
+            onClick = {
+              menuExpanded = false
+              onDeleteClick()
+            },
+          )
         }
       }
     },
@@ -1315,4 +1306,36 @@ private fun MergeDossierSelectableRow(
       }
     }
   }
+}
+
+@Composable
+internal fun DeleteDossierConfirmDialog(
+  dossier: DossierCardUiModel,
+  onConfirm: () -> Unit,
+  onDismiss: () -> Unit,
+) {
+  val colors = MaterialTheme.colorScheme
+  val countLabel = if (dossier.fileCount == 1) "1 file" else "all ${dossier.fileCount} files"
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("Move all files to Trash?") },
+    text = {
+      Text("Move $countLabel in \"${dossier.name}\" to Trash? Files stay in Trash for 30 days.")
+    },
+    confirmButton = {
+      Button(
+        onClick = onConfirm,
+        shape = CircleShape,
+        colors = ButtonDefaults.buttonColors(
+          containerColor = colors.error,
+          contentColor = colors.onError,
+        ),
+      ) {
+        Text("Move to Trash")
+      }
+    },
+    dismissButton = {
+      TextButton(onClick = onDismiss) { Text("Cancel") }
+    },
+  )
 }

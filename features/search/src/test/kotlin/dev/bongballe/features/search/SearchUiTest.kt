@@ -5,6 +5,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -33,6 +36,7 @@ import dev.bongballe.libs.model.SearchSuggestionSource
 import dev.bongballe.libs.model.TrashedDocument
 import dev.bongballe.libs.model.UserPreferences
 import dev.bongballe.libs.screenshot.setContentWithTheme
+import dev.bongballe.libs.theme.SemanticFileManagerTheme
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -244,6 +248,44 @@ class SearchUiTest {
       assertThat(dismissed).isTrue()
       assertThat(viewModel.uiState.value.isZeroQuery).isTrue()
     } finally {
+      appScope.cancel()
+    }
+  }
+
+  @Test
+  fun searchBottomSheet_defersFocusUntilSheetExpands() {
+    composeTestRule.mainClock.autoAdvance = false
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+    val viewModel = SearchViewModel(
+      searchRepository = StubSearchRepository(),
+      documentCatalogRepository = StubCatalogRepository(),
+      documentAskRepository = StubAskRepository(),
+      fileStorage = StubFileStorageRepository(),
+      userPreferencesRepository = StubPreferencesRepository(),
+      appScope = appScope,
+      ioDispatcher = Dispatchers.Unconfined,
+      debounceMillis = 0L,
+      autoLoad = true,
+    )
+
+    try {
+      composeTestRule.setContent {
+        SemanticFileManagerTheme(dynamicColor = false) {
+          SearchBottomSheet(
+            launchRequest = SearchLaunchRequest(id = 1L, initialQuery = ""),
+            onDismissRequest = {},
+            viewModel = viewModel,
+          )
+        }
+      }
+      composeTestRule.mainClock.advanceTimeBy(50L)
+      composeTestRule.onNode(hasSetTextAction()).assertIsNotFocused()
+
+      composeTestRule.mainClock.autoAdvance = true
+      composeTestRule.waitForIdle()
+      composeTestRule.onNode(hasSetTextAction()).assertIsFocused()
+    } finally {
+      composeTestRule.mainClock.autoAdvance = true
       appScope.cancel()
     }
   }

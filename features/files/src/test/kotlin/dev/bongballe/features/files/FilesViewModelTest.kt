@@ -15,7 +15,6 @@ import dev.bongballe.data.files.FileStorageRepository
 import dev.bongballe.data.files.ImageFingerprint
 import dev.bongballe.data.files.StorageChangeObserver
 import dev.bongballe.data.files.StorageRootProvider
-import dev.bongballe.data.index.CleanupRepository
 import dev.bongballe.data.index.DocumentIndexer
 import dev.bongballe.data.index.DossierRepository
 import dev.bongballe.data.index.IndexSyncTrigger
@@ -80,7 +79,6 @@ class FilesViewModelTest {
   private lateinit var fakeDossiers: FakeDossierRepository
   private lateinit var fakeIndexer: FakeDocumentIndexer
   private lateinit var testAppScope: CoroutineScope
-  private lateinit var fakeCleanup: FakeCleanupRepository
   private var syncTriggerCount = 0
   private val nowMillis = 1_797_782_400_000L // Dec 20, 2026
 
@@ -105,7 +103,6 @@ class FilesViewModelTest {
     fakeDossiers = FakeDossierRepository()
     fakeIndexer = FakeDocumentIndexer()
     testAppScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
-    fakeCleanup = FakeCleanupRepository(reclaimable = 340L * 1_024L * 1_024L)
     syncTriggerCount = 0
   }
 
@@ -133,7 +130,6 @@ class FilesViewModelTest {
     },
     insightRepository = fakeInsights,
     dossierRepository = fakeDossiers,
-    cleanupRepository = fakeCleanup,
     ioDispatcher = Dispatchers.Unconfined,
     appScope = appScope,
     clockMillis = clockMillis,
@@ -320,7 +316,6 @@ class FilesViewModelTest {
 
     vm.selectLens(FilesLens.DOSSIERS)
     settle()
-    assertThat(vm.uiState.value.reclaimableBytes).isEqualTo(340L * 1_024L * 1_024L)
     val apt = vm.uiState.value.dossiers.single()
     assertThat(apt.name).isEqualTo("Apartment")
     assertThat(apt.isPinned).isFalse()
@@ -601,6 +596,89 @@ class FilesViewModelTest {
       allowWriteToFinish.countDown()
       store.clear()
       appScope.cancel()
+    }
+  }
+
+  @Test
+  fun confirmDeleteDossier_trashesAllFilesIgnoringFilterClosesDossierAndUndoRestores() {
+    val leaseId = DocumentId("Download/Lease_2027.pdf")
+    val ticketId = DocumentId("Pictures/Screenshots/Ticket.png")
+    fakeDossiers.dossiersFlow.value = listOf(
+      Dossier(id = "dos-mix", name = "Trip", documentIds = listOf(leaseId, ticketId), isPinned = false),
+    )
+    val vm = createViewModel()
+    vm.selectLens(FilesLens.DOSSIERS)
+    settle()
+
+    val dossier = vm.uiState.value.dossiers.single()
+    vm.openDossier(dossier.id)
+    vm.selectDossierFilter(DossierFilter.ByType(FileTypeCategory.PDFS))
+    vm.openDeleteDossierDialog(dossier)
+    assertThat(vm.uiState.value.deleteDossierTarget?.id).isEqualTo("dos-mix")
+
+    vm.confirmDeleteDossier(dossier.id)
+    assertThat(vm.uiState.value.deleteDossierTarget).isNull()
+    assertThat(vm.uiState.value.activeDossierId).isNull()
+    assertThat(vm.uiState.value.dossiers).isEmpty()
+    settle()
+
+    assertThat(File(storageRoot, leaseId.relativePath).exists()).isFalse()
+    assertThat(File(storageRoot, ticketId.relativePath).exists()).isFalse()
+    val undoEvent = vm.uiState.value.snackbarEvent as FilesSnackbarEvent.UndoTrash
+    assertThat(undoEvent.trashedItems.map { it.first }).containsExactly(leaseId, ticketId)
+
+    vm.undoTrash(undoEvent.trashedItems, undoEvent.resolvedInsightIds)
+    settle()
+    assertThat(File(storageRoot, leaseId.relativePath).exists()).isTrue()
+    assertThat(File(storageRoot, ticketId.relativePath).exists()).isTrue()
+  }
+
+  @Test
+  fun trashSelectedItems_clearsSelectionAndRemovesItemsAtomicallyInSingleUiStateEmission() {
+    val queued = mutableListOf<Runnable>()
+    val pausedProjectorDispatcher = object : CoroutineDispatcher() {
+      override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+        queued.add(block)
+      }
+    }
+    val vm = createViewModel(defaultDispatcher = pausedProjectorDispatcher)
+    vm.navigateToDirectory(File(storageRoot, "Download"))
+    // Drain initial directory projection so files are loaded.
+    while (queued.isNotEmpty()) {
+      queued.removeAt(0).run()
+    }
+    settle()
+    while (queued.isNotEmpty()) {
+      queued.removeAt(0).run()
+    }
+
+    val lease = vm.uiState.value.files.first { it.name == "Lease_2027.pdf" }
+    val notes = vm.uiState.value.files.first { it.name == "Notes.txt" }
+    vm.startSelection(lease)
+    vm.toggleSelection(notes)
+    val emissions = mutableListOf<FilesUiState>()
+    val collectorJob = testAppScope.launch(Dispatchers.Unconfined) {
+      vm.uiState.collect { emissions.add(it) }
+    }
+    try {
+      vm.trashSelectedItems()
+      // Before the queued projector runs, selection is cleared AND items are already gone.
+      val latest = vm.uiState.value
+      assertThat(latest.selectedPaths).isEmpty()
+      assertThat(latest.files.map { it.name }).doesNotContain("Lease_2027.pdf")
+      assertThat(latest.files.map { it.name }).doesNotContain("Notes.txt")
+      assertThat(
+        emissions.drop(1).none { emitted ->
+          emitted.selectedPaths.isEmpty() && emitted.files.any { it.name == "Lease_2027.pdf" || it.name == "Notes.txt" }
+        },
+      ).isTrue()
+
+      while (queued.isNotEmpty()) {
+        queued.removeAt(0).run()
+      }
+      settle()
+    } finally {
+      collectorJob.cancel()
     }
   }
 
@@ -2127,16 +2205,6 @@ class FilesViewModelTest {
       }
     }
     override suspend fun markNotified(id: InsightId, notifiedAtEpochMillis: Long) = Unit
-  }
-
-  private class FakeCleanupRepository(private val reclaimable: Long) : CleanupRepository {
-    override suspend fun findDuplicates(): List<DuplicateGroup> = emptyList()
-    override suspend fun findLargeAndStaleFiles(
-      nowEpochMillis: Long,
-      minSizeBytes: Long,
-      staleDurationMillis: Long,
-    ): List<DocumentMetadata> = emptyList()
-    override suspend fun totalReclaimableBytes(): Long = reclaimable
   }
 
   private class FakeDossierRepository : DossierRepository {

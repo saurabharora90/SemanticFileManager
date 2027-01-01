@@ -11,20 +11,19 @@ import dev.bongballe.libs.model.InsightId
 import java.io.File
 
 enum class CleanupFilter(val label: String) {
-  All("All"),
-  Exact("Exact"),
+  Duplicates("Duplicates"),
   Similar("Similar"),
   Versions("Versions"),
   LargeAndOld("Large & old"),
 }
 
-internal fun DuplicateKind.matchesCleanupFilter(filter: CleanupFilter): Boolean = when (filter) {
-  CleanupFilter.All -> true
-  CleanupFilter.Exact -> this == DuplicateKind.EXACT
-  CleanupFilter.Similar -> this == DuplicateKind.NEAR
-  CleanupFilter.Versions -> this == DuplicateKind.VERSION_CHAIN
-  CleanupFilter.LargeAndOld -> false
+internal fun DuplicateKind.toCleanupFilter(): CleanupFilter = when (this) {
+  DuplicateKind.EXACT -> CleanupFilter.Duplicates
+  DuplicateKind.NEAR -> CleanupFilter.Similar
+  DuplicateKind.VERSION_CHAIN -> CleanupFilter.Versions
 }
+
+internal fun DuplicateKind.matchesCleanupFilter(filter: CleanupFilter): Boolean = toCleanupFilter() == filter
 
 data class CleanupMemberUiModel(
   val documentId: DocumentId,
@@ -69,7 +68,6 @@ internal fun computeAvailableCleanupFilters(
   duplicateGroups: List<CleanupDuplicateGroupUiModel>,
   largeFiles: List<CleanupLargeFileUiModel>,
 ): List<CleanupFilter> = buildList {
-  add(CleanupFilter.All)
   var hasExact = false
   var hasSimilar = false
   var hasVersions = false
@@ -81,7 +79,7 @@ internal fun computeAvailableCleanupFilters(
     }
     if (hasExact && hasSimilar && hasVersions) break
   }
-  if (hasExact) add(CleanupFilter.Exact)
+  if (hasExact) add(CleanupFilter.Duplicates)
   if (hasSimilar) add(CleanupFilter.Similar)
   if (hasVersions) add(CleanupFilter.Versions)
   if (largeFiles.isNotEmpty()) add(CleanupFilter.LargeAndOld)
@@ -129,8 +127,7 @@ data class CleanupResolvedImageViewer(
 
 data class CleanupUiState(
   val loaded: Boolean = false,
-  val isBusyLargeTrash: Boolean = false,
-  val activeFilter: CleanupFilter = CleanupFilter.All,
+  val activeFilter: CleanupFilter = CleanupFilter.Duplicates,
   val focusInsightId: String? = null,
   val duplicateGroups: List<CleanupDuplicateGroupUiModel> = emptyList(),
   val largeFiles: List<CleanupLargeFileUiModel> = emptyList(),
@@ -140,7 +137,7 @@ data class CleanupUiState(
 ) {
   val availableFilters: List<CleanupFilter> = computeAvailableCleanupFilters(duplicateGroups, largeFiles)
 
-  val showFilterChips: Boolean = availableFilters.size > 2
+  val showFilterChips: Boolean = availableFilters.size > 1
 
   private val filterCounts: Map<CleanupFilter, Int> = buildMap {
     var exact = 0
@@ -153,8 +150,7 @@ data class CleanupUiState(
         DuplicateKind.VERSION_CHAIN -> versions++
       }
     }
-    put(CleanupFilter.All, duplicateGroups.size + largeFiles.size)
-    put(CleanupFilter.Exact, exact)
+    put(CleanupFilter.Duplicates, exact)
     put(CleanupFilter.Similar, similar)
     put(CleanupFilter.Versions, versions)
     put(CleanupFilter.LargeAndOld, largeFiles.size)
@@ -163,13 +159,12 @@ data class CleanupUiState(
   fun filterCount(filter: CleanupFilter): Int = filterCounts[filter] ?: 0
 
   val visibleDuplicateGroups: List<CleanupDuplicateGroupUiModel> = when (activeFilter) {
-    CleanupFilter.All -> duplicateGroups
     CleanupFilter.LargeAndOld -> emptyList()
     else -> duplicateGroups.filter { it.kind.matchesCleanupFilter(activeFilter) }
   }
 
   val visibleLargeFiles: List<CleanupLargeFileUiModel> =
-    if (activeFilter == CleanupFilter.All || activeFilter == CleanupFilter.LargeAndOld) {
+    if (activeFilter == CleanupFilter.LargeAndOld) {
       largeFiles
     } else {
       emptyList()
@@ -180,6 +175,23 @@ data class CleanupUiState(
   } else {
     visibleLargeFiles.sumOf { it.sizeBytes }
   }
+
+  val showBulkDuplicateControls: Boolean =
+    activeFilter == CleanupFilter.Duplicates && visibleDuplicateGroups.size >= 2
+
+  val selectedDuplicateCopyCount: Int =
+    if (showBulkDuplicateControls) visibleDuplicateGroups.sumOf { it.selectedCount } else 0
+
+  val selectedDuplicateCopyBytes: Long =
+    if (showBulkDuplicateControls) visibleDuplicateGroups.sumOf { it.selectedBytes } else 0L
+
+  val bulkHasAllCopiesSelectedGroup: Boolean =
+    showBulkDuplicateControls && visibleDuplicateGroups.any { it.allSelectedForTrash }
+
+  val allDefaultDuplicateCopiesSelected: Boolean =
+    showBulkDuplicateControls && visibleDuplicateGroups.all { group ->
+      group.members.all { it.isSuggestedKeep || it.isSelectedForTrash }
+    }
 
   val selectedLargeCount: Int = visibleLargeFiles.count { it.isSelectedForTrash }
 

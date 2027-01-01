@@ -11,13 +11,11 @@ import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
@@ -92,6 +90,7 @@ import dev.bongballe.libs.design.SfmSnackbarHost
 import dev.bongballe.libs.design.SfmTopBar
 import dev.bongballe.libs.design.SfmTopBarDefaults
 import dev.bongballe.libs.design.rememberLazyAnimatedDp
+import dev.bongballe.libs.design.rememberLazyAnimatedFloat
 import dev.bongballe.libs.design.rememberSfmBottomSheetState
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.InsightId
@@ -256,6 +255,7 @@ fun FilesScreen(
     onDossierBack = viewModel::closeDossier,
     onDossierTogglePin = { viewModel.uiState.value.activeDossier?.let { viewModel.togglePinDossier(it.id) } },
     onDossierRenameClick = { viewModel.uiState.value.activeDossier?.let(viewModel::openRenameDossierDialog) },
+    onDossierDeleteClick = { viewModel.uiState.value.activeDossier?.let(viewModel::openDeleteDossierDialog) },
     onDossierFilterSelect = viewModel::selectDossierFilter,
     onDossierAddToCalendar = { deadline ->
       if (!openAddToCalendar(context, deadline.title, deadline.dueDateIso, description = deadline.contextSnippet)) {
@@ -335,6 +335,8 @@ fun FilesScreen(
     onMergeDossiersNameChange = viewModel::updateMergeDossiersName,
     onMergeDossiersConfirm = viewModel::confirmMergeDossiers,
     onMergeDossiersDismiss = viewModel::dismissMergeDossiersSheet,
+    onDeleteDossierConfirm = viewModel::confirmDeleteDossier,
+    onDeleteDossierDismiss = viewModel::dismissDeleteDossierDialog,
     onPickerNavigateUp = viewModel::navigateFolderPickerUp,
     onPickerOpenFolder = viewModel::navigateFolderPicker,
     onPickerConfirm = viewModel::confirmFolderPicker,
@@ -402,6 +404,9 @@ internal fun FilesContent(
   onEmptyTrashConfirm: () -> Unit,
   onEmptyTrashDismiss: () -> Unit,
   modifier: Modifier = Modifier,
+  onDossierDeleteClick: () -> Unit = {},
+  onDeleteDossierConfirm: (String) -> Unit = {},
+  onDeleteDossierDismiss: () -> Unit = {},
   onOpenFile: (FileEntryItem) -> Unit = {},
   onBadgeClick: (FileEntryItem) -> Unit = {},
   onSheetInsightClick: (FileEntryItem) -> Unit = {},
@@ -476,6 +481,7 @@ internal fun FilesContent(
               onBack = onDossierBack,
               onTogglePin = onDossierTogglePin,
               onRenameClick = onDossierRenameClick,
+              onDeleteClick = onDossierDeleteClick,
               onFilterSelect = onDossierFilterSelect,
               onAddToCalendar = onDossierAddToCalendar,
               onFileClick = onFileClick,
@@ -524,7 +530,6 @@ internal fun FilesContent(
             onClearSelection = onClearSelection,
             onToggleSelectAll = onToggleSelectAll,
             onTypeSelect = onTypeSelect,
-            onReviewReclaimable = { onReviewReclaimable(null) },
             onDossierClick = onDossierClick,
             onMergeDossiersClick = { onOpenMergeDossiers(null) },
             onEmptyTrashRequest = onEmptyTrashRequest,
@@ -611,6 +616,8 @@ internal fun FilesContent(
     onMergeDossiersNameChange = onMergeDossiersNameChange,
     onMergeDossiersConfirm = onMergeDossiersConfirm,
     onMergeDossiersDismiss = onMergeDossiersDismiss,
+    onDeleteDossierConfirm = onDeleteDossierConfirm,
+    onDeleteDossierDismiss = onDeleteDossierDismiss,
     onPickerNavigateUp = onPickerNavigateUp,
     onPickerOpenFolder = onPickerOpenFolder,
     onPickerConfirm = onPickerConfirm,
@@ -725,7 +732,6 @@ private fun FilesMainColumn(
   onClearSelection: () -> Unit,
   onToggleSelectAll: () -> Unit,
   onTypeSelect: (FileTypeCategory?) -> Unit,
-  onReviewReclaimable: () -> Unit,
   onDossierClick: (DossierCardUiModel) -> Unit,
   onMergeDossiersClick: () -> Unit,
   onEmptyTrashRequest: () -> Unit,
@@ -845,7 +851,11 @@ private fun FilesMainColumn(
                 allVisibleSelected = allVisibleSelected,
                 onClearSelection = onClearSelection,
                 onToggleSelectAll = onToggleSelectAll,
-                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
+                modifier = Modifier.padding(
+                  start = 16.dp,
+                  end = 16.dp,
+                  top = if (state.isSubfolderFocus) 10.dp else 12.dp,
+                ),
                 onMoreClick = singleSelected?.let { item -> { onMoreClick(item) } },
                 moreContentDescription = singleSelected?.let { "More actions for ${it.name}" } ?: "More actions",
               )
@@ -862,19 +872,28 @@ private fun FilesMainColumn(
               )
             }
             FilesTopBarMode.TOP_LEVEL -> {
-              Column(modifier = Modifier.fillMaxWidth()) {
-                FilesHeaderRow(
-                  viewMode = state.viewMode,
-                  showViewToggle = state.supportsViewToggle,
-                  onToggleViewMode = onToggleViewMode,
-                  onOpenSettings = onOpenSettings,
-                  modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                LensChipRow(activeLens = state.activeLens, onLensSelect = onLensSelect)
-              }
+              FilesHeaderRow(
+                viewMode = state.viewMode,
+                showViewToggle = state.supportsViewToggle,
+                onToggleViewMode = onToggleViewMode,
+                onOpenSettings = onOpenSettings,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
+              )
             }
           }
+        }
+        if (!state.isSubfolderFocus) {
+          val lensAlpha = rememberLazyAnimatedFloat(
+            targetValue = if (state.isSelectionMode) 0.45f else 1f,
+            animationSpec = motion.fastEffectsSpec(),
+          )
+          Spacer(modifier = Modifier.height(10.dp))
+          LensChipRow(
+            activeLens = state.activeLens,
+            onLensSelect = onLensSelect,
+            enabled = !state.isSelectionMode,
+            modifier = Modifier.graphicsLayer { alpha = lensAlpha.value },
+          )
         }
         Spacer(modifier = Modifier.height(10.dp))
       }
@@ -979,9 +998,7 @@ private fun FilesMainColumn(
         FilesLens.DOSSIERS -> {
           DossiersLensContent(
             dossiers = state.dossiers,
-            reclaimableBytes = state.reclaimableBytes,
             bottomContentPadding = listBottomPadding,
-            onReviewReclaimable = onReviewReclaimable,
             onDossierClick = onDossierClick,
             onMergeClick = onMergeDossiersClick,
             listState = dossiersListState,
@@ -1080,6 +1097,8 @@ private fun FilesModalHosts(
   onMergeDossiersNameChange: (String) -> Unit,
   onMergeDossiersConfirm: () -> Unit,
   onMergeDossiersDismiss: () -> Unit,
+  onDeleteDossierConfirm: (String) -> Unit,
+  onDeleteDossierDismiss: () -> Unit,
   onPickerNavigateUp: () -> Unit,
   onPickerOpenFolder: (File) -> Unit,
   onPickerConfirm: () -> Unit,
@@ -1200,6 +1219,13 @@ private fun FilesModalHosts(
       dossier = dossier,
       onConfirm = { onRenameDossierConfirm(dossier.id, it) },
       onDismiss = onRenameDossierDismiss,
+    )
+  }
+  state.deleteDossierTarget?.let { dossier ->
+    DeleteDossierConfirmDialog(
+      dossier = dossier,
+      onConfirm = { onDeleteDossierConfirm(dossier.id) },
+      onDismiss = onDeleteDossierDismiss,
     )
   }
   state.detailsTarget?.let { target ->
@@ -1368,6 +1394,8 @@ private fun SubfolderTopBar(
 private fun LensChipRow(
   activeLens: FilesLens,
   onLensSelect: (FilesLens) -> Unit,
+  modifier: Modifier = Modifier,
+  enabled: Boolean = true,
 ) {
   val requesters = remember { FilesLens.entries.map { BringIntoViewRequester() } }
 
@@ -1375,12 +1403,13 @@ private fun LensChipRow(
     requesters[activeLens.ordinal].bringIntoView()
   }
 
-  SfmChipRow(modifier = Modifier.fillMaxWidth()) {
+  SfmChipRow(modifier = modifier.fillMaxWidth()) {
     FilesLens.entries.forEach { lens ->
       val selected = lens == activeLens
       SfmFilterChip(
         selected = selected,
         onClick = { onLensSelect(lens) },
+        enabled = enabled,
         modifier = Modifier.bringIntoViewRequester(requesters[lens.ordinal]),
       ) {
         SfmFilterChipDefaults.Label(text = lens.label, selected = selected)
@@ -1445,17 +1474,19 @@ private fun TypesLensSection(
         modifier = Modifier.fillMaxSize(),
       )
     } else {
+      val drilldownAlpha = rememberLazyAnimatedFloat(
+        targetValue = if (state.isSelectionMode) 0.45f else 1f,
+        animationSpec = motion.fastEffectsSpec(),
+      )
       Column(modifier = Modifier.fillMaxSize()) {
-        CapturedAnimatedVisibility(
-          visible = !state.isSelectionMode,
-          enter = fadeIn(motion.fastEffectsSpec()) + expandVertically(motion.defaultSpatialSpec()),
-          exit = fadeOut(motion.fastEffectsSpec()) + shrinkVertically(motion.defaultSpatialSpec()),
-          label = "bucketDrilldownBar",
-        ) {
-          Column {
-            BucketDrilldownBar(backLabel = "All types", title = targetType.label, onBack = { onTypeSelect(null) })
-            Spacer(modifier = Modifier.height(8.dp))
-          }
+        Column(modifier = Modifier.graphicsLayer { alpha = drilldownAlpha.value }) {
+          BucketDrilldownBar(
+            backLabel = "All types",
+            title = targetType.label,
+            onBack = { onTypeSelect(null) },
+            enabled = !state.isSelectionMode,
+          )
+          Spacer(modifier = Modifier.height(8.dp))
         }
         FoldersLensList(
           folders = emptyList(),

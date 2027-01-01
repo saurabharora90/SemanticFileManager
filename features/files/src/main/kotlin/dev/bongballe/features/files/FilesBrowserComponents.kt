@@ -5,6 +5,9 @@ import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -618,8 +621,15 @@ private fun FoldersGridLayout(
   modifier: Modifier = Modifier,
 ) {
   val motion = MaterialTheme.motionScheme
-  val fadeSpec = remember(motion) { motion.defaultEffectsSpec<Float>() }
-  val placementSpec = remember(motion) { motion.defaultSpatialSpec<IntOffset>() }
+  val fadeInSpec = remember(motion) { motion.defaultEffectsSpec<Float>() }
+  val fadeOutSpec = remember(motion) { motion.fastEffectsSpec<Float>() }
+  val placementSpec = remember {
+    spring(
+      dampingRatio = Spring.DampingRatioNoBouncy,
+      stiffness = Spring.StiffnessMediumLow,
+      visibilityThreshold = IntOffset.VisibilityThreshold,
+    )
+  }
 
   LazyVerticalGrid(
     columns = GridCells.Fixed(GRID_COLUMN_COUNT),
@@ -646,9 +656,9 @@ private fun FoldersGridLayout(
           modifier = Modifier
             .padding(bottom = 8.dp)
             .animateItem(
-              fadeInSpec = fadeSpec,
+              fadeInSpec = fadeInSpec,
               placementSpec = placementSpec,
-              fadeOutSpec = fadeSpec,
+              fadeOutSpec = fadeOutSpec,
             ),
         )
       }
@@ -672,9 +682,9 @@ private fun FoldersGridLayout(
             null
           },
           modifier = Modifier.animateItem(
-            fadeInSpec = fadeSpec,
+            fadeInSpec = fadeInSpec,
             placementSpec = placementSpec,
-            fadeOutSpec = fadeSpec,
+            fadeOutSpec = fadeOutSpec,
           ),
         )
       }
@@ -690,9 +700,9 @@ private fun FoldersGridLayout(
           isSelected = folder.relativePath in selectedPaths,
           onLongClick = { onItemLongClick(folder) },
           modifier = Modifier.animateItem(
-            fadeInSpec = fadeSpec,
+            fadeInSpec = fadeInSpec,
             placementSpec = placementSpec,
-            fadeOutSpec = fadeSpec,
+            fadeOutSpec = fadeOutSpec,
           ),
         )
       }
@@ -718,9 +728,9 @@ private fun FoldersGridLayout(
           modifier = Modifier
             .padding(top = if (folders.isEmpty()) 0.dp else 8.dp)
             .animateItem(
-              fadeInSpec = fadeSpec,
+              fadeInSpec = fadeInSpec,
               placementSpec = placementSpec,
-              fadeOutSpec = fadeSpec,
+              fadeOutSpec = fadeOutSpec,
             ),
         )
       }
@@ -739,9 +749,9 @@ private fun FoldersGridLayout(
           onLongClick = { onItemLongClick(file) },
           onBadgeClick = { onBadgeClick(file) },
           modifier = Modifier.animateItem(
-            fadeInSpec = fadeSpec,
+            fadeInSpec = fadeInSpec,
             placementSpec = placementSpec,
-            fadeOutSpec = fadeSpec,
+            fadeOutSpec = fadeOutSpec,
           ),
         )
       }
@@ -757,9 +767,9 @@ private fun FoldersGridLayout(
           title = "This folder is empty",
           subtitle = "Documents and screenshots added here will show up automatically.",
           modifier = Modifier.animateItem(
-            fadeInSpec = fadeSpec,
+            fadeInSpec = fadeInSpec,
             placementSpec = placementSpec,
-            fadeOutSpec = fadeSpec,
+            fadeOutSpec = fadeOutSpec,
           ),
         )
       }
@@ -1725,6 +1735,7 @@ internal fun BucketDrilldownBar(
   title: String,
   onBack: () -> Unit,
   modifier: Modifier = Modifier,
+  enabled: Boolean = true,
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
@@ -1736,7 +1747,7 @@ internal fun BucketDrilldownBar(
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(6.dp),
   ) {
-    IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
+    IconButton(onClick = onBack, enabled = enabled, modifier = Modifier.size(36.dp)) {
       Icon(
         painter = painterResource(id = R.drawable.ic_files_arrow_back),
         contentDescription = "Back to $backLabel",

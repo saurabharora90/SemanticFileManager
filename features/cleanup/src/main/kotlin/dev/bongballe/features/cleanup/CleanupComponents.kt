@@ -6,8 +6,11 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
@@ -15,6 +18,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalContext
@@ -65,6 +69,51 @@ internal fun CleanupSummaryHeroCard(
     },
     subtitle = { SfmHeroCardDefaults.Subtitle(subtitle) },
   )
+}
+
+@Composable
+internal fun BulkDuplicateSelectionBar(
+  selectedCount: Int,
+  allDefaultSelected: Boolean,
+  hasAllCopiesWarning: Boolean,
+  onToggleSelectAll: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val colors = MaterialTheme.colorScheme
+  val typography = MaterialTheme.typography
+  val statusText = when {
+    selectedCount == 0 -> "None selected"
+    hasAllCopiesWarning && selectedCount == 1 -> "1 copy selected"
+    hasAllCopiesWarning -> "$selectedCount copies selected"
+    selectedCount == 1 -> "1 copy selected · 1 kept per group"
+    else -> "$selectedCount copies selected · 1 kept per group"
+  }
+
+  Row(
+    modifier = modifier
+      .fillMaxWidth()
+      .padding(vertical = 2.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(12.dp),
+  ) {
+    Text(
+      text = statusText,
+      style = typography.labelMediumEmphasized,
+      color = colors.onSurfaceVariant,
+      modifier = Modifier.weight(1f),
+    )
+    SfmTonalButton(
+      onClick = onToggleSelectAll,
+      containerColor = colors.surfaceContainerHigh,
+      contentColor = colors.primary,
+      contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+    ) {
+      Text(
+        text = if (allDefaultSelected) "Clear all" else "Select all",
+        style = typography.labelLargeEmphasized,
+      )
+    }
+  }
 }
 
 @Composable
