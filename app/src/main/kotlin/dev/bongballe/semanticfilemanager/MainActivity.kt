@@ -58,6 +58,9 @@ import dev.bongballe.features.files.FilesScreen
 import dev.bongballe.features.files.PendingFilesNavigation
 import dev.bongballe.features.now.NowFocusRequest
 import dev.bongballe.features.now.NowScreen
+import dev.bongballe.features.search.SearchBottomSheet
+import dev.bongballe.features.search.SearchLaunchRequest
+import dev.bongballe.features.search.SearchLaunchRequestSaver
 import dev.bongballe.features.settings.SettingsScreen
 import dev.bongballe.libs.base.openAddToCalendar
 import dev.bongballe.libs.design.SfmModalBottomSheet
@@ -269,8 +272,10 @@ class MainActivity(
               }
               AppEntryDestination.AppShell -> {
                 val navigationState = rememberAppNavigationState()
-                var showCommandSheet by remember { mutableStateOf(false) }
-                var commandSheetContext by remember { mutableStateOf<String?>(null) }
+                var searchRequest by rememberSaveable(stateSaver = SearchLaunchRequestSaver) {
+                  mutableStateOf<SearchLaunchRequest?>(null)
+                }
+                var nextSearchRequestId by rememberSaveable { mutableLongStateOf(1L) }
                 var shareCleanTarget by remember { mutableStateOf<DocumentId?>(null) }
                 var suppressBottomChrome by remember { mutableStateOf(false) }
                 var filesReselectTick by remember { mutableIntStateOf(0) }
@@ -297,8 +302,7 @@ class MainActivity(
                 if (currentDeepLink != null) {
                   LaunchedEffect(currentDeepLink) {
                     val deepLink = currentDeepLink
-                    showCommandSheet = false
-                    commandSheetContext = null
+                    searchRequest = null
                     shareCleanTarget = null
                     deepLink.notificationId?.let(insightNotificationPublisher::cancelNotification)
                     when (deepLink.target) {
@@ -345,8 +349,7 @@ class MainActivity(
                 AppShell(
                   navigationState = navigationState,
                   onOpenCommandSearch = {
-                    commandSheetContext = null
-                    showCommandSheet = true
+                    searchRequest = SearchLaunchRequest(id = nextSearchRequestId++)
                   },
                   hideBottomChrome = suppressBottomChrome,
                   nowContent = { onOpenSettings, nowModifier ->
@@ -398,10 +401,13 @@ class MainActivity(
                         shareCleanTarget = docId
                       },
                       onSuppressBottomChromeChange = { suppress -> suppressBottomChrome = suppress },
-                      onAskAboutDossier = { dossierName ->
-                        logcat(LogPriority.DEBUG) { "Opened command sheet for dossier" }
-                        commandSheetContext = "Ask about $dossierName"
-                        showCommandSheet = true
+                      onAskAboutDossier = { dossierId, dossierName ->
+                        logcat(LogPriority.DEBUG) { "Opened search sheet for collection" }
+                        searchRequest = SearchLaunchRequest(
+                          id = nextSearchRequestId++,
+                          dossierId = dossierId,
+                          dossierName = dossierName,
+                        )
                       },
                       onReviewReclaimable = { focusInsightId ->
                         logcat(LogPriority.DEBUG) {
@@ -434,15 +440,10 @@ class MainActivity(
                   },
                 )
 
-                if (showCommandSheet) {
-                  PlaceholderBottomSheet(
-                    title = commandSheetContext ?: "Search & Ask",
-                    body = "Instant filename lookup, hybrid semantic search, and on-device Ask " +
-                      "will open from this bar in upcoming updates.",
-                    onDismissRequest = {
-                      showCommandSheet = false
-                      commandSheetContext = null
-                    },
+                searchRequest?.let { request ->
+                  SearchBottomSheet(
+                    launchRequest = request,
+                    onDismissRequest = { searchRequest = null },
                   )
                 }
 

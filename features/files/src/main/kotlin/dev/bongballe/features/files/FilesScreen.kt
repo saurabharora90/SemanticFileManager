@@ -111,7 +111,7 @@ fun FilesScreen(
   onOpenSettings: () -> Unit,
   onShareClean: (DocumentId) -> Unit,
   onSuppressBottomChromeChange: (Boolean) -> Unit,
-  onAskAboutDossier: (String) -> Unit,
+  onAskAboutDossier: (String, String) -> Unit,
   onReviewReclaimable: (String?) -> Unit,
   modifier: Modifier = Modifier,
   reselectTick: Int = 0,
@@ -262,7 +262,7 @@ fun FilesScreen(
         viewModel.showMessage("No calendar app available")
       }
     },
-    onAskAboutDossier = { viewModel.uiState.value.activeDossier?.let { onAskAboutDossier(it.name) } },
+    onAskAboutDossier = { viewModel.uiState.value.activeDossier?.let { onAskAboutDossier(it.id, it.name) } },
     onEmptyTrashRequest = viewModel::requestEmptyTrash,
     onRestoreTrash = viewModel::restoreTrashedDocument,
     onDismissActionSheet = viewModel::dismissActionSheet,

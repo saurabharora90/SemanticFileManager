@@ -1,0 +1,405 @@
+package dev.bongballe.features.search
+
+import com.google.common.truth.Truth.assertThat
+import dev.bongballe.data.files.FileStorageRepository
+import dev.bongballe.data.files.ImageFingerprint
+import dev.bongballe.data.index.DocumentCatalogRepository
+import dev.bongballe.data.index.SearchRepository
+import dev.bongballe.data.llm.DocumentAskRepository
+import dev.bongballe.data.preferences.UserPreferencesRepository
+import dev.bongballe.libs.model.AskAnswer
+import dev.bongballe.libs.model.Citation
+import dev.bongballe.libs.model.DocumentComparison
+import dev.bongballe.libs.model.DocumentId
+import dev.bongballe.libs.model.DocumentMetadata
+import dev.bongballe.libs.model.DocumentType
+import dev.bongballe.libs.model.LlmAvailability
+import dev.bongballe.libs.model.SearchDiscoverySnapshot
+import dev.bongballe.libs.model.SearchHit
+import dev.bongballe.libs.model.SearchSuggestion
+import dev.bongballe.libs.model.SearchSuggestionSource
+import dev.bongballe.libs.model.TrashedDocument
+import dev.bongballe.libs.model.UserPreferences
+import java.io.File
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class SearchViewModelTest {
+
+  private val dispatcher = StandardTestDispatcher()
+  private lateinit var appScope: TestScope
+  private lateinit var searchRepo: FakeSearchRepository
+  private lateinit var catalogRepo: FakeDocumentCatalogRepository
+  private lateinit var askRepo: FakeDocumentAskRepository
+  private lateinit var prefsRepo: FakeUserPreferencesRepository
+  private lateinit var viewModel: SearchViewModel
+
+  private val pdfId = DocumentId("Documents/espresso-manual.pdf")
+  private val imgId = DocumentId("Screenshots/espresso-receipt.jpg")
+  private val filenameOnlyId = DocumentId("Downloads/espresso-notes.txt")
+
+  @Before
+  fun setUp() {
+    Dispatchers.setMain(dispatcher)
+    appScope = TestScope(dispatcher)
+    searchRepo = FakeSearchRepository(
+      discoveryInitial = SearchDiscoverySnapshot(
+        searchableDocumentCount = 12,
+        searchableImageCount = 8,
+        suggestions = listOf(
+          SearchSuggestion("Apartment Lease", SearchSuggestionSource.COLLECTION),
+          SearchSuggestion("password", SearchSuggestionSource.OCR_IMAGE),
+        ),
+      ),
+      instantByQuery = mapOf(
+        "espresso" to listOf(
+          metadata(pdfId, "espresso-manual.pdf", DocumentType.PDF, 3_200L),
+          metadata(filenameOnlyId, "espresso-notes.txt", DocumentType.TEXT, 512L),
+        ),
+      ),
+      hitsByQuery = mapOf(
+        "espresso" to listOf(
+          SearchHit(
+            documentId = pdfId,
+            displayName = "espresso-manual.pdf",
+            pageNumber = 4,
+            snippet = "24-month limited warranty covers boiler.",
+            score = 0.9f,
+            documentType = DocumentType.PDF,
+          ),
+          SearchHit(
+            documentId = imgId,
+            displayName = "espresso-receipt.jpg",
+            pageNumber = 1,
+            snippet = "Receipt espresso order 489.",
+            score = 0.8f,
+            documentType = DocumentType.IMAGE,
+          ),
+        ),
+      ),
+    )
+    catalogRepo = FakeDocumentCatalogRepository(
+      mapOf(
+        pdfId to metadata(pdfId, "espresso-manual.pdf", DocumentType.PDF, 3_200L),
+        imgId to metadata(imgId, "espresso-receipt.jpg", DocumentType.IMAGE, 620L),
+      ),
+    )
+    askRepo = FakeDocumentAskRepository()
+    prefsRepo = FakeUserPreferencesRepository()
+    viewModel = SearchViewModel(
+      searchRepository = searchRepo,
+      documentCatalogRepository = catalogRepo,
+      documentAskRepository = askRepo,
+      fileStorage = FakeFileStorageRepository(),
+      userPreferencesRepository = prefsRepo,
+      appScope = appScope,
+      ioDispatcher = dispatcher,
+      debounceMillis = 0L,
+      autoLoad = true,
+    )
+  }
+
+  @After
+  fun tearDown() {
+    Dispatchers.resetMain()
+  }
+
+  @Test
+  fun zeroQueryLaunch_loadsDiscoveryAndDoesNotMarkFirstSearch() = runTest(dispatcher) {
+    viewModel.applyLaunchRequest(SearchLaunchRequest(id = 1L))
+    advanceUntilIdle()
+
+    val state = viewModel.uiState.value
+    assertThat(state.isZeroQuery).isTrue()
+    assertThat(state.discovery.totalSearchableCount).isEqualTo(20)
+    assertThat(state.discovery.suggestions).hasSize(2)
+    assertThat(prefsRepo.firstSearchWrites).isEqualTo(0)
+  }
+
+  @Test
+  fun selectSuggestion_runsHybridSearchDeduplicatesInstantHitsAndGraduatesOnce() = runTest(dispatcher) {
+    viewModel.onSelectSuggestion("espresso")
+    advanceUntilIdle()
+
+    val state = viewModel.uiState.value
+    assertThat(state.isSearching).isFalse()
+    assertThat(state.contentHits.map { it.documentId }).containsExactly(pdfId, imgId).inOrder()
+    assertThat(state.contentHits.first().sizeBytes).isEqualTo(3_200L)
+    assertThat(state.instantHits.map { it.documentId }).containsExactly(filenameOnlyId)
+    assertThat(prefsRepo.state.value.hasCompletedFirstSearch).isTrue()
+    assertThat(prefsRepo.firstSearchWrites).isEqualTo(1)
+
+    // Subsequent search does not spam DataStore.
+    viewModel.onSelectSuggestion("espresso")
+    advanceUntilIdle()
+    assertThat(prefsRepo.firstSearchWrites).isEqualTo(1)
+  }
+
+  @Test
+  fun submitQuestion_whenLlmReady_runsScopedAskAndClearScopeCancelsAndRedispatches() = runTest(dispatcher) {
+    val gate = CompletableDeferred<AskAnswer>()
+    askRepo.availability = LlmAvailability.Ready("gemini-nano")
+    askRepo.deferredAnswer = gate
+
+    viewModel.applyLaunchRequest(
+      SearchLaunchRequest(id = 2L, dossierId = "lease-1", dossierName = "Apartment Lease"),
+    )
+    advanceUntilIdle()
+    assertThat(askRepo.availabilityCalls).isEqualTo(1)
+
+    viewModel.onQueryChange("espresso")
+    viewModel.onSubmitQuery()
+    dispatcher.scheduler.runCurrent()
+
+    assertThat(searchRepo.lastInstantDossierId).isEqualTo("lease-1")
+    assertThat(searchRepo.lastSearchDossierId).isEqualTo("lease-1")
+    assertThat(viewModel.uiState.value.askState.isLoading).isTrue()
+    assertThat(askRepo.lastDossierId).isEqualTo("lease-1")
+
+    gate.complete(
+      AskAnswer(
+        answer = "Renews on Nov 15 [1].",
+        citations = listOf(Citation(1, pdfId, "espresso-manual.pdf", pageNumber = 4, excerpt = "Nov 15")),
+        isGrounded = true,
+      ),
+    )
+    advanceUntilIdle()
+
+    assertThat(viewModel.uiState.value.askState.isLoading).isFalse()
+    assertThat(viewModel.uiState.value.askState.answer?.answer).isEqualTo("Renews on Nov 15 [1].")
+
+    viewModel.clearScope()
+    advanceUntilIdle()
+    assertThat(viewModel.uiState.value.scopedDossierId).isNull()
+    assertThat(viewModel.uiState.value.askState.answer).isNull()
+    assertThat(searchRepo.lastInstantDossierId).isNull()
+    assertThat(searchRepo.lastSearchDossierId).isNull()
+  }
+
+  @Test
+  fun resetSession_cancelsInFlightWorkClearsStateAndAllowsSameRequestId() = runTest(dispatcher) {
+    val gate = CompletableDeferred<AskAnswer>()
+    askRepo.availability = LlmAvailability.Ready("gemini-nano")
+    askRepo.deferredAnswer = gate
+
+    viewModel.applyLaunchRequest(SearchLaunchRequest(id = 1L, initialQuery = "espresso"))
+    advanceUntilIdle()
+    viewModel.askOnDevice()
+    dispatcher.scheduler.runCurrent()
+    assertThat(viewModel.uiState.value.askState.isLoading).isTrue()
+
+    viewModel.resetSession()
+    advanceUntilIdle()
+
+    val cleared = viewModel.uiState.value
+    assertThat(cleared.isZeroQuery).isTrue()
+    assertThat(cleared.contentHits).isEmpty()
+    assertThat(cleared.instantHits).isEmpty()
+    assertThat(cleared.askState.isLoading).isFalse()
+    assertThat(cleared.askState.answer).isNull()
+
+    // Reopening with the same request id works cleanly after resetSession().
+    viewModel.applyLaunchRequest(SearchLaunchRequest(id = 1L, initialQuery = "espresso"))
+    advanceUntilIdle()
+    assertThat(viewModel.uiState.value.contentHits).hasSize(2)
+  }
+
+  @Test
+  fun typing_runsLayer1ImmediatelyBeforeDebouncedLayer2AndCancelsStaleSearch() = runTest(dispatcher) {
+    val debouncedVm = SearchViewModel(
+      searchRepository = searchRepo,
+      documentCatalogRepository = catalogRepo,
+      documentAskRepository = askRepo,
+      fileStorage = FakeFileStorageRepository(),
+      userPreferencesRepository = prefsRepo,
+      appScope = appScope,
+      ioDispatcher = dispatcher,
+      debounceMillis = 150L,
+      autoLoad = true,
+    )
+
+    debouncedVm.onQueryChange("espresso")
+    dispatcher.scheduler.runCurrent()
+    assertThat(debouncedVm.uiState.value.instantHits).hasSize(2)
+    assertThat(debouncedVm.uiState.value.contentHits).isEmpty()
+    assertThat(searchRepo.searchQueries).isEmpty()
+
+    dispatcher.scheduler.advanceTimeBy(100L)
+    debouncedVm.onQueryChange("other")
+    dispatcher.scheduler.advanceTimeBy(150L)
+    dispatcher.scheduler.runCurrent()
+
+    assertThat(searchRepo.searchQueries).containsExactly("other")
+  }
+
+  @Test
+  fun queryRevision_incrementsOnlyOnProgrammaticChanges() = runTest(dispatcher) {
+    val initialRev = viewModel.uiState.value.queryRevision
+    viewModel.applyLaunchRequest(SearchLaunchRequest(id = 10L, initialQuery = "espresso"))
+    advanceUntilIdle()
+    val afterLaunch = viewModel.uiState.value.queryRevision
+    assertThat(afterLaunch).isEqualTo(initialRev + 1L)
+
+    viewModel.onQueryChange("espresso manual")
+    assertThat(viewModel.uiState.value.queryRevision).isEqualTo(afterLaunch)
+
+    viewModel.onSelectSuggestion("warranty")
+    assertThat(viewModel.uiState.value.queryRevision).isEqualTo(afterLaunch + 1L)
+
+    viewModel.clearQuery()
+    assertThat(viewModel.uiState.value.queryRevision).isEqualTo(afterLaunch + 2L)
+  }
+
+  @Test
+  fun submitQuestion_whenLlmUnavailable_skipsAskAndRunsSearchOnly() = runTest(dispatcher) {
+    askRepo.availability = LlmAvailability.Unavailable("AICore missing")
+
+    viewModel.applyLaunchRequest(SearchLaunchRequest(id = 3L))
+    advanceUntilIdle()
+    viewModel.onQueryChange("espresso?")
+    viewModel.onSubmitQuery()
+    advanceUntilIdle()
+
+    assertThat(askRepo.askCalls).isEqualTo(0)
+    assertThat(viewModel.uiState.value.canAskOnDevice).isFalse()
+    assertThat(viewModel.uiState.value.askState.answer).isNull()
+  }
+
+  @Test
+  fun clearQuery_resetsResultsAndAskState() = runTest(dispatcher) {
+    viewModel.onSelectSuggestion("espresso")
+    advanceUntilIdle()
+    assertThat(viewModel.uiState.value.contentHits).isNotEmpty()
+
+    viewModel.clearQuery()
+    advanceUntilIdle()
+
+    val state = viewModel.uiState.value
+    assertThat(state.isZeroQuery).isTrue()
+    assertThat(state.contentHits).isEmpty()
+    assertThat(state.instantHits).isEmpty()
+    assertThat(state.isSearching).isFalse()
+  }
+
+  private fun metadata(id: DocumentId, name: String, type: DocumentType, sizeBytes: Long) =
+    DocumentMetadata(
+      id = id,
+      displayName = name,
+      type = type,
+      sizeBytes = sizeBytes,
+      lastModifiedEpochMillis = 1_700_000_000_000L,
+    )
+
+  private class FakeSearchRepository(
+    discoveryInitial: SearchDiscoverySnapshot,
+    private val instantByQuery: Map<String, List<DocumentMetadata>>,
+    private val hitsByQuery: Map<String, List<SearchHit>>,
+  ) : SearchRepository {
+    val discoveryFlow = MutableStateFlow(discoveryInitial)
+    val searchQueries = mutableListOf<String>()
+    var lastInstantDossierId: String? = "unset"
+    var lastSearchDossierId: String? = "unset"
+
+    override suspend fun instantSearch(
+      query: String,
+      limit: Int,
+      dossierId: String?,
+    ): List<DocumentMetadata> {
+      lastInstantDossierId = dossierId
+      return instantByQuery[query].orEmpty().take(limit)
+    }
+
+    override suspend fun search(
+      query: String,
+      limit: Int,
+      minScore: Float,
+      dossierId: String?,
+    ): List<SearchHit> {
+      lastSearchDossierId = dossierId
+      searchQueries.add(query)
+      return hitsByQuery[query].orEmpty().take(limit)
+    }
+
+    override fun observeSearchDiscovery(maxSuggestions: Int): Flow<SearchDiscoverySnapshot> = discoveryFlow
+  }
+
+  private class FakeDocumentCatalogRepository(private val byId: Map<DocumentId, DocumentMetadata>) :
+    DocumentCatalogRepository {
+    override suspend fun getMetadataByIds(ids: Set<DocumentId>): Map<DocumentId, DocumentMetadata> =
+      byId.filterKeys { it in ids }
+  }
+
+  private class FakeDocumentAskRepository : DocumentAskRepository {
+    var availability: LlmAvailability = LlmAvailability.Unavailable("Not ready")
+    var deferredAnswer: CompletableDeferred<AskAnswer>? = null
+    var lastDossierId: String? = null
+    var askCalls: Int = 0
+    var availabilityCalls: Int = 0
+
+    override suspend fun checkAvailability(): LlmAvailability {
+      availabilityCalls++
+      return availability
+    }
+    override suspend fun prepareModel(): LlmAvailability = availability
+    override suspend fun ask(question: String, dossierId: String?, maxContextChunks: Int): AskAnswer {
+      askCalls++
+      lastDossierId = dossierId
+      return deferredAnswer?.await()
+        ?: AskAnswer(answer = "Stub answer", citations = emptyList(), isGrounded = false)
+    }
+    override suspend fun compareVersions(previousId: DocumentId, latestId: DocumentId): DocumentComparison =
+      error("Unused")
+    override suspend fun suggestDossierLabel(documentTitles: List<String>, excerpts: List<String>): String? = null
+  }
+
+  private class FakeUserPreferencesRepository : UserPreferencesRepository {
+    val state = MutableStateFlow(UserPreferences())
+    var firstSearchWrites: Int = 0
+    override val preferences: Flow<UserPreferences> = state
+    override suspend fun getPreferences(): UserPreferences = state.value
+    override suspend fun addExcludedDir(relativeDir: String) = Unit
+    override suspend fun removeExcludedDir(relativeDir: String) = Unit
+    override suspend fun setOcrEnabled(enabled: Boolean) = Unit
+    override suspend fun setSmartDossierLabelsEnabled(enabled: Boolean) = Unit
+    override suspend fun setDeadlineRemindersEnabled(enabled: Boolean) = Unit
+    override suspend fun setDuplicateAlertsEnabled(enabled: Boolean) = Unit
+    override suspend fun setWeeklyStorageDigestEnabled(enabled: Boolean) = Unit
+    override suspend fun setOnboardingCompleted(completed: Boolean) = Unit
+    override suspend fun setLastStorageDigestNotifiedEpochMillis(epochMillis: Long) = Unit
+    override suspend fun setHasCompletedFirstSearch(completed: Boolean) {
+      firstSearchWrites++
+      state.value = state.value.copy(hasCompletedFirstSearch = completed)
+    }
+    override suspend fun setSearchNudgeDismissed(dismissed: Boolean) {
+      state.value = state.value.copy(searchNudgeDismissed = dismissed)
+    }
+  }
+
+  private class FakeFileStorageRepository : FileStorageRepository {
+    override suspend fun scanDocuments(excludedRelativeDirs: Set<String>): List<DocumentMetadata> = emptyList()
+    override fun resolveFile(id: DocumentId): File = File("/tmp", id.relativePath)
+    override suspend fun computeSha256(id: DocumentId): String = "0"
+    override suspend fun computeImageFingerprint(id: DocumentId): ImageFingerprint? = null
+    override suspend fun trashDocument(id: DocumentId, nowEpochMillis: Long): TrashedDocument = error("Unused")
+    override suspend fun restoreDocument(id: DocumentId): Boolean = false
+    override suspend fun listTrashedDocuments(): List<TrashedDocument> = emptyList()
+    override suspend fun purgeExpiredTrash(nowEpochMillis: Long, retentionMillis: Long): Int = 0
+    override suspend fun listDirectory(directory: File): List<File> = emptyList()
+    override suspend fun renameFile(file: File, newName: String): File? = file
+    override suspend fun moveFile(file: File, targetDirectory: File): File? = file
+    override suspend fun copyFile(file: File, targetDirectory: File): File? = file
+  }
+}
