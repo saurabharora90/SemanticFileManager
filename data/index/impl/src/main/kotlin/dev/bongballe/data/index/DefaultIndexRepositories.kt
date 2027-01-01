@@ -22,6 +22,7 @@ import dev.zacsweers.metro.ContributesBinding
 import dev.zacsweers.metro.Inject
 import java.util.Locale
 import java.util.UUID
+import java.util.regex.Pattern
 import kotlin.coroutines.CoroutineContext
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
@@ -299,6 +300,17 @@ internal constructor(
     }
     if (unionIds.isEmpty()) return emptyList()
 
+    val nonEmptyTerms = queryTerms.filter { it.isNotEmpty() }
+    val queryPattern = if (nonEmptyTerms.isEmpty()) {
+      null
+    } else {
+      val alternation = nonEmptyTerms
+        .distinct()
+        .sortedByDescending { it.length }
+        .joinToString("|") { Pattern.quote(it) }
+      Pattern.compile(alternation, Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE)
+    }
+
     val maxRrf = if (vectorRan) 2f / (RRF_K + 1) else 1f / (RRF_K + 1)
     return unionIds.mapNotNull { docId ->
       val doc = docsById[docId] ?: return@mapNotNull null
@@ -321,7 +333,7 @@ internal constructor(
           documentId = doc.id,
           displayName = doc.displayName,
           pageNumber = snippetSource.pageNumber,
-          snippet = buildCenteredSnippet(snippetSource.text, queryTerms, MAX_SNIPPET_CHARS),
+          snippet = buildCenteredSnippet(snippetSource.text, queryPattern, MAX_SNIPPET_CHARS),
           score = normalizedScore,
           semanticScore = vec?.score ?: 0f,
           keywordScore = kw?.score ?: 0f,
@@ -334,19 +346,10 @@ internal constructor(
     ).take(limit)
   }
 
-  private fun buildCenteredSnippet(text: String, queryTerms: List<String>, maxChars: Int): String {
+  private fun buildCenteredSnippet(text: String, queryPattern: Pattern?, maxChars: Int): String {
     if (text.length <= maxChars) return text
-    val lower = text.lowercase(Locale.ROOT)
-    var bestStart = -1
-    var bestLength = 0
-    for (term in queryTerms) {
-      val idx = lower.indexOf(term)
-      if (idx >= 0 && (bestStart == -1 || idx < bestStart)) {
-        bestStart = idx
-        bestLength = term.length
-      }
-    }
-    if (bestStart < 0) {
+    val matcher = queryPattern?.matcher(text)
+    if (matcher == null || !matcher.find()) {
       val budget = (maxChars - 1).coerceAtLeast(1)
       var end = budget.coerceAtMost(text.length)
       val prevSpace = text.lastIndexOf(' ', end)
@@ -355,7 +358,8 @@ internal constructor(
       return text.substring(0, end).trimEnd() + "…"
     }
 
-    val matchEnd = (bestStart + bestLength).coerceAtMost(text.length)
+    val bestStart = matcher.start()
+    val matchEnd = matcher.end().coerceAtMost(text.length)
     val budget = (maxChars - 2).coerceAtLeast(1)
     val center = (bestStart + matchEnd) / 2
     var start = (center - budget / 2).coerceAtLeast(0)

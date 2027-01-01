@@ -667,7 +667,7 @@ internal class EmbeddingDossierClusterer(
         name = resolvedName,
         documentIds = freshDocs,
         isLlmLabeled = keepLlmLabel,
-        enrichmentAttempted = matched.enrichmentAttempted && sameMembership && keepLlmLabel,
+        enrichmentAttempted = matched.enrichmentAttempted && sameMembership && (!matched.isLlmLabeled || keepLlmLabel),
       ),
       centroid = candidate.centroid,
       sparseCentroid = candidate.sparseCentroid,
@@ -794,7 +794,7 @@ internal class EmbeddingDossierClusterer(
       dossier = winner.dossier.copy(
         documentIds = mergedDocs,
         isLlmLabeled = keepLlmLabel,
-        enrichmentAttempted = winner.dossier.enrichmentAttempted && sameMembership && keepLlmLabel,
+        enrichmentAttempted = winner.dossier.enrichmentAttempted && sameMembership,
       ),
       centroid = mergedDense,
       sparseCentroid = mergedSparse,

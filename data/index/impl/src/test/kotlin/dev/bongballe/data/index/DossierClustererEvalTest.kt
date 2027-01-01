@@ -403,6 +403,44 @@ class DossierClustererEvalTest {
     assertThat(canonicalNames).containsNoDuplicates()
   }
 
+  @Test
+  fun preservesEnrichmentAttemptedWhenAutoDossierMembershipIsUnchangedAndNotLlmLabeled() {
+    val d1 = indexedDoc("Docs/alpha_1.pdf", unitBasis(256, 0, 0.01f))
+    val d2 = indexedDoc("Docs/alpha_2.pdf", unitBasis(256, 0, -0.01f))
+    val d3 = indexedDoc("Docs/alpha_3.pdf", unitBasis(256, 0, 0.02f))
+    val chunks = mapOf(
+      d1.metadata.id to listOf("Alpha notes"),
+      d2.metadata.id to listOf("Alpha record"),
+      d3.metadata.id to listOf("Alpha summary"),
+    )
+    val existing = Dossier(
+      id = "dossier:alpha:1",
+      name = "Alpha",
+      documentIds = listOf(d1.metadata.id, d2.metadata.id),
+      isLlmLabeled = false,
+      enrichmentAttempted = true,
+    )
+
+    val unchanged = clusterer.buildDossiers(
+      documents = listOf(d1, d2),
+      chunkTextsByDoc = chunks,
+      existingDossiers = listOf(existing),
+    )
+    assertThat(unchanged).hasSize(1)
+    assertThat(unchanged.single().id).isEqualTo(existing.id)
+    assertThat(unchanged.single().isLlmLabeled).isFalse()
+    assertThat(unchanged.single().enrichmentAttempted).isTrue()
+
+    val expanded = clusterer.buildDossiers(
+      documents = listOf(d1, d2, d3),
+      chunkTextsByDoc = chunks,
+      existingDossiers = listOf(existing),
+    )
+    assertThat(expanded).hasSize(1)
+    assertThat(expanded.single().id).isEqualTo(existing.id)
+    assertThat(expanded.single().enrichmentAttempted).isFalse()
+  }
+
   private fun indexedDoc(
     path: String,
     vector: FloatArray?,

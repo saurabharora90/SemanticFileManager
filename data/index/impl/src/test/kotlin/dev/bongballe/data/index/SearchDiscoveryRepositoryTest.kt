@@ -345,6 +345,34 @@ class SearchDiscoveryRepositoryTest {
     )
     assertThat(searchRepo.search("report").map { it.documentId }).containsExactly(reportId)
     assertThat(searchRepo.search("report-1").map { it.documentId }).containsExactly(reportId)
+
+    val caseFoldId = DocumentId("Documents/turkish-casefold.txt")
+    val caseFoldText = "İ".repeat(400) + " CaseFold marker summary " + "routine appendix details ".repeat(35)
+    store.upsertDocument(
+      document = IndexedDocument(
+        metadata = DocumentMetadata(
+          id = caseFoldId,
+          displayName = "turkish-casefold.txt",
+          type = DocumentType.TEXT,
+          sizeBytes = caseFoldText.length.toLong(),
+          lastModifiedEpochMillis = 3_000L,
+          extractionStatus = ExtractionStatus.INDEXED,
+        ),
+        documentVector = null,
+      ),
+      chunks = listOf(
+        IndexedChunk(
+          chunk = DocumentChunk(caseFoldId, pageNumber = 1, chunkIndex = 0, text = caseFoldText),
+          vector = null,
+        ),
+      ),
+    )
+    val caseFoldHits = searchRepo.search("casefold")
+    assertThat(caseFoldHits).hasSize(1)
+    assertThat(caseFoldHits.single().snippet.length).isAtMost(600)
+    assertThat(caseFoldHits.single().snippet).startsWith("…")
+    assertThat(caseFoldHits.single().snippet).endsWith("…")
+    assertThat(caseFoldHits.single().snippet).contains("CaseFold")
   }
 
   @Test
