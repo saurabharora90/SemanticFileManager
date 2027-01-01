@@ -151,6 +151,8 @@ class FilesViewModel internal constructor(
   private val inFlightTrashMutations = AtomicInteger(0)
   private val trashMutationEpoch = AtomicLong(0L)
 
+  // Prevents selectType from staying stuck in isLoadingTypeFiles = true when MutableStateFlow conflates
+  // rapid A -> null -> A transitions with unchanged inputs before the intermediate null projection commits.
   @Volatile
   private var lastProjection: FilesProjectionResult? = null
 
