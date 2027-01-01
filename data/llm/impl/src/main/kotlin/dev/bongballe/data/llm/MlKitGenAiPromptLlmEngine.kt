@@ -639,6 +639,7 @@ class MlKitGenAiPromptLlmEngine internal constructor(
     var checking = true
     while (checking && candidate.length > MIN_TRUNCATED_CHARS) {
       val countResult = countTokensOrNull(
+        loaded = loaded,
         client = client,
         prompt = candidate,
         maxOutputTokens = effectiveMaxOutputTokens,
@@ -674,6 +675,7 @@ class MlKitGenAiPromptLlmEngine internal constructor(
   }
 
   private suspend fun countTokensOrNull(
+    loaded: LoadedClient,
     client: PromptModelClient,
     prompt: String,
     maxOutputTokens: Int,
@@ -690,6 +692,7 @@ class MlKitGenAiPromptLlmEngine internal constructor(
       else -> throw translateGenerationGenAiException(e)
     }
   } catch (e: RemoteException) {
+    evictLoadedClient(loaded)
     throw LlmTransientException("Android AICore connection interrupted.", e)
   }
 

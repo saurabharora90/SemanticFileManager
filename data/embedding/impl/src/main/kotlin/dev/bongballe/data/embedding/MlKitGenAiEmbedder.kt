@@ -243,7 +243,6 @@ class MlKitGenAiEmbedder internal constructor(
       true
     } catch (e: GenAiException) {
       logcat(LogPriority.WARN) { "ML Kit deprecation check failed: ${e.asLog()}" }
-      loaded.lastDeprecationCheckNanos.compareAndSet(nowNanos, previousNanos)
       false
     }
   }

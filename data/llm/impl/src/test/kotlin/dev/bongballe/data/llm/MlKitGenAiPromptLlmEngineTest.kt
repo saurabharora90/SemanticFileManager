@@ -471,6 +471,38 @@ class MlKitGenAiPromptLlmEngineTest {
     bgEngine.close()
   }
 
+  @Test
+  fun generate_evictsCachedClientWhenCountTokensThrowsRemoteException(): Unit = runBlocking {
+    var countTokenCalls = 0
+    val firstClient = FakePromptModelClient(
+      status = FeatureStatus.AVAILABLE,
+      onCountTokens = { prompt ->
+        countTokenCalls += 1
+        if (countTokenCalls == 2) throw RemoteException("Binder dead")
+        prompt.length / 4
+      },
+      onGenerate = { _, _ -> "first-ok" },
+    )
+    val secondClient = FakePromptModelClient(
+      status = FeatureStatus.AVAILABLE,
+      onGenerate = { _, _ -> "second-ok" },
+    )
+    val clients = ArrayDeque(listOf(firstClient, secondClient))
+    val engine = MlKitGenAiPromptLlmEngine(clientFactory = { clients.removeFirst() })
+
+    assertThat(engine.generate("a".repeat(80))).isEqualTo("first-ok")
+    assertThat(firstClient.closed).isFalse()
+
+    assertThrows(LlmTransientException::class.java) {
+      runBlocking { engine.generate("b".repeat(80)) }
+    }
+    assertThat(firstClient.closed).isTrue()
+
+    assertThat(engine.generate("c".repeat(80))).isEqualTo("second-ok")
+    assertThat(secondClient.closed).isFalse()
+    engine.close()
+  }
+
   private class FakePromptModelClient(
     private val status: Int = FeatureStatus.AVAILABLE,
     private val baseModelName: String = "nano-v3",
