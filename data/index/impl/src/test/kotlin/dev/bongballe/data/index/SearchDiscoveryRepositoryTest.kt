@@ -323,6 +323,29 @@ class SearchDiscoveryRepositoryTest {
 
     assertThat(searchRepo.search("k-1").map { it.documentId }).containsExactly(docId)
     assertThat(searchRepo.search("確定申告").map { it.documentId }).containsExactly(docId)
+
+    val reportId = DocumentId("Downloads/report-1.pdf")
+    store.upsertDocument(
+      document = IndexedDocument(
+        metadata = DocumentMetadata(
+          id = reportId,
+          displayName = "report-1.pdf",
+          type = DocumentType.PDF,
+          sizeBytes = 64L,
+          lastModifiedEpochMillis = 2_000L,
+          extractionStatus = ExtractionStatus.INDEXED,
+        ),
+        documentVector = null,
+      ),
+      chunks = listOf(
+        IndexedChunk(
+          chunk = DocumentChunk(reportId, pageNumber = 1, chunkIndex = 0, text = "Quarterly summary report-1."),
+          vector = null,
+        ),
+      ),
+    )
+    assertThat(searchRepo.search("report").map { it.documentId }).containsExactly(reportId)
+    assertThat(searchRepo.search("report-1").map { it.documentId }).containsExactly(reportId)
   }
 
   @Test

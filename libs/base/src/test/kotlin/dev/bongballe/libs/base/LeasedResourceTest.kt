@@ -2,6 +2,7 @@ package dev.bongballe.libs.base
 
 import com.google.common.truth.Truth.assertThat
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.startCoroutine
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -114,5 +115,36 @@ class LeasedResourceTest {
     val emoji = "ab😀cd" // length 6; high surrogate at index 2, low at index 3
     assertThat(truncateSurrogateSafe(emoji, 3)).isEqualTo("ab")
     assertThat(truncateSurrogateSafe(emoji, 4)).isEqualTo("ab😀")
+  }
+
+  @Test
+  fun withLease_alreadyCancelledCallerPropagatesCancellationEvenWhenClosed() = runBlocking {
+    val resource = CountingCloseable()
+    val leased = LeasedResource(resource, closedMessage = "gone")
+    leased.close()
+
+    var onClosedCalled = false
+    val cancelledJob = kotlinx.coroutines.Job().apply {
+      cancel(kotlinx.coroutines.CancellationException("caller-cancelled"))
+    }
+    val outcome = CompletableDeferred<Result<Unit>>()
+    val invokeWithLease: suspend () -> Unit = {
+      leased.withLease(
+        onClosed = { ce ->
+          onClosedCalled = true
+          throw IllegalStateException("masked", ce)
+        },
+      ) {
+        error("should not run")
+      }
+    }
+    invokeWithLease.startCoroutine(
+      completion = kotlin.coroutines.Continuation(cancelledJob + kotlinx.coroutines.Dispatchers.Unconfined) { result ->
+        outcome.complete(result)
+      },
+    )
+
+    assertThat(outcome.await().exceptionOrNull()).isInstanceOf(kotlinx.coroutines.CancellationException::class.java)
+    assertThat(onClosedCalled).isFalse()
   }
 }

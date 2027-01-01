@@ -166,22 +166,19 @@ internal object Bm25Scorer {
             if (text.codePointCount(segStart, i) < MIN_TOKEN_LENGTH) {
               hasShortSegment = true
             }
-            if (hasShortSegment) {
-              if (i - start >= MIN_TOKEN_LENGTH) {
-                consumer(text.substring(start, i).lowercase(Locale.ROOT))
-              }
-            } else {
-              var s = start
-              var p = start
-              while (p <= i) {
-                if (p == i || text[p] == '-') {
-                  if (p - s >= MIN_TOKEN_LENGTH) {
-                    consumer(text.substring(s, p).lowercase(Locale.ROOT))
-                  }
-                  s = p + 1
+            if (hasShortSegment && i - start >= MIN_TOKEN_LENGTH) {
+              consumer(text.substring(start, i).lowercase(Locale.ROOT))
+            }
+            var s = start
+            var p = start
+            while (p <= i) {
+              if (p == i || text[p] == '-') {
+                if (p - s >= MIN_TOKEN_LENGTH) {
+                  consumer(text.substring(s, p).lowercase(Locale.ROOT))
                 }
-                p++
+                s = p + 1
               }
+              p++
             }
           } else if (i - start >= MIN_TOKEN_LENGTH) {
             consumer(text.substring(start, i).lowercase(Locale.ROOT))

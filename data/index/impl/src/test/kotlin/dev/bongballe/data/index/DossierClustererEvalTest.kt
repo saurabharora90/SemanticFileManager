@@ -347,6 +347,28 @@ class DossierClustererEvalTest {
     assertThat(canonicalNames).containsNoDuplicates()
   }
 
+  @Test
+  fun collidingAutoDossiersWithoutQualifierUseSequentialNumericSuffix() {
+    val d1 = indexedDoc("Docs/alpha_1.pdf", unitBasis(256, 0, 0.01f))
+    val d2 = indexedDoc("Docs/alpha_2.pdf", unitBasis(256, 0, -0.01f))
+    val d3 = indexedDoc("Docs/alpha_3.pdf", unitBasis(256, 5, 0.01f))
+    val d4 = indexedDoc("Docs/alpha_4.pdf", unitBasis(256, 5, -0.01f))
+
+    val result = clusterer.buildDossiers(
+      documents = listOf(d1, d2, d3, d4),
+      chunkTextsByDoc = mapOf(
+        d1.metadata.id to listOf("Alpha"),
+        d2.metadata.id to listOf("Alpha"),
+        d3.metadata.id to listOf("Alpha"),
+        d4.metadata.id to listOf("Alpha"),
+      ),
+      existingDossiers = emptyList(),
+    )
+
+    assertThat(result).hasSize(2)
+    assertThat(result.map { it.name }).containsExactly("Alpha", "Alpha (2)")
+  }
+
   private fun indexedDoc(
     path: String,
     vector: FloatArray?,

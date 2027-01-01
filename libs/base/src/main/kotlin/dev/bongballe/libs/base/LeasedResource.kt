@@ -28,6 +28,7 @@ class LeasedResource<T : AutoCloseable>(val resource: T, private val closedMessa
   ): R {
     val lease = Job(parent = drainJob)
     return try {
+      coroutineContext.ensureActive()
       if (closeSignal.isCancelled) {
         onClosed(CancellationException(closedMessage))
       }

@@ -808,7 +808,7 @@ internal class EmbeddingDossierClusterer(
     usedKeys: MutableSet<String>,
   ): List<ResolvedAutoDossier> {
     val result = mutableListOf<ResolvedAutoDossier>()
-    for ((index, item) in colliding.withIndex()) {
+    for (item in colliding) {
       val baseName = item.dossier.name
       val baseTokens = DossierNamingRules.tokenizeMeaningful(baseName).toSet()
       val qualifier =
@@ -819,7 +819,7 @@ internal class EmbeddingDossierClusterer(
       var candidateName = if (qualifier != null) "$baseName ($qualifier)" else baseName
       var candidateKey = DossierNamingRules.canonicalDossierLabelKey(candidateName)
       if (candidateKey in usedKeys) {
-        var suffix = index + 2
+        var suffix = 2
         while (DossierNamingRules.canonicalDossierLabelKey("$baseName ($suffix)") in usedKeys) {
           suffix++
         }

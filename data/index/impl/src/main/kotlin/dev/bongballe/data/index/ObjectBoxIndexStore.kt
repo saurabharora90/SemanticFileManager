@@ -288,52 +288,54 @@ internal class ObjectBoxIndexStore private constructor(
     val scopedMatchingIds = if (allowedDocIds != null) matchingDocIds.intersect(allowedDocIds) else matchingDocIds
     if (maxResults <= 0 || (distinctTerms.isEmpty() && scopedMatchingIds.isEmpty())) return emptyList()
     val allowedPaths = allowedDocIds?.map { it.relativePath }?.toTypedArray()
-    val collected = LinkedHashMap<Long, ChunkText>(minOf(maxResults, 64))
+    return boxStore.callInReadTx {
+      val collected = LinkedHashMap<Long, ChunkText>(minOf(maxResults, 64))
 
-    // Stage 1: exact multi-term AND matches so common single terms cannot crowd them out.
-    if (distinctTerms.size >= 2) {
-      val firstCondition: io.objectbox.query.QueryCondition<ChunkEntity> =
-        ChunkEntity_.searchText.contains(distinctTerms.first(), QueryBuilder.StringOrder.CASE_SENSITIVE)
-      val baseAndCondition = distinctTerms.drop(1).fold(firstCondition) { acc, term ->
-        acc.and(ChunkEntity_.searchText.contains(term, QueryBuilder.StringOrder.CASE_SENSITIVE))
-      }
-      val andCondition = if (allowedPaths != null) {
-        baseAndCondition.and(ChunkEntity_.documentPath.oneOf(allowedPaths, QueryBuilder.StringOrder.CASE_SENSITIVE))
-      } else {
-        baseAndCondition
-      }
-      collectChunks(andCondition, maxResults.toLong(), maxResults, collected)
-    }
-
-    // Stage 2: leading chunks from filename-matched docs (capped so one large PDF cannot dominate).
-    if (scopedMatchingIds.isNotEmpty() && collected.size < maxResults) {
-      val paths = scopedMatchingIds.map { it.relativePath }.toTypedArray()
-      val filenameCap = minOf(maxResults - collected.size, maxOf(1, maxResults / 2))
-      val filenameCondition = ChunkEntity_.documentPath
-        .oneOf(paths, QueryBuilder.StringOrder.CASE_SENSITIVE)
-        .and(ChunkEntity_.chunkIndex.less(LEADING_FILENAME_CHUNK_COUNT))
-      collectChunks(filenameCondition, filenameCap.toLong(), maxResults, collected)
-    }
-
-    // Stage 3: backfill remaining budget rarest-term first using cheap count() checks.
-    if (distinctTerms.isNotEmpty() && collected.size < maxResults) {
-      val termCounts = distinctTerms.mapNotNull { term ->
-        val baseCondition = ChunkEntity_.searchText.contains(term, QueryBuilder.StringOrder.CASE_SENSITIVE)
-        val condition = if (allowedPaths != null) {
-          baseCondition.and(ChunkEntity_.documentPath.oneOf(allowedPaths, QueryBuilder.StringOrder.CASE_SENSITIVE))
-        } else {
-          baseCondition
+      // Stage 1: exact multi-term AND matches so common single terms cannot crowd them out.
+      if (distinctTerms.size >= 2) {
+        val firstCondition: io.objectbox.query.QueryCondition<ChunkEntity> =
+          ChunkEntity_.searchText.contains(distinctTerms.first(), QueryBuilder.StringOrder.CASE_SENSITIVE)
+        val baseAndCondition = distinctTerms.drop(1).fold(firstCondition) { acc, term ->
+          acc.and(ChunkEntity_.searchText.contains(term, QueryBuilder.StringOrder.CASE_SENSITIVE))
         }
-        val count = chunkBox.query(condition).build().use { it.count() }
-        if (count > 0L) Triple(term, condition, count) else null
-      }.sortedBy { it.third }
-      for ((_, condition, count) in termCounts) {
-        if (collected.size >= maxResults) break
-        collectChunks(condition, minOf(count, maxResults.toLong()), maxResults, collected)
+        val andCondition = if (allowedPaths != null) {
+          baseAndCondition.and(ChunkEntity_.documentPath.oneOf(allowedPaths, QueryBuilder.StringOrder.CASE_SENSITIVE))
+        } else {
+          baseAndCondition
+        }
+        collectChunks(andCondition, maxResults.toLong(), maxResults, collected)
       }
-    }
 
-    return collected.values.toList()
+      // Stage 2: leading chunks from filename-matched docs (capped so one large PDF cannot dominate).
+      if (scopedMatchingIds.isNotEmpty() && collected.size < maxResults) {
+        val paths = scopedMatchingIds.map { it.relativePath }.toTypedArray()
+        val filenameCap = minOf(maxResults - collected.size, maxOf(1, maxResults / 2))
+        val filenameCondition = ChunkEntity_.documentPath
+          .oneOf(paths, QueryBuilder.StringOrder.CASE_SENSITIVE)
+          .and(ChunkEntity_.chunkIndex.less(LEADING_FILENAME_CHUNK_COUNT))
+        collectChunks(filenameCondition, filenameCap.toLong(), maxResults, collected)
+      }
+
+      // Stage 3: backfill remaining budget rarest-term first using cheap count() checks.
+      if (distinctTerms.isNotEmpty() && collected.size < maxResults) {
+        val termCounts = distinctTerms.mapNotNull { term ->
+          val baseCondition = ChunkEntity_.searchText.contains(term, QueryBuilder.StringOrder.CASE_SENSITIVE)
+          val condition = if (allowedPaths != null) {
+            baseCondition.and(ChunkEntity_.documentPath.oneOf(allowedPaths, QueryBuilder.StringOrder.CASE_SENSITIVE))
+          } else {
+            baseCondition
+          }
+          val count = chunkBox.query(condition).build().use { it.count() }
+          if (count > 0L) Triple(term, condition, count) else null
+        }.sortedBy { it.third }
+        for ((_, condition, count) in termCounts) {
+          if (collected.size >= maxResults) break
+          collectChunks(condition, minOf(count, maxResults.toLong()), maxResults, collected)
+        }
+      }
+
+      collected.values.toList()
+    }
   }
 
   override fun getDocumentIdsWithChunks(ids: Set<DocumentId>): Set<DocumentId> {
