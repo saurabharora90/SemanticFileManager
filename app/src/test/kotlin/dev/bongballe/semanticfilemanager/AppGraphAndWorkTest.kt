@@ -40,6 +40,7 @@ import dev.bongballe.semanticfilemanager.notifications.InsightNotificationPublis
 import dev.bongballe.semanticfilemanager.notifications.NoOpInsightNotificationPublisher
 import dev.bongballe.semanticfilemanager.work.IndexWorkScheduler
 import dev.bongballe.semanticfilemanager.work.IndexWorker
+import dev.bongballe.semanticfilemanager.work.QuotaRetryRequest
 import dev.bongballe.semanticfilemanager.work.SemanticFileManagerWorkerFactory
 import java.util.UUID
 import java.util.concurrent.Executors
@@ -648,7 +649,7 @@ class AppGraphAndWorkTest {
 
   @Test
   fun indexWorker_schedulesQuotaRetryOnPositiveDelayAndFallsBackToRetryOnNonPositiveDelay(): Unit = runBlocking {
-    var scheduledArgs: List<Any>? = null
+    var scheduledRequest: QuotaRetryRequest? = null
     val positiveWorker = buildWorker(
       indexer = FakeDocumentIndexer(
         throwOnSync = EmbeddingQuotaExceededException("Quota hit", retryDelayMillis = 45_000L),
@@ -658,15 +659,23 @@ class AppGraphAndWorkTest {
       rescheduleObserver = true,
       ensureObserver = false,
       notifyOnComplete = true,
+      requireChargingIdle = true,
       syncMode = IndexSyncMode.FULL,
       onReschedule = {},
-      onScheduleQuotaRetry = { mode, delayMs, reschedule, ensure, notify ->
-        scheduledArgs = listOf(mode, delayMs, reschedule, ensure, notify)
-      },
+      onScheduleQuotaRetry = { request -> scheduledRequest = request },
     )
 
     assertThat(positiveWorker.doWork()).isEqualTo(ListenableWorker.Result.success())
-    assertThat(scheduledArgs).containsExactly(IndexSyncMode.FULL, 45_000L, true, false, true).inOrder()
+    assertThat(scheduledRequest).isEqualTo(
+      QuotaRetryRequest(
+        syncMode = IndexSyncMode.FULL,
+        delayMillis = 45_000L,
+        rescheduleObserver = true,
+        ensureObserver = false,
+        notifyOnComplete = true,
+        requireChargingIdle = true,
+      ),
+    )
 
     var nonPositiveScheduled = false
     val nonPositiveStorage = FakeFileStorageRepository()
@@ -678,7 +687,7 @@ class AppGraphAndWorkTest {
       hasPermission = true,
       rescheduleObserver = true,
       onReschedule = {},
-      onScheduleQuotaRetry = { _, _, _, _, _ -> nonPositiveScheduled = true },
+      onScheduleQuotaRetry = { nonPositiveScheduled = true },
     )
 
     assertThat(nonPositiveWorker.doWork()).isEqualTo(ListenableWorker.Result.retry())
@@ -687,7 +696,7 @@ class AppGraphAndWorkTest {
   }
 
   @Test
-  fun workScheduler_scheduleQuotaRetryNowEnqueuesUniqueWorkOnIoContext(): Unit = runBlocking {
+  fun workScheduler_scheduleQuotaRetryNowIsolatesQueuesPreservesConstraintsAndUsesKeepPolicy(): Unit = runBlocking {
     val mainThreadName = Thread.currentThread().name
     val workerThreadName = AtomicReference<String?>(null)
     val workerExecutor = Executors.newSingleThreadExecutor { runnable ->
@@ -700,19 +709,93 @@ class AppGraphAndWorkTest {
     val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
     try {
       val scheduler = IndexWorkScheduler(app, FakeDocumentIndexer(), testScope, workerDispatcher)
-      scheduler.scheduleQuotaRetryNow(
-        syncMode = IndexSyncMode.FULL,
-        delayMillis = 30_000L,
-        rescheduleObserver = true,
-        ensureObserver = false,
-        notifyOnComplete = true,
-      )
+      val workManager = WorkManager.getInstance(app)
 
+      scheduler.scheduleQuotaRetryNow(
+        QuotaRetryRequest(
+          syncMode = IndexSyncMode.FULL,
+          delayMillis = 30_000L,
+          rescheduleObserver = false,
+          ensureObserver = true,
+          notifyOnComplete = false,
+          requireChargingIdle = true,
+        ),
+      )
       assertThat(workerThreadName.get()).isEqualTo("sfm-quota-retry-io-test")
       assertThat(workerThreadName.get()).isNotEqualTo(mainThreadName)
+      val constrainedWork = workManager
+        .getWorkInfosForUniqueWork(IndexWorkScheduler.UNIQUE_QUOTA_RETRY_CONSTRAINED)
+        .get()
+        .single()
+      assertThat(constrainedWork.constraints.requiresCharging()).isTrue()
+      assertThat(constrainedWork.constraints.requiresDeviceIdle()).isTrue()
+
+      scheduler.scheduleQuotaRetryNow(
+        QuotaRetryRequest(
+          syncMode = IndexSyncMode.FULL,
+          delayMillis = 30_000L,
+          rescheduleObserver = false,
+          ensureObserver = false,
+          notifyOnComplete = true,
+          requireChargingIdle = false,
+        ),
+      )
+      val fullWorkId = workManager
+        .getWorkInfosForUniqueWork(IndexWorkScheduler.UNIQUE_QUOTA_RETRY_FULL)
+        .get()
+        .single()
+        .id
+
+      // Repeating FULL retry keeps existing queued work (KEEP policy instead of resetting timer).
+      scheduler.scheduleQuotaRetryNow(
+        QuotaRetryRequest(
+          syncMode = IndexSyncMode.FULL,
+          delayMillis = 90_000L,
+          rescheduleObserver = false,
+          ensureObserver = false,
+          notifyOnComplete = false,
+          requireChargingIdle = false,
+        ),
+      )
       assertThat(
-        WorkManager.getInstance(app).getWorkInfosForUniqueWork(IndexWorkScheduler.UNIQUE_QUOTA_RETRY).get(),
-      ).hasSize(1)
+        workManager.getWorkInfosForUniqueWork(IndexWorkScheduler.UNIQUE_QUOTA_RETRY_FULL).get().single().id,
+      ).isEqualTo(fullWorkId)
+
+      // IMMEDIATE retry uses its own queue and does not overwrite the pending FULL retry.
+      scheduler.scheduleQuotaRetryNow(
+        QuotaRetryRequest(
+          syncMode = IndexSyncMode.IMMEDIATE,
+          delayMillis = 30_000L,
+          rescheduleObserver = true,
+          ensureObserver = false,
+          notifyOnComplete = false,
+          requireChargingIdle = false,
+        ),
+      )
+      val immediateWorkId = workManager
+        .getWorkInfosForUniqueWork(IndexWorkScheduler.UNIQUE_QUOTA_RETRY)
+        .get()
+        .single()
+        .id
+      assertThat(immediateWorkId).isNotEqualTo(fullWorkId)
+      assertThat(
+        workManager.getWorkInfosForUniqueWork(IndexWorkScheduler.UNIQUE_QUOTA_RETRY_FULL).get().single().id,
+      ).isEqualTo(fullWorkId)
+
+      // Repeating IMMEDIATE retry also keeps existing queued work.
+      scheduler.scheduleQuotaRetryNow(
+        QuotaRetryRequest(
+          syncMode = IndexSyncMode.IMMEDIATE,
+          delayMillis = 120_000L,
+          rescheduleObserver = true,
+          ensureObserver = false,
+          notifyOnComplete = false,
+          requireChargingIdle = false,
+        ),
+      )
+      assertThat(
+        workManager.getWorkInfosForUniqueWork(IndexWorkScheduler.UNIQUE_QUOTA_RETRY).get().single().id,
+      ).isEqualTo(immediateWorkId)
     } finally {
       testScope.cancel()
       workerDispatcher.close()
@@ -801,6 +884,7 @@ class AppGraphAndWorkTest {
     rescheduleObserver: Boolean,
     ensureObserver: Boolean = false,
     notifyOnComplete: Boolean = false,
+    requireChargingIdle: Boolean = false,
     syncMode: IndexSyncMode = IndexSyncMode.IMMEDIATE,
     onReschedule: suspend () -> Unit,
     onEnsure: suspend () -> Unit = {},
@@ -808,7 +892,7 @@ class AppGraphAndWorkTest {
     foregroundUpdater: ForegroundUpdater? = null,
     clockMillis: () -> Long = { 1_750_000_000_000L },
     isAppInForeground: () -> Boolean = { false },
-    onScheduleQuotaRetry: (suspend (IndexSyncMode, Long, Boolean, Boolean, Boolean) -> Unit)? = null,
+    onScheduleQuotaRetry: (suspend (QuotaRetryRequest) -> Unit)? = null,
   ): IndexWorker {
     val factory = object : WorkerFactory() {
       override fun createWorker(
@@ -838,6 +922,7 @@ class AppGraphAndWorkTest {
           IndexWorker.INPUT_RESCHEDULE_OBSERVER to rescheduleObserver,
           IndexWorker.INPUT_ENSURE_OBSERVER to ensureObserver,
           IndexWorker.INPUT_NOTIFY_ON_COMPLETE to notifyOnComplete,
+          IndexWorker.INPUT_REQUIRE_CHARGING_IDLE to requireChargingIdle,
           IndexWorker.INPUT_SYNC_MODE to syncMode.name,
         ),
       )
