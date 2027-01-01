@@ -1,4 +1,4 @@
-package dev.bongballe.libs.testing.fakes
+package dev.bongballe.data.testing.fakes
 
 import dev.bongballe.libs.base.ActivityLifecycleEvent
 import dev.bongballe.libs.base.AppConfig

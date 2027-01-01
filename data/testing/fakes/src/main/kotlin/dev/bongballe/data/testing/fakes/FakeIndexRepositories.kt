@@ -1,4 +1,4 @@
-package dev.bongballe.libs.testing.fakes
+package dev.bongballe.data.testing.fakes
 
 import dev.bongballe.data.index.DocumentCatalogRepository
 import dev.bongballe.data.index.DocumentIndexer
@@ -22,6 +22,7 @@ import dev.bongballe.libs.model.UserPreferences
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 
@@ -108,10 +109,9 @@ open class FakeInsightRepository(initial: List<Insight> = emptyList()) : Insight
   override suspend fun markInsightsSeen(ids: Collection<InsightId>) {
     if (ids.isEmpty()) return
     val idSet = ids.toSet()
-    insights.update { list ->
+    val previous = insights.getAndUpdate { list ->
       list.map { insight ->
         if (insight.id in idSet && insight.status == InsightStatus.NEW) {
-          statusUpdates.add(insight.id to InsightStatus.SEEN)
           when (insight) {
             is Insight.Deadline -> insight.copy(status = InsightStatus.SEEN)
             is Insight.Duplicate -> insight.copy(status = InsightStatus.SEEN)
@@ -122,6 +122,9 @@ open class FakeInsightRepository(initial: List<Insight> = emptyList()) : Insight
         }
       }
     }
+    previous
+      .filter { it.id in idSet && it.status == InsightStatus.NEW }
+      .forEach { statusUpdates.add(it.id to InsightStatus.SEEN) }
   }
 
   override suspend fun markNotified(id: InsightId, notifiedAtEpochMillis: Long) {

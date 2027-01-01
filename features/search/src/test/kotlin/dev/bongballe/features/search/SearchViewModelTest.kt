@@ -1,6 +1,11 @@
 package dev.bongballe.features.search
 
 import com.google.common.truth.Truth.assertThat
+import dev.bongballe.data.testing.fakes.FakeDocumentAskRepository
+import dev.bongballe.data.testing.fakes.FakeDocumentCatalogRepository
+import dev.bongballe.data.testing.fakes.FakeFileStorageRepository
+import dev.bongballe.data.testing.fakes.FakeSearchRepository
+import dev.bongballe.data.testing.fakes.FakeUserPreferencesRepository
 import dev.bongballe.libs.model.AskAnswer
 import dev.bongballe.libs.model.Citation
 import dev.bongballe.libs.model.DocumentComparison
@@ -12,11 +17,6 @@ import dev.bongballe.libs.model.SearchDiscoverySnapshot
 import dev.bongballe.libs.model.SearchHit
 import dev.bongballe.libs.model.SearchSuggestion
 import dev.bongballe.libs.model.SearchSuggestionSource
-import dev.bongballe.libs.testing.fakes.FakeDocumentAskRepository
-import dev.bongballe.libs.testing.fakes.FakeDocumentCatalogRepository
-import dev.bongballe.libs.testing.fakes.FakeFileStorageRepository
-import dev.bongballe.libs.testing.fakes.FakeSearchRepository
-import dev.bongballe.libs.testing.fakes.FakeUserPreferencesRepository
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi

@@ -19,6 +19,11 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
+import dev.bongballe.data.testing.fakes.FakeDocumentAskRepository
+import dev.bongballe.data.testing.fakes.FakeDocumentCatalogRepository
+import dev.bongballe.data.testing.fakes.FakeFileStorageRepository
+import dev.bongballe.data.testing.fakes.FakeSearchRepository
+import dev.bongballe.data.testing.fakes.FakeUserPreferencesRepository
 import dev.bongballe.libs.design.SfmImageViewerItem
 import dev.bongballe.libs.model.A2uiAction
 import dev.bongballe.libs.model.A2uiCard
@@ -33,11 +38,6 @@ import dev.bongballe.libs.model.SearchDiscoverySnapshot
 import dev.bongballe.libs.model.SearchSuggestion
 import dev.bongballe.libs.model.SearchSuggestionSource
 import dev.bongballe.libs.screenshot.setContentWithTheme
-import dev.bongballe.libs.testing.fakes.FakeDocumentAskRepository
-import dev.bongballe.libs.testing.fakes.FakeDocumentCatalogRepository
-import dev.bongballe.libs.testing.fakes.FakeFileStorageRepository
-import dev.bongballe.libs.testing.fakes.FakeSearchRepository
-import dev.bongballe.libs.testing.fakes.FakeUserPreferencesRepository
 import dev.bongballe.libs.theme.SemanticFileManagerTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers

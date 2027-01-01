@@ -1,4 +1,4 @@
-package dev.bongballe.libs.testing.fakes
+package dev.bongballe.data.testing.fakes
 
 import dev.bongballe.data.files.FileStorageRepository
 import dev.bongballe.data.files.ImageFingerprint

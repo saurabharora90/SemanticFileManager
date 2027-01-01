@@ -4,7 +4,7 @@ plugins {
 }
 
 android {
-  namespace = "dev.bongballe.libs.testing.fakes"
+  namespace = "dev.bongballe.data.testing.fakes"
 }
 
 dependencies {

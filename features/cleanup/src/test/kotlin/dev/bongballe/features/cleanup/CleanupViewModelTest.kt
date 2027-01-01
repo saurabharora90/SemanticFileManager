@@ -6,6 +6,10 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.google.common.truth.Truth.assertThat
 import dev.bongballe.data.index.CleanupRepository
+import dev.bongballe.data.testing.fakes.FakeDocumentIndexer
+import dev.bongballe.data.testing.fakes.FakeFileStorageRepository
+import dev.bongballe.data.testing.fakes.FakeIndexSyncTrigger
+import dev.bongballe.data.testing.fakes.FakeInsightRepository
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.DocumentType
@@ -16,10 +20,6 @@ import dev.bongballe.libs.model.Insight
 import dev.bongballe.libs.model.InsightId
 import dev.bongballe.libs.model.InsightStatus
 import dev.bongballe.libs.model.TrashedDocument
-import dev.bongballe.libs.testing.fakes.FakeDocumentIndexer
-import dev.bongballe.libs.testing.fakes.FakeFileStorageRepository
-import dev.bongballe.libs.testing.fakes.FakeIndexSyncTrigger
-import dev.bongballe.libs.testing.fakes.FakeInsightRepository
 import java.io.IOException
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CompletableDeferred
