@@ -9,10 +9,10 @@ import android.os.Bundle
 import android.os.Looper
 import android.provider.CalendarContract
 import com.google.common.truth.Truth.assertThat
-import dev.bongballe.data.index.DocumentIndexer
 import dev.bongballe.data.index.DossierLabelContext
 import dev.bongballe.data.index.DossierRepository
 import dev.bongballe.data.index.InsightRepository
+import dev.bongballe.data.index.SearchRepository
 import dev.bongballe.data.preferences.UserPreferencesRepository
 import dev.bongballe.libs.base.buildAddToCalendarIntent
 import dev.bongballe.libs.model.DocumentId
@@ -21,12 +21,11 @@ import dev.bongballe.libs.model.DocumentType
 import dev.bongballe.libs.model.Dossier
 import dev.bongballe.libs.model.DuplicateGroup
 import dev.bongballe.libs.model.DuplicateKind
-import dev.bongballe.libs.model.IndexProgress
-import dev.bongballe.libs.model.IndexStats
-import dev.bongballe.libs.model.IndexSyncMode
 import dev.bongballe.libs.model.Insight
 import dev.bongballe.libs.model.InsightId
 import dev.bongballe.libs.model.InsightStatus
+import dev.bongballe.libs.model.SearchDiscoverySnapshot
+import dev.bongballe.libs.model.SearchHit
 import dev.bongballe.libs.model.UserPreferences
 import dev.bongballe.semanticfilemanager.SemanticFileManagerApp
 import java.time.LocalDate
@@ -42,7 +41,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -64,7 +62,7 @@ class InsightNotifierAndReceiverTest {
 
   private lateinit var app: SemanticFileManagerApp
   private lateinit var notificationManager: NotificationManager
-  private lateinit var documentIndexer: FakeDocumentIndexer
+  private lateinit var searchRepo: FakeSearchRepository
   private lateinit var insightRepo: FakeInsightRepository
   private lateinit var dossierRepo: FakeDossierRepository
   private lateinit var prefsRepo: FakeUserPreferencesRepository
@@ -78,7 +76,7 @@ class InsightNotifierAndReceiverTest {
   fun setUp() {
     app = RuntimeEnvironment.getApplication() as SemanticFileManagerApp
     notificationManager = app.getSystemService(NotificationManager::class.java)
-    documentIndexer = FakeDocumentIndexer()
+    searchRepo = FakeSearchRepository()
     insightRepo = FakeInsightRepository()
     dossierRepo = FakeDossierRepository()
     prefsRepo = FakeUserPreferencesRepository()
@@ -134,7 +132,7 @@ class InsightNotifierAndReceiverTest {
 
     val notifier = InsightNotifier(
       app,
-      documentIndexer,
+      searchRepo,
       insightRepo,
       dossierRepo,
       prefsRepo,
@@ -255,7 +253,7 @@ class InsightNotifierAndReceiverTest {
 
     val notifier = InsightNotifier(
       app,
-      documentIndexer,
+      searchRepo,
       insightRepo,
       dossierRepo,
       prefsRepo,
@@ -313,7 +311,7 @@ class InsightNotifierAndReceiverTest {
 
     val notifier = InsightNotifier(
       app,
-      documentIndexer,
+      searchRepo,
       insightRepo,
       dossierRepo,
       prefsRepo,
@@ -329,7 +327,7 @@ class InsightNotifierAndReceiverTest {
   fun publishIndexingComplete_createsChannelAndBranchesOnIndexedAndCollectionCounts(): Unit = runBlocking {
     val notifier = InsightNotifier(
       app,
-      documentIndexer,
+      searchRepo,
       insightRepo,
       dossierRepo,
       prefsRepo,
@@ -337,7 +335,7 @@ class InsightNotifierAndReceiverTest {
       testScope,
     )
 
-    documentIndexer.stats = IndexStats(indexedDocumentCount = 0)
+    searchRepo.discoveryFlow.value = SearchDiscoverySnapshot()
     assertThat(notifier.publishIndexingComplete()).isTrue()
     val channels = shadowOf(notificationManager).notificationChannels.associateBy { it.id }
     assertThat(channels[InsightNotificationPlanner.CHANNEL_INDEX_COMPLETE]?.importance)
@@ -355,7 +353,10 @@ class InsightNotifierAndReceiverTest {
     assertThat(zeroFilesNotif.extras.getString(android.app.Notification.EXTRA_TEXT))
       .contains("indexed")
 
-    documentIndexer.stats = IndexStats(indexedDocumentCount = 12)
+    searchRepo.discoveryFlow.value = SearchDiscoverySnapshot(
+      searchableDocumentCount = 8,
+      searchableImageCount = 4,
+    )
     assertThat(notifier.publishIndexingComplete()).isTrue()
     val filesNoCollectionsNotif = shadowOf(notificationManager).getNotification(
       InsightNotificationPlanner.INDEX_COMPLETE_NOTIFICATION_ID,
@@ -383,6 +384,7 @@ class InsightNotifierAndReceiverTest {
     )
     assertThat(multiDossierNotif.extras.getString(android.app.Notification.EXTRA_TEXT))
       .contains("2 collections")
+    assertThat(searchRepo.observedMaxSuggestions).containsExactly(0, 0, 0, 0)
   }
 
   @Test
@@ -390,7 +392,7 @@ class InsightNotifierAndReceiverTest {
     shadowOf(notificationManager).setNotificationsEnabled(false)
     val notifier = InsightNotifier(
       app,
-      documentIndexer,
+      searchRepo,
       insightRepo,
       dossierRepo,
       prefsRepo,
@@ -511,22 +513,26 @@ class InsightNotifierAndReceiverTest {
     }
   }
 
-  private class FakeDocumentIndexer : DocumentIndexer {
-    var stats: IndexStats = IndexStats()
-    override val progress: StateFlow<IndexProgress> = MutableStateFlow(IndexProgress.Idle)
+  private class FakeSearchRepository : SearchRepository {
+    val discoveryFlow = MutableStateFlow(SearchDiscoverySnapshot())
+    val observedMaxSuggestions = mutableListOf<Int>()
 
-    override suspend fun sync(
-      excludedRelativeDirs: Set<String>,
-      nowEpochMillis: Long,
-      syncMode: IndexSyncMode,
-      ocrEnabled: Boolean,
-      preferencesProvider: (suspend () -> UserPreferences)?,
-      clockMillis: (() -> Long)?,
-      onProgress: (IndexProgress) -> Unit,
-    ): IndexProgress.Completed = IndexProgress.Completed(0, 0, 0)
+    override suspend fun instantSearch(
+      query: String,
+      limit: Int,
+      dossierId: String?,
+    ): List<DocumentMetadata> = emptyList()
 
-    override suspend fun getStats(): IndexStats = stats
+    override suspend fun search(
+      query: String,
+      limit: Int,
+      minScore: Float,
+      dossierId: String?,
+    ): List<SearchHit> = emptyList()
 
-    override suspend fun wipeIndex() = Unit
+    override fun observeSearchDiscovery(maxSuggestions: Int): Flow<SearchDiscoverySnapshot> {
+      observedMaxSuggestions.add(maxSuggestions)
+      return discoveryFlow
+    }
   }
 }

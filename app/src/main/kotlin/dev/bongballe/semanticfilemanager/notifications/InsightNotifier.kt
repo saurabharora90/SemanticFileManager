@@ -12,9 +12,9 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
-import dev.bongballe.data.index.DocumentIndexer
 import dev.bongballe.data.index.DossierRepository
 import dev.bongballe.data.index.InsightRepository
+import dev.bongballe.data.index.SearchRepository
 import dev.bongballe.data.preferences.UserPreferencesRepository
 import dev.bongballe.libs.base.DispatcherType
 import dev.bongballe.libs.base.buildAddToCalendarIntent
@@ -39,7 +39,7 @@ import logcat.logcat
 @Inject
 class InsightNotifier(
   private val context: Context,
-  private val documentIndexer: DocumentIndexer,
+  private val searchRepository: SearchRepository,
   private val insightRepository: InsightRepository,
   private val dossierRepository: DossierRepository,
   private val userPreferencesRepository: UserPreferencesRepository,
@@ -90,7 +90,7 @@ class InsightNotifier(
       return@withContext false
     }
 
-    val searchableCount = documentIndexer.getStats().indexedDocumentCount
+    val searchableCount = searchRepository.observeSearchDiscovery(maxSuggestions = 0).first().totalSearchableCount
     val dossierCount = dossierRepository.observeDossiers().first().size
     ensureChannels()
     val title = if (searchableCount > 0) "Your files are ready to search" else "Indexing complete"
