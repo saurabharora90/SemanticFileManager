@@ -98,35 +98,6 @@ class DomainModelsTest {
   }
 
   @Test
-  fun versionDiff_requiresDistinctDocumentsAndExposesBothIds() {
-    val oldId = DocumentId("Documents/lease-2025.pdf")
-    val newId = DocumentId("Documents/lease-2026.pdf")
-
-    assertThrows(IllegalArgumentException::class.java) {
-      Insight.VersionDiff(
-        id = InsightId("diff-1"),
-        status = InsightStatus.NEW,
-        createdAtEpochMillis = 1_700_000_000_000L,
-        previousDocumentId = oldId,
-        latestDocumentId = oldId,
-        changedTermsCount = 2,
-        summary = "Rent increased",
-      )
-    }
-
-    val diff = Insight.VersionDiff(
-      id = InsightId("diff-1"),
-      status = InsightStatus.NEW,
-      createdAtEpochMillis = 1_700_000_000_000L,
-      previousDocumentId = oldId,
-      latestDocumentId = newId,
-      changedTermsCount = 3,
-      summary = "3 terms changed",
-    )
-    assertThat(diff.documentIds).containsExactly(oldId, newId).inOrder()
-  }
-
-  @Test
   fun indexProgress_computesFractionSafelyAndValidatesBounds() {
     assertThat(IndexProgress.Indexing(processedCount = 0, totalCount = 0).fraction).isEqualTo(1f)
     assertThat(IndexProgress.Indexing(processedCount = 3, totalCount = 10).fraction).isWithin(0.001f).of(0.3f)
@@ -237,15 +208,7 @@ class DomainModelsTest {
   }
 
   @Test
-  fun indexStatsAndUserPreferences_validateDefaultsAndBounds() {
-    val prefs = UserPreferences()
-    assertThat(prefs.excludedRelativeDirs).isEmpty()
-    assertThat(prefs.ocrEnabled).isTrue()
-    assertThat(prefs.smartDossierLabelsEnabled).isTrue()
-    assertThat(prefs.deadlineRemindersEnabled).isTrue()
-    assertThat(prefs.duplicateAlertsEnabled).isTrue()
-    assertThat(prefs.weeklyStorageDigestEnabled).isTrue()
-
+  fun indexStats_validatesNonNegativeBounds() {
     val stats = IndexStats(totalDocumentCount = 12, indexSizeBytes = 2_048L)
     assertThat(stats.totalDocumentCount).isEqualTo(12)
     assertThat(stats.indexSizeBytes).isEqualTo(2_048L)

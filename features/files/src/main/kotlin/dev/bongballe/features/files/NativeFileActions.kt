@@ -11,7 +11,6 @@ import kotlinx.coroutines.withContext
 import logcat.LogPriority
 import logcat.asLog
 import logcat.logcat
-import dev.bongballe.libs.base.buildOpenFileIntent as baseBuildOpenFileIntent
 import dev.bongballe.libs.base.openFileNatively as baseOpenFileNatively
 import dev.bongballe.libs.base.resolveMimeType as baseResolveMimeType
 
@@ -35,7 +34,7 @@ suspend fun shareFileNatively(
       logcat(LOG_TAG, LogPriority.WARN) { "Failed to resolve FileProvider URI for share (${file.name}): ${e.asLog()}" }
       return@withContext null
     }
-    uri to resolveMimeType(context, uri, file)
+    uri to baseResolveMimeType(context, uri, file)
   } ?: return false
   val (uri, mimeType) = prepared
   val intent = Intent(Intent.ACTION_SEND).apply {
@@ -73,7 +72,7 @@ suspend fun shareFilesNatively(
         return@withContext null
       }
       uris.add(uri)
-      mimeTypes.add(resolveMimeType(context, uri, file))
+      mimeTypes.add(baseResolveMimeType(context, uri, file))
     }
     uris to (mimeTypes.singleOrNull() ?: "*/*")
   } ?: return false
@@ -94,15 +93,3 @@ suspend fun shareFilesNatively(
     false
   }
 }
-
-internal fun buildOpenFileIntent(
-  uri: Uri,
-  mimeType: String,
-  isActivityContext: Boolean,
-): Intent = baseBuildOpenFileIntent(uri, mimeType, isActivityContext)
-
-internal fun resolveMimeType(
-  context: Context,
-  uri: Uri,
-  file: File,
-): String = baseResolveMimeType(context, uri, file)

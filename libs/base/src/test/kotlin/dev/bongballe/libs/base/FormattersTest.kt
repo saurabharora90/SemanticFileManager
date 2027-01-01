@@ -4,6 +4,7 @@ import com.google.common.truth.Truth.assertThat
 import dev.bongballe.libs.model.DuplicateKind
 import java.time.Instant
 import java.time.ZoneOffset
+import java.util.Locale
 import org.junit.Test
 
 class FormattersTest {
@@ -12,18 +13,20 @@ class FormattersTest {
 
   @Test
   fun formatByteSize_formatsExpectedUnits() {
-    assertThat(formatByteSize(-10L)).isEqualTo("0 B")
-    assertThat(formatByteSize(512L)).isEqualTo("512 B")
-    assertThat(formatByteSize(1_536L)).isEqualTo("1.5 KB")
-    assertThat(formatByteSize(120L * 1_024L)).isEqualTo("120 KB")
-    assertThat(formatByteSize(3L * 1_024L * 1_024L)).isEqualTo("3.0 MB")
-    assertThat(formatByteSize(2L * 1_024L * 1_024L * 1_024L)).isEqualTo("2.0 GB")
+    assertThat(formatByteSize(-10L, Locale.US)).isEqualTo("0 B")
+    assertThat(formatByteSize(512L, Locale.US)).isEqualTo("512 B")
+    assertThat(formatByteSize(1_536L, Locale.US)).isEqualTo("1.5 KB")
+    assertThat(formatByteSize(120L * 1_024L, Locale.US)).isEqualTo("120 KB")
+    assertThat(formatByteSize(3L * 1_024L * 1_024L, Locale.US)).isEqualTo("3.0 MB")
+    assertThat(formatByteSize(2L * 1_024L * 1_024L * 1_024L, Locale.US)).isEqualTo("2.0 GB")
+    assertThat(formatByteSize(1_536L, Locale.FRANCE)).isEqualTo("1,5 KB")
   }
 
   @Test
   fun formatDueDateMonthDay_andRelativeDuePhrase_handleAllRanges() {
-    assertThat(formatDueDateMonthDay("2026-11-15")).isEqualTo("NOV" to "15")
-    assertThat(formatDueDateMonthDay("not-a-date")).isNull()
+    assertThat(formatDueDateMonthDay("2026-11-15", Locale.US)).isEqualTo("NOV" to "15")
+    assertThat(formatDueDateMonthDay("2026-02-15", Locale.FRANCE)?.first).startsWith("FÉV")
+    assertThat(formatDueDateMonthDay("not-a-date", Locale.US)).isNull()
 
     assertThat(formatRelativeDuePhrase("2026-12-28", nowMillis, ZoneOffset.UTC)).isNull()
     assertThat(formatRelativeDuePhrase("2024-01-15", nowMillis, ZoneOffset.UTC)).isNull()

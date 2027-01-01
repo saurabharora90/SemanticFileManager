@@ -32,26 +32,26 @@ internal class ImageTextExtractor(private val ocrRecognizer: OcrRecognizer) {
     val bitmap = decodeOrientedBoundedBitmap(file, MAX_OCR_DIMENSION_PX)
     if (bitmap == null) {
       logcat(LogPriority.WARN) { "Failed to decode image bitmap: ${file.name}" }
-      return emptyList()
+      throw IOException("Failed to decode image bitmap: ${file.name}")
     }
-    return try {
-      val ocr = ocrRecognizer.recognize(bitmap, allowScriptFallback = allowScriptFallback)
-      logcat(LogPriority.DEBUG) {
-        "Image OCR complete: ${file.name}, chars=${ocr.text.length}, boxes=${ocr.textBoxes.size}"
-      }
-      if (ocr.text.isBlank() && ocr.textBoxes.isEmpty()) {
-        emptyList()
-      } else {
-        listOf(
-          DocumentPage(
-            pageNumber = 1,
-            text = ocr.text,
-            textBoxes = ocr.textBoxes,
-          ),
-        )
-      }
-    } finally {
-      bitmap.recycle()
+    val ocr = ocrRecognizer.recognize(
+      bitmap = bitmap,
+      allowScriptFallback = allowScriptFallback,
+      recycleBitmap = true,
+    )
+    logcat(LogPriority.DEBUG) {
+      "Image OCR complete: ${file.name}, chars=${ocr.text.length}, boxes=${ocr.textBoxes.size}"
+    }
+    return if (ocr.text.isBlank() && ocr.textBoxes.isEmpty()) {
+      emptyList()
+    } else {
+      listOf(
+        DocumentPage(
+          pageNumber = 1,
+          text = ocr.text,
+          textBoxes = ocr.textBoxes,
+        ),
+      )
     }
   }
 

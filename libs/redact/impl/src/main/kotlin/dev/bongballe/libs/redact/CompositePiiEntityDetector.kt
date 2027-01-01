@@ -51,22 +51,23 @@ internal constructor(
           .filter { it.confidence >= AndroidTextEntityClassifier.MIN_CONFIDENCE }
 
       val regions = mutableListOf<RedactionRegion>()
-      val addedKeys = mutableSetOf<Pair<dev.bongballe.libs.model.NormalizedRect, PiiKind>>()
+      val addedBounds = mutableSetOf<dev.bongballe.libs.model.NormalizedRect>()
 
       fun appendMappedSpans(spans: List<DetectedEntitySpan>) {
         for (span in spans) {
+          val groupId = "p${page.pageNumber}:${span.kind.name}:${span.startOffset}:${span.endOffset}"
           for (boxSpan in boxSpans) {
             val overlaps = boxSpan.start < span.endOffset && span.startOffset < boxSpan.end
             if (overlaps) {
               val box = page.textBoxes[boxSpan.boxIndex]
-              val key = box.bounds to span.kind
-              if (addedKeys.add(key)) {
+              if (addedBounds.add(box.bounds)) {
                 regions.add(
                   RedactionRegion(
                     pageNumber = page.pageNumber,
                     bounds = box.bounds,
                     kind = span.kind,
                     matchedText = span.matchedText,
+                    groupId = groupId,
                   ),
                 )
               }

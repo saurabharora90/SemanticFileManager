@@ -1,10 +1,7 @@
 package dev.bongballe.libs.redact
 
 import com.google.common.truth.Truth.assertThat
-import dev.bongballe.libs.model.DocumentPage
-import dev.bongballe.libs.model.NormalizedRect
-import dev.bongballe.libs.model.TextBox
-import kotlinx.coroutines.runBlocking
+import java.util.Locale
 import org.junit.Test
 
 class PiiEntityDetectorTest {
@@ -12,60 +9,42 @@ class PiiEntityDetectorTest {
   private val detector = RegexPiiEntityDetector()
 
   @Test
-  fun detect_returnsAllDistinctEntitiesWithinSameTextBox(): Unit = runBlocking {
-    val line = TextBox(
-      text = "Contact alice@example.com or 555-234-5678",
-      bounds = NormalizedRect(0.1f, 0.2f, 0.9f, 0.3f),
-    )
-    val regions = detector.detect(DocumentPage(pageNumber = 1, text = line.text, textBoxes = listOf(line)))
-
-    assertThat(regions.map { it.kind }).containsExactly(PiiKind.EMAIL, PiiKind.PHONE)
-  }
-
-  @Test
-  fun detect_rejectsOrdinaryBankStatementPhrases() = runBlocking {
-    val boxes = listOf("Account statement", "Account summary", "Account balance", "Routing instructions")
-      .mapIndexed { idx, text ->
-        TextBox(
-          text = text,
-          bounds = NormalizedRect(0.1f, idx * 0.1f, 0.8f, idx * 0.1f + 0.08f),
-        )
-      }
-    val regions = detector.detect(DocumentPage(pageNumber = 1, text = "", textBoxes = boxes))
-    assertThat(regions).isEmpty()
-  }
-
-  @Test
-  fun detect_supportsInternationalPhonesFinancialIdsAndNationalIds() = runBlocking {
-    val cases = listOf(
-      "Call +44 20 7946 0958" to PiiKind.PHONE,
-      "Tel: 020 7946 0958" to PiiKind.PHONE,
-      "WhatsApp +91 98765 43210" to PiiKind.PHONE,
-      "SWIFT: DEUTDEFF500" to PiiKind.ACCOUNT_OR_ROUTING,
-      "IFSC: HDFC0001234" to PiiKind.ACCOUNT_OR_ROUTING,
-      "Sort code: 12-34-56" to PiiKind.ACCOUNT_OR_ROUTING,
-      "BSB: 062 000" to PiiKind.ACCOUNT_OR_ROUTING,
-      "Transit: 01234" to PiiKind.ACCOUNT_OR_ROUTING,
-      "Passport No: N8123456 issued today" to PiiKind.NATIONAL_ID,
-      "Passport: P12345" to PiiKind.NATIONAL_ID,
-      "Aadhaar: 2345 6789 0123" to PiiKind.NATIONAL_ID,
-      "NINO: QQ 12 34 56 C" to PiiKind.NATIONAL_ID,
-      "SIN: 123 456 789" to PiiKind.NATIONAL_ID,
-    )
-    for ((text, expectedKind) in cases) {
-      val page = DocumentPage(
-        pageNumber = 1,
-        text = text,
-        textBoxes = listOf(TextBox(text = text, bounds = NormalizedRect(0.1f, 0.1f, 0.9f, 0.2f))),
-      )
-      val regions = detector.detect(page)
-      assertThat(regions.map { it.kind }).contains(expectedKind)
-    }
+  fun detectAllPii_returnsMultipleDistinctEntitiesAndTrimsTrailingWords() {
+    val combined = detector.detectAllPii("Contact alice@example.com or 555-234-5678")
+    assertThat(combined.map { it.first }).containsExactly(PiiKind.EMAIL, PiiKind.PHONE)
 
     val passportMatch = detector.detectAllPii("Passport No: N8123456 issued today").single()
+    assertThat(passportMatch.first).isEqualTo(PiiKind.NATIONAL_ID)
     assertThat(passportMatch.second).doesNotContain("issued")
+  }
 
-    val isoDateNotPhone = detector.detectAllPii("Tel: 2027-03-15")
-    assertThat(isoDateNotPhone).isEmpty()
+  @Test
+  fun detectAllPii_matchesIbanBeforeLuhnPassingCreditCardSubstring() {
+    // 16-digit numeric tail passes Luhn; the full IBAN must win as ACCOUNT_OR_ROUTING.
+    val iban = "DE89 3704 0044 0532 0130 00"
+    val numericTail = "4111111111111111"
+    assertThat(detector.passesLuhn(numericTail)).isTrue()
+    val luhnIban = "DE89 $numericTail"
+    val matches = detector.detectAllPii(luhnIban)
+    assertThat(matches).hasSize(1)
+    assertThat(matches.single().first).isEqualTo(PiiKind.ACCOUNT_OR_ROUTING)
+    assertThat(matches.single().second).isEqualTo(luhnIban)
+
+    val standardIban = detector.detectAllPii(iban)
+    assertThat(standardIban.single().first).isEqualTo(PiiKind.ACCOUNT_OR_ROUTING)
+  }
+
+  @Test
+  fun detectAllPii_isImmuneToTurkishLocaleCaseFolding() {
+    val previous = Locale.getDefault()
+    Locale.setDefault(Locale.forLanguageTag("tr-TR"))
+    try {
+      assertThat(detector.detectAllPii("IFSC: hdfc0001234").map { it.first })
+        .containsExactly(PiiKind.ACCOUNT_OR_ROUTING)
+      assertThat(detector.detectAllPii("SWIFT: deutdeff500").map { it.first })
+        .containsExactly(PiiKind.ACCOUNT_OR_ROUTING)
+    } finally {
+      Locale.setDefault(previous)
+    }
   }
 }

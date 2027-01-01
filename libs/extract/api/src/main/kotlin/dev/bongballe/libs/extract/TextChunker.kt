@@ -71,13 +71,19 @@ class TextChunker {
 
   /**
    * Advances [index] past any partial word so overlapping chunks start on clean word boundaries
-   * instead of truncated mid-word fragments, while guaranteeing forward progress up to [limit].
+   * instead of truncated mid-word fragments, while preserving overlap on spaceless scripts (CJK,
+   * Thai) or long tokens by falling back to [index] when no whitespace appears within half the
+   * remaining window.
    */
   private fun advanceToWordStart(text: String, index: Int, limit: Int): Int {
     var cursor = index
     if (cursor > 0 && cursor < limit && !text[cursor - 1].isWhitespace() && !text[cursor].isWhitespace()) {
-      while (cursor < limit && !text[cursor].isWhitespace()) {
+      val maxSkip = minOf(limit, index + maxOf(1, (limit - index) / 2))
+      while (cursor < maxSkip && !text[cursor].isWhitespace()) {
         cursor++
+      }
+      if (cursor >= maxSkip && (cursor >= text.length || !text[cursor].isWhitespace())) {
+        return index
       }
     }
     while (cursor < text.length && text[cursor].isWhitespace()) {
@@ -107,8 +113,12 @@ class TextChunker {
   }
 
   private fun findLastSentenceBreak(text: String, minPreferred: Int, maxEnd: Int): Int {
-    for (i in maxEnd - 1 downTo minPreferred + 1) {
-      if (text[i].isWhitespace() && text[i - 1] in SENTENCE_ENDINGS) {
+    for (i in maxEnd - 1 downTo minPreferred) {
+      val ch = text[i]
+      if (ch in CJK_SENTENCE_ENDINGS) {
+        return i + 1
+      }
+      if (i > minPreferred && ch.isWhitespace() && text[i - 1] in SENTENCE_ENDINGS) {
         return i
       }
     }
@@ -133,5 +143,6 @@ class TextChunker {
     const val DEFAULT_MAX_CHARS = 800
     const val DEFAULT_OVERLAP_CHARS = 120
     private val SENTENCE_ENDINGS = charArrayOf('.', '?', '!')
+    private val CJK_SENTENCE_ENDINGS = charArrayOf('。', '！', '？')
   }
 }

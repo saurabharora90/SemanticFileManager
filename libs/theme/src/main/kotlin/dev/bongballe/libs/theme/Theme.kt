@@ -13,7 +13,7 @@ import androidx.compose.ui.platform.LocalContext
 @Composable
 fun SemanticFileManagerTheme(
   darkTheme: Boolean = false,
-  dynamicColor: Boolean = true,
+  dynamicColor: Boolean = false,
   motionScheme: MotionScheme = MotionScheme.expressive(),
   content: @Composable () -> Unit,
 ) {

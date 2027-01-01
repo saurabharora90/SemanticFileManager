@@ -9,10 +9,12 @@ import dev.bongballe.libs.model.DocumentType
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.ContributesBinding
 import dev.zacsweers.metro.Inject
+import dev.zacsweers.metro.SingleIn
 import java.io.File
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.withContext
 
+@SingleIn(AppScope::class)
 @ContributesBinding(AppScope::class)
 class DefaultDocumentExtractor
 internal constructor(

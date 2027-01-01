@@ -2198,8 +2198,6 @@ class FilesViewModelTest {
             is Insight.Deadline -> insight.copy(status = status)
             is Insight.Duplicate -> insight.copy(status = status)
             is Insight.StorageSavings -> insight.copy(status = status)
-            is Insight.VersionDiff -> insight.copy(status = status)
-            is Insight.Bill -> insight.copy(status = status)
           }
         }
       }
@@ -2438,50 +2436,6 @@ class FilesViewModelTest {
     assertThat(vm.uiState.value.activeDossierFilter).isEqualTo(DossierFilter.All)
     assertThat(availableDossierFilters(vm.uiState.value.activeDossier!!.files))
       .containsExactly(DossierFilter.All)
-  }
-
-  @Test
-  fun buildOpenFileIntent_usesDirectActionViewWithoutChooserAndAddsNewTaskOnlyForNonActivity() {
-    val uri = "content://dev.bongballe.semanticfilemanager.provider/files/report.pdf".toUri()
-    val activityIntent = buildOpenFileIntent(uri, "application/pdf", isActivityContext = true)
-    assertThat(activityIntent.action).isEqualTo(Intent.ACTION_VIEW)
-    assertThat(activityIntent.action).isNotEqualTo(Intent.ACTION_CHOOSER)
-    assertThat(activityIntent.data).isEqualTo(uri)
-    assertThat(activityIntent.type).isEqualTo("application/pdf")
-    assertThat(activityIntent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION).isNotEqualTo(0)
-    assertThat(activityIntent.flags and Intent.FLAG_ACTIVITY_NEW_TASK).isEqualTo(0)
-
-    val appIntent = buildOpenFileIntent(uri, "application/pdf", isActivityContext = false)
-    assertThat(appIntent.flags and Intent.FLAG_ACTIVITY_NEW_TASK).isNotEqualTo(0)
-  }
-
-  @Test
-  fun resolveMimeType_fallsBackToMimeTypeMapWhenProviderReturnsOctetStream() {
-    val baseApp = RuntimeEnvironment.getApplication()
-    val octetStreamProvider = object : ContentProvider() {
-      override fun onCreate(): Boolean = true
-      override fun query(
-        uri: Uri,
-        projection: Array<out String>?,
-        selection: String?,
-        selectionArgs: Array<out String>?,
-        sortOrder: String?,
-      ): Cursor? = null
-
-      override fun getType(uri: Uri): String = "application/octet-stream"
-      override fun insert(uri: Uri, values: ContentValues?): Uri? = null
-      override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
-      override fun update(
-        uri: Uri,
-        values: ContentValues?,
-        selection: String?,
-        selectionArgs: Array<out String>?,
-      ): Int = 0
-    }
-    ShadowContentResolver.registerProviderInternal("example", octetStreamProvider)
-    val pdfUri = "content://example/report.pdf".toUri()
-    val resolved = resolveMimeType(baseApp, pdfUri, File(storageRoot, "Download/Lease_2027.pdf"))
-    assertThat(resolved).isEqualTo("application/pdf")
   }
 
   @Test

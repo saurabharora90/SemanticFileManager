@@ -8,6 +8,7 @@ import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
 import java.time.temporal.ChronoUnit
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import logcat.LogPriority
 import logcat.asLog
 import logcat.logcat
@@ -16,19 +17,29 @@ private const val BYTES_PER_KB = 1_024.0
 private const val BYTES_PER_MB = BYTES_PER_KB * 1_024.0
 private const val BYTES_PER_GB = BYTES_PER_MB * 1_024.0
 const val UPCOMING_DEADLINE_WINDOW_DAYS = 60L
-private val MONTH_DAY_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d", Locale.US)
-private val MONTH_SHORT_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM", Locale.US)
+private val monthDayFormatters = ConcurrentHashMap<String, DateTimeFormatter>()
+private val monthShortFormatters = ConcurrentHashMap<String, DateTimeFormatter>()
 
-fun formatByteSize(bytes: Long): String {
+private fun monthDayFormatter(locale: Locale): DateTimeFormatter =
+  monthDayFormatters.computeIfAbsent(locale.toLanguageTag()) {
+    DateTimeFormatter.ofPattern("MMM d", locale)
+  }
+
+private fun monthShortFormatter(locale: Locale): DateTimeFormatter =
+  monthShortFormatters.computeIfAbsent(locale.toLanguageTag()) {
+    DateTimeFormatter.ofPattern("MMM", locale)
+  }
+
+fun formatByteSize(bytes: Long, locale: Locale = Locale.getDefault()): String {
   val clamped = bytes.coerceAtLeast(0L)
   return when {
     clamped < BYTES_PER_KB -> "$clamped B"
     clamped < BYTES_PER_MB -> {
       val kb = clamped / BYTES_PER_KB
-      if (kb >= 100.0) String.format(Locale.US, "%.0f KB", kb) else String.format(Locale.US, "%.1f KB", kb)
+      if (kb >= 100.0) String.format(locale, "%.0f KB", kb) else String.format(locale, "%.1f KB", kb)
     }
-    clamped < BYTES_PER_GB -> String.format(Locale.US, "%.1f MB", clamped / BYTES_PER_MB)
-    else -> String.format(Locale.US, "%.1f GB", clamped / BYTES_PER_GB)
+    clamped < BYTES_PER_GB -> String.format(locale, "%.1f MB", clamped / BYTES_PER_MB)
+    else -> String.format(locale, "%.1f GB", clamped / BYTES_PER_GB)
   }
 }
 
@@ -36,6 +47,7 @@ fun formatRelativeDate(
   epochMillis: Long,
   nowEpochMillis: Long,
   zoneId: ZoneId = ZoneId.systemDefault(),
+  locale: Locale = Locale.getDefault(),
 ): String {
   val targetDate = Instant.ofEpochMilli(epochMillis).atZone(zoneId).toLocalDate()
   val today = Instant.ofEpochMilli(nowEpochMillis).atZone(zoneId).toLocalDate()
@@ -43,7 +55,7 @@ fun formatRelativeDate(
   return when (daysDiff) {
     0L -> "Today"
     1L -> "Yesterday"
-    else -> MONTH_DAY_FORMATTER.format(targetDate)
+    else -> monthDayFormatter(locale).format(targetDate)
   }
 }
 
@@ -95,15 +107,19 @@ fun formatDeadlineBadgeForDate(dueDateIso: String, today: LocalDate): String? {
   }
 }
 
-fun formatDueDateMonthDay(dueDateIso: String): Pair<String, String>? {
+fun formatDueDateMonthDay(
+  dueDateIso: String,
+  locale: Locale = Locale.getDefault(),
+): Pair<String, String>? {
   val dueDate = parseDeadlineDateOrNull(dueDateIso) ?: return null
-  return MONTH_SHORT_FORMATTER.format(dueDate).uppercase(Locale.US) to dueDate.dayOfMonth.toString()
+  return monthShortFormatter(locale).format(dueDate).uppercase(locale) to dueDate.dayOfMonth.toString()
 }
 
 fun formatRelativeDuePhrase(
   dueDateIso: String,
   nowEpochMillis: Long,
   zoneId: ZoneId = ZoneId.systemDefault(),
+  locale: Locale = Locale.getDefault(),
 ): String? {
   val dueDate = parseDeadlineDateOrNull(dueDateIso) ?: return null
   val today = Instant.ofEpochMilli(nowEpochMillis).atZone(zoneId).toLocalDate()
@@ -117,7 +133,7 @@ fun formatRelativeDuePhrase(
       val weeks = (daysUntil + 3L) / 7L
       if (weeks <= 1L) "In 1 week" else "In $weeks weeks"
     }
-    else -> MONTH_DAY_FORMATTER.format(dueDate)
+    else -> monthDayFormatter(locale).format(dueDate)
   }
 }
 

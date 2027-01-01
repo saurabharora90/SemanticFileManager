@@ -1,28 +1,8 @@
 package dev.bongballe.libs.redact
 
-import dev.bongballe.libs.model.DocumentPage
+import java.util.Locale
 
-internal class RegexPiiEntityDetector : PiiEntityDetector {
-
-  override suspend fun detect(page: DocumentPage): List<RedactionRegion> {
-    if (page.textBoxes.isEmpty()) return emptyList()
-    val regions = mutableListOf<RedactionRegion>()
-
-    for (box in page.textBoxes) {
-      val matches = detectAllPii(box.text)
-      for ((kind, matchedText) in matches) {
-        regions.add(
-          RedactionRegion(
-            pageNumber = page.pageNumber,
-            bounds = box.bounds,
-            kind = kind,
-            matchedText = matchedText,
-          ),
-        )
-      }
-    }
-    return regions
-  }
+internal class RegexPiiEntityDetector {
 
   internal fun detectAllPii(text: String): List<Pair<PiiKind, String>> =
     detectAllPiiSpans(text).map { it.kind to it.matchedText }
@@ -49,6 +29,15 @@ internal class RegexPiiEntityDetector : PiiEntityDetector {
 
     SSN_REGEX.findAll(text).forEach { record(PiiKind.SSN, it) }
 
+    // Match IBAN before credit-card digits so a Luhn-passing numeric substring inside an IBAN is
+    // redacted as one complete ACCOUNT_OR_ROUTING token rather than half-redacted.
+    IBAN_REGEX.findAll(text).forEach { match ->
+      val compact = match.value.filter(Char::isLetterOrDigit)
+      if (compact.length in 15..34 && compact.count(Char::isDigit) >= 4) {
+        record(PiiKind.ACCOUNT_OR_ROUTING, match)
+      }
+    }
+
     for (candidate in CREDIT_CARD_REGEX.findAll(text)) {
       val digits = candidate.value.filter(Char::isDigit)
       if (digits.length in 13..19 && passesLuhn(digits)) {
@@ -58,15 +47,8 @@ internal class RegexPiiEntityDetector : PiiEntityDetector {
 
     EMAIL_REGEX.findAll(text).forEach { record(PiiKind.EMAIL, it) }
 
-    IBAN_REGEX.findAll(text).forEach { match ->
-      val compact = match.value.filter(Char::isLetterOrDigit)
-      if (compact.length in 15..34 && compact.count(Char::isDigit) >= 4) {
-        record(PiiKind.ACCOUNT_OR_ROUTING, match)
-      }
-    }
-
     ACCOUNT_REGEX.findAll(text).forEach { match ->
-      val label = match.groupValues[1].lowercase().replace(WHITESPACE_REGEX, " ")
+      val label = match.groupValues[1].lowercase(Locale.ROOT).replace(WHITESPACE_REGEX, " ")
       val idToken = match.groupValues[2].trim()
       if (isValidFinancialIdentifier(label, idToken)) {
         record(PiiKind.ACCOUNT_OR_ROUTING, match)
@@ -102,7 +84,7 @@ internal class RegexPiiEntityDetector : PiiEntityDetector {
   }
 
   private fun isValidFinancialIdentifier(label: String, idToken: String): Boolean {
-    val compact = idToken.filter(Char::isLetterOrDigit).uppercase()
+    val compact = idToken.filter(Char::isLetterOrDigit).uppercase(Locale.ROOT)
     return when (label) {
       "swift", "bic" -> SWIFT_BIC_REGEX.matches(compact)
       "ifsc" -> IFSC_REGEX.matches(compact)

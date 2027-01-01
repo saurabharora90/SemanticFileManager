@@ -122,6 +122,10 @@ class CompositePiiEntityDetectorTest {
     assertThat(capturedBatchedText).contains("(555) 123-4567")
     assertThat(capturedBatchedText).contains("Account # 1234567890")
 
+    // Each box bounds must appear at most once (regex PHONE wins over overlapping system ADDRESS on p1).
+    assertThat(regions.map { it.bounds }).containsNoDuplicates()
+    assertThat(regions.first { it.bounds == p1.bounds }.kind).isEqualTo(PiiKind.PHONE)
+
     val pairs = regions.map { it.bounds to it.kind }
     assertThat(pairs).containsAtLeast(
       w1.bounds to PiiKind.ADDRESS,
@@ -136,10 +140,26 @@ class CompositePiiEntityDetectorTest {
       c4.bounds to PiiKind.CREDIT_CARD,
       p1.bounds to PiiKind.PHONE,
       p2.bounds to PiiKind.PHONE,
-      p1.bounds to PiiKind.ADDRESS,
       a1.bounds to PiiKind.ACCOUNT_OR_ROUTING,
       a2.bounds to PiiKind.ACCOUNT_OR_ROUTING,
       a3.bounds to PiiKind.ACCOUNT_OR_ROUTING,
     )
+
+    val byBounds = regions.associateBy { it.bounds }
+    val addressGroupIds = listOf(w1, w2, w3, w4, w5, w6).map { byBounds.getValue(it.bounds).groupId }
+    assertThat(addressGroupIds.distinct()).hasSize(1)
+    assertThat(addressGroupIds.first()).isNotNull()
+
+    val cardGroupIds = listOf(c1, c2, c3, c4).map { byBounds.getValue(it.bounds).groupId }
+    assertThat(cardGroupIds.distinct()).hasSize(1)
+    assertThat(cardGroupIds.first()).isNotNull()
+
+    val phoneGroupIds = listOf(p1, p2).map { byBounds.getValue(it.bounds).groupId }
+    assertThat(phoneGroupIds.distinct()).hasSize(1)
+    assertThat(phoneGroupIds.first()).isNotNull()
+
+    val accountGroupIds = listOf(a1, a2, a3).map { byBounds.getValue(it.bounds).groupId }
+    assertThat(accountGroupIds.distinct()).hasSize(1)
+    assertThat(accountGroupIds.first()).isNotNull()
   }
 }

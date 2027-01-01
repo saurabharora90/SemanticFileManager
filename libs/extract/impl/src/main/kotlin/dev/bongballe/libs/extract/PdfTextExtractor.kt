@@ -177,14 +177,22 @@ internal object AndroidPdfDocumentBackend : PdfDocumentBackend {
       return DocumentPage(pageNumber = pageNumber, text = "")
     }
     val bitmap = createBitmap(width, height)
-    return try {
+    var handedOff = false
+    try {
       Canvas(bitmap).drawColor(Color.WHITE)
       renderInto(bitmap)
-      val ocr = ocrRecognizer.recognize(bitmap, allowScriptFallback = allowScriptFallback)
-      DocumentPage(pageNumber = pageNumber, text = ocr.text, textBoxes = ocr.textBoxes)
+      handedOff = true
     } finally {
-      bitmap.recycle()
+      if (!handedOff) {
+        bitmap.recycle()
+      }
     }
+    val ocr = ocrRecognizer.recognize(
+      bitmap = bitmap,
+      allowScriptFallback = allowScriptFallback,
+      recycleBitmap = true,
+    )
+    return DocumentPage(pageNumber = pageNumber, text = ocr.text, textBoxes = ocr.textBoxes)
   }
 }
 

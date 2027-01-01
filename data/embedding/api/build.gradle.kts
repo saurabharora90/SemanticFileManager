@@ -7,12 +7,6 @@ android {
   namespace = "dev.bongballe.data.embedding.api"
 }
 
-foundry {
-  features {
-    metro()
-  }
-}
-
 dependencies {
   implementation(libs.kotlinx.coroutines.core)
 

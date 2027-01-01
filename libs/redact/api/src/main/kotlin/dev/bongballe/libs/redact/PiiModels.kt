@@ -18,6 +18,7 @@ data class RedactionRegion(
   val kind: PiiKind? = null,
   val matchedText: String? = null,
   val enabled: Boolean = true,
+  val groupId: String? = null,
 ) {
   init {
     require(pageNumber >= 1) { "pageNumber must be 1-based (got $pageNumber)." }

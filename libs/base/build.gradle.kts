@@ -11,6 +11,11 @@ foundry {
   features {
     metro()
   }
+  android {
+    features {
+      robolectric()
+    }
+  }
 }
 
 dependencies {
@@ -21,4 +26,5 @@ dependencies {
   implementation(libs.logcat)
 
   testImplementation(libs.bundles.common.test)
+  testImplementation(libs.robolectric)
 }
