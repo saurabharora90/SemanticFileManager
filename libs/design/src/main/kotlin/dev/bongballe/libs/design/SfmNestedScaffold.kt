@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.add
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
-import androidx.compose.material3.FabPosition
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScaffoldDefaults
@@ -22,8 +21,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -32,9 +31,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 
 @Suppress("CompositionLocalAllowlist")
-private val LocalScaffoldContentPadding = staticCompositionLocalOf { PaddingValues(0.dp) }
-
-private class InsetsKeyHolder(var contentWindowInsets: WindowInsets, var upstreamContentPadding: PaddingValues)
+private val LocalScaffoldContentPadding = compositionLocalOf { PaddingValues(0.dp) }
 
 /**
  * Material 3 [Scaffold] variant that supports nesting by compounding upstream scaffold padding with
@@ -48,8 +45,6 @@ fun SfmNestedScaffold(
   topBar: @Composable () -> Unit = {},
   bottomBar: @Composable () -> Unit = {},
   snackbarHost: @Composable () -> Unit = {},
-  floatingActionButton: @Composable () -> Unit = {},
-  floatingActionButtonPosition: FabPosition = FabPosition.End,
   containerColor: Color = MaterialTheme.colorScheme.surface,
   contentColor: Color = contentColorFor(containerColor),
   contentWindowInsets: WindowInsets = ScaffoldDefaults.contentWindowInsets,
@@ -63,16 +58,9 @@ fun SfmNestedScaffold(
       contentWindowInsets.add(PaddingValuesInsets(upstreamContentPadding)),
     )
   }
-  val keyHolder = remember { InsetsKeyHolder(contentWindowInsets, upstreamContentPadding) }
 
   SideEffect(contentWindowInsets, upstreamContentPadding) {
-    if (keyHolder.contentWindowInsets != contentWindowInsets ||
-      keyHolder.upstreamContentPadding != upstreamContentPadding
-    ) {
-      keyHolder.contentWindowInsets = contentWindowInsets
-      keyHolder.upstreamContentPadding = upstreamContentPadding
-      insets.insets = contentWindowInsets.add(PaddingValuesInsets(upstreamContentPadding))
-    }
+    insets.insets = contentWindowInsets.add(PaddingValuesInsets(upstreamContentPadding))
   }
 
   Scaffold(
@@ -80,8 +68,6 @@ fun SfmNestedScaffold(
     topBar = topBar,
     bottomBar = bottomBar,
     snackbarHost = snackbarHost,
-    floatingActionButton = floatingActionButton,
-    floatingActionButtonPosition = floatingActionButtonPosition,
     containerColor = containerColor,
     contentColor = contentColor,
     contentWindowInsets = insets,
@@ -97,17 +83,7 @@ fun SfmNestedScaffold(
   }
 }
 
-fun PaddingValues.plus(
-  plus: PaddingValues,
-  layoutDirection: LayoutDirection = LayoutDirection.Ltr,
-): PaddingValues = PaddingValues(
-  start = calculateStartPadding(layoutDirection) + plus.calculateStartPadding(layoutDirection),
-  top = calculateTopPadding() + plus.calculateTopPadding(),
-  end = calculateEndPadding(layoutDirection) + plus.calculateEndPadding(layoutDirection),
-  bottom = calculateBottomPadding() + plus.calculateBottomPadding(),
-)
-
-fun PaddingValues.minus(
+private fun PaddingValues.minus(
   other: PaddingValues,
   layoutDirection: LayoutDirection = LayoutDirection.Ltr,
 ): PaddingValues = PaddingValues(

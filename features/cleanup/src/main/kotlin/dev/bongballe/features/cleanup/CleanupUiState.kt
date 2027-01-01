@@ -216,7 +216,7 @@ data class CleanupUiState(
                 subtitle = member.metaText,
                 lastModifiedEpochMillis = member.lastModifiedEpochMillis,
                 sizeBytes = member.sizeBytes,
-                isSelectedForTrash = member.isSelectedForTrash,
+                isSelected = member.isSelectedForTrash,
               )
             }
           if (imageItems.isEmpty()) {
@@ -246,7 +246,7 @@ data class CleanupUiState(
               subtitle = subtitle,
               lastModifiedEpochMillis = item.lastModifiedEpochMillis,
               sizeBytes = item.sizeBytes,
-              isSelectedForTrash = item.isSelectedForTrash,
+              isSelected = item.isSelectedForTrash,
             )
           }
         if (imageItems.isEmpty()) {

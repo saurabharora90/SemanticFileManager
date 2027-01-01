@@ -24,7 +24,6 @@ fun SfmPrimaryButton(
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
   enabled: Boolean = true,
-  contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
   content: @Composable RowScope.() -> Unit,
 ) {
   Button(
@@ -32,7 +31,6 @@ fun SfmPrimaryButton(
     modifier = modifier,
     enabled = enabled,
     shape = CircleShape,
-    contentPadding = contentPadding,
     content = content,
   )
 }
@@ -54,10 +52,7 @@ fun SfmTonalButton(
     targetValue = if (enabled) containerColor else colors.surfaceContainerHigh,
     animationSpec = motion.fastEffectsSpec(),
   )
-  val resolvedContentColor = rememberLazyAnimatedColor(
-    targetValue = if (enabled) contentColor else colors.onSurfaceVariant,
-    animationSpec = motion.fastEffectsSpec(),
-  )
+  val targetContentColor = if (enabled) contentColor else colors.onSurfaceVariant
 
   Surface(
     onClick = onClick,
@@ -65,7 +60,7 @@ fun SfmTonalButton(
     enabled = enabled,
     shape = CircleShape,
     color = Color.Transparent,
-    contentColor = resolvedContentColor.value,
+    contentColor = targetContentColor,
   ) {
     Row(
       modifier = Modifier
@@ -86,7 +81,6 @@ fun SfmOutlinedButton(
   enabled: Boolean = true,
   contentColor: Color = MaterialTheme.colorScheme.primary,
   borderColor: Color = contentColor.copy(alpha = 0.65f),
-  contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
   content: @Composable RowScope.() -> Unit,
 ) {
   OutlinedButton(
@@ -96,7 +90,6 @@ fun SfmOutlinedButton(
     shape = CircleShape,
     border = BorderStroke(1.dp, borderColor),
     colors = ButtonDefaults.outlinedButtonColors(contentColor = contentColor),
-    contentPadding = contentPadding,
     content = content,
   )
 }

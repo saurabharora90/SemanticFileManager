@@ -1,6 +1,5 @@
 package dev.bongballe.libs.design
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -27,7 +26,6 @@ fun SfmHeroCard(
   modifier: Modifier = Modifier,
   containerColor: Color = MaterialTheme.colorScheme.secondaryContainer,
   contentColor: Color = contentColorFor(containerColor),
-  border: BorderStroke? = null,
   eyebrow: (@Composable () -> Unit)? = null,
   trailingContent: (@Composable () -> Unit)? = null,
   subtitle: (@Composable () -> Unit)? = null,
@@ -39,7 +37,6 @@ fun SfmHeroCard(
     shape = MaterialTheme.shapes.extraLarge,
     color = containerColor,
     contentColor = contentColor,
-    border = border,
   ) {
     Column(
       modifier = Modifier

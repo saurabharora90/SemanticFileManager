@@ -19,13 +19,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
 /**
- * Compact 2-column comparison card with a tinted header strip, optional label header and footer
- * actions, and difference highlighting in row defaults.
+ * Compact 2-column comparison card with a tinted header strip, optional footer actions, and
+ * difference highlighting in row defaults.
  */
 @Composable
 fun SfmComparisonTableCard(
@@ -33,20 +32,17 @@ fun SfmComparisonTableCard(
   columnAHeader: @Composable () -> Unit,
   columnBHeader: @Composable () -> Unit,
   modifier: Modifier = Modifier,
-  containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLowest,
-  contentColor: Color = contentColorFor(containerColor),
-  border: BorderStroke? = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-  labelHeader: (@Composable () -> Unit)? = null,
   footerContent: (@Composable () -> Unit)? = null,
   rows: @Composable ColumnScope.() -> Unit,
 ) {
   val colors = MaterialTheme.colorScheme
+  val containerColor = colors.surfaceContainerLowest
   Surface(
     modifier = modifier.fillMaxWidth(),
     shape = MaterialTheme.shapes.largeIncreased,
     color = containerColor,
-    contentColor = contentColor,
-    border = border,
+    contentColor = contentColorFor(containerColor),
+    border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.6f)),
   ) {
     Column(
       modifier = Modifier
@@ -68,9 +64,7 @@ fun SfmComparisonTableCard(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          Box(modifier = Modifier.weight(LABEL_WEIGHT)) {
-            labelHeader?.invoke()
-          }
+          Box(modifier = Modifier.weight(LABEL_WEIGHT))
           Box(modifier = Modifier.weight(VALUE_WEIGHT)) {
             columnAHeader()
           }
@@ -129,12 +123,11 @@ object SfmComparisonTableCardDefaults {
     valueA: String,
     valueB: String,
     modifier: Modifier = Modifier,
-    highlightDifference: Boolean = true,
     showDivider: Boolean = true,
   ) {
     val colors = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
-    val changed = highlightDifference && valueA.trim() != valueB.trim()
+    val changed = valueA.trim() != valueB.trim()
 
     Column(modifier = modifier.fillMaxWidth()) {
       Row(

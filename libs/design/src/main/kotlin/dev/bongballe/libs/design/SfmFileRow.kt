@@ -26,7 +26,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
@@ -62,12 +61,18 @@ fun rememberFilePreviewRequest(
     sizeBytes = sizeBytes,
     sizeTier = cacheTier,
   )
-  val cacheKey = previewRequest.cacheKey()
+  val cacheKey = if (sizePx != null && sizePx > 0) {
+    "${previewRequest.cacheKey()}:${FileThumbnailFetcher.snapTargetSizePx(sizePx)}"
+  } else {
+    null
+  }
   ImageRequest.Builder(context)
     .data(previewRequest)
-    .memoryCacheKey(cacheKey)
-    .diskCacheKey(cacheKey)
     .apply {
+      if (cacheKey != null) {
+        memoryCacheKey(cacheKey)
+        diskCacheKey(cacheKey)
+      }
       if (sizePx != null && sizePx > 0) {
         size(sizePx, sizePx)
       }
@@ -99,13 +104,13 @@ internal fun SfmFileTypeIconBadgeContent(
   val containerColor = when (visualKind) {
     FileVisualKind.PDF, FileVisualKind.HTML -> colors.tertiaryContainer
     FileVisualKind.IMAGE, FileVisualKind.AUDIO -> colors.secondaryContainer
-    FileVisualKind.DOCX, FileVisualKind.VIDEO -> colors.primaryContainer
+    FileVisualKind.DOCX, FileVisualKind.DOCUMENT, FileVisualKind.VIDEO -> colors.primaryContainer
     FileVisualKind.TEXT, FileVisualKind.ARCHIVE, FileVisualKind.OTHER -> colors.surfaceContainerHigh
   }
   val iconTint = when (visualKind) {
     FileVisualKind.PDF, FileVisualKind.HTML -> colors.onTertiaryContainer
     FileVisualKind.IMAGE, FileVisualKind.AUDIO -> colors.onSecondaryContainer
-    FileVisualKind.DOCX, FileVisualKind.VIDEO -> colors.onPrimaryContainer
+    FileVisualKind.DOCX, FileVisualKind.DOCUMENT, FileVisualKind.VIDEO -> colors.onPrimaryContainer
     FileVisualKind.TEXT, FileVisualKind.ARCHIVE, FileVisualKind.OTHER -> colors.onSurfaceVariant
   }
   Box(
@@ -132,7 +137,6 @@ fun SfmFileThumbnail(
   lastModifiedEpochMillis: Long,
   sizeBytes: Long,
   modifier: Modifier = Modifier,
-  cacheTier: String = FilePreviewRequest.DEFAULT_SIZE_TIER,
   isPreview: Boolean = LocalInspectionMode.current,
   context: Context = LocalContext.current,
   targetSizePx: Int? = null,
@@ -146,7 +150,7 @@ fun SfmFileThumbnail(
   val showAsyncPreview = !isPreview && file != null && visualKind.supportsThumbnailPreview
   val tracksLoadedState = showAsyncPreview && (visualKind.isDocumentPaperPreview || visualKind == FileVisualKind.VIDEO)
   val loadedState = if (tracksLoadedState) {
-    remember(file.path, visualKind, lastModifiedEpochMillis, sizeBytes, cacheTier) {
+    remember(file.path, visualKind, lastModifiedEpochMillis, sizeBytes, targetSizePx) {
       mutableStateOf(false)
     }
   } else {
@@ -188,7 +192,6 @@ fun SfmFileThumbnail(
         visualKind = visualKind,
         lastModifiedEpochMillis = lastModifiedEpochMillis,
         sizeBytes = sizeBytes,
-        cacheTier = cacheTier,
         sizePx = targetSizePx,
         crossfade = false,
       )
@@ -236,11 +239,10 @@ object SfmFileRowDefaults {
   fun Title(
     text: String,
     modifier: Modifier = Modifier,
-    style: TextStyle = MaterialTheme.typography.titleSmallEmphasized,
   ) {
     Text(
       text = text,
-      style = style,
+      style = MaterialTheme.typography.titleSmallEmphasized,
       maxLines = 1,
       overflow = TextOverflow.MiddleEllipsis,
       modifier = modifier,
@@ -252,14 +254,13 @@ object SfmFileRowDefaults {
     text: String,
     modifier: Modifier = Modifier,
     color: Color = LocalContentColor.current.copy(alpha = 0.78f),
-    overflow: TextOverflow = TextOverflow.MiddleEllipsis,
   ) {
     Text(
       text = text,
       style = MaterialTheme.typography.bodySmall,
       color = color,
       maxLines = 1,
-      overflow = overflow,
+      overflow = TextOverflow.MiddleEllipsis,
       modifier = modifier,
     )
   }

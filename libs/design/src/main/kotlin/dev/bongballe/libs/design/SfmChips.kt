@@ -8,7 +8,6 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
@@ -36,14 +35,13 @@ import androidx.compose.ui.unit.dp
 @Composable
 fun SfmChipRow(
   modifier: Modifier = Modifier,
-  scrollState: ScrollState = rememberScrollState(),
   contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp),
   horizontalArrangement: Arrangement.Horizontal = Arrangement.spacedBy(6.dp),
   content: @Composable RowScope.() -> Unit,
 ) {
   Row(
     modifier = modifier
-      .horizontalScroll(scrollState)
+      .horizontalScroll(rememberScrollState())
       .padding(contentPadding),
     horizontalArrangement = horizontalArrangement,
     content = content,
@@ -58,7 +56,6 @@ fun SfmFilterChip(
   modifier: Modifier = Modifier,
   enabled: Boolean = true,
   showSelectedIcon: Boolean = true,
-  leadingContent: (@Composable () -> Unit)? = null,
   label: @Composable () -> Unit,
 ) {
   val colors = MaterialTheme.colorScheme
@@ -67,10 +64,7 @@ fun SfmFilterChip(
     targetValue = if (selected) colors.onSurface else colors.surfaceContainerHigh,
     animationSpec = motion.fastEffectsSpec(),
   )
-  val contentColor = rememberLazyAnimatedColor(
-    targetValue = if (selected) colors.surface else colors.onSurface,
-    animationSpec = motion.fastEffectsSpec(),
-  )
+  val targetContentColor = if (selected) colors.surface else colors.onSurface
 
   Surface(
     onClick = onClick,
@@ -78,7 +72,7 @@ fun SfmFilterChip(
     enabled = enabled,
     shape = CircleShape,
     color = Color.Transparent,
-    contentColor = contentColor.value,
+    contentColor = targetContentColor,
   ) {
     Row(
       modifier = Modifier
@@ -86,10 +80,7 @@ fun SfmFilterChip(
         .padding(horizontal = 12.dp, vertical = 8.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
-      if (leadingContent != null) {
-        leadingContent()
-        Spacer(modifier = Modifier.width(5.dp))
-      } else if (showSelectedIcon) {
+      if (showSelectedIcon) {
         AnimatedVisibility(
           visible = selected,
           enter = fadeIn(motion.fastEffectsSpec()) +

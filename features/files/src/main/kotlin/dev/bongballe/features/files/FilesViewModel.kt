@@ -1180,7 +1180,7 @@ class FilesViewModel internal constructor(
         subtitle = if (showParentLabel) item.parentLabel else "",
         lastModifiedEpochMillis = item.lastModifiedEpochMillis,
         sizeBytes = item.sizeBytes ?: 0L,
-        isSelectedForTrash = null,
+        isSelected = null,
       )
     }
     _uiState.update {
@@ -1225,7 +1225,7 @@ class FilesViewModel internal constructor(
           subtitle = knownEntry?.parentLabel?.takeIf { it.isNotBlank() } ?: deriveSourceLabel(documentId.relativePath),
           lastModifiedEpochMillis = knownEntry?.lastModifiedEpochMillis ?: sheet.sourceLastModifiedEpochMillis,
           sizeBytes = knownEntry?.sizeBytes ?: sheet.sourceSizeBytes,
-          isSelectedForTrash = null,
+          isSelected = null,
         )
         _uiState.update {
           it.copy(

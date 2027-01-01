@@ -25,12 +25,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -60,23 +64,34 @@ fun SfmCommandBar(
 ) {
   val motion = MaterialTheme.motionScheme
   val showExpanded = expanded || collapsedContent == null
-  val animatedContainerColor by rememberLazyAnimatedColor(
+  val animatedContainerColor = rememberLazyAnimatedColor(
     targetValue = containerColor,
     animationSpec = motion.fastEffectsSpec(),
   )
-  val animatedContentColor by rememberLazyAnimatedColor(
-    targetValue = contentColor,
-    animationSpec = motion.fastEffectsSpec(),
-  )
   val borderColor = (border.brush as? SolidColor)?.value
-  val animatedBorder = if (borderColor != null) {
-    val resolvedBorderColor by rememberLazyAnimatedColor(
+  val animatedBorderColor = if (borderColor != null) {
+    rememberLazyAnimatedColor(
       targetValue = borderColor,
       animationSpec = motion.fastEffectsSpec(),
     )
-    BorderStroke(border.width, resolvedBorderColor)
   } else {
-    border
+    null
+  }
+  val borderModifier = if (animatedBorderColor != null) {
+    Modifier.drawWithContent {
+      drawContent()
+      val strokePx = border.width.toPx()
+      val half = strokePx / 2f
+      drawRoundRect(
+        color = animatedBorderColor.value,
+        topLeft = Offset(half, half),
+        size = Size(size.width - strokePx, size.height - strokePx),
+        cornerRadius = CornerRadius((size.minDimension - strokePx) / 2f),
+        style = Stroke(width = strokePx),
+      )
+    }
+  } else {
+    Modifier
   }
   Surface(
     onClick = onClick,
@@ -90,56 +105,63 @@ fun SfmCommandBar(
       },
     ),
     shape = CircleShape,
-    color = animatedContainerColor,
-    contentColor = animatedContentColor,
-    border = animatedBorder,
+    color = Color.Transparent,
+    contentColor = contentColor,
+    border = if (animatedBorderColor == null) border else null,
     shadowElevation = shadowElevation,
   ) {
-    AnimatedContent(
-      targetState = showExpanded,
-      transitionSpec = {
-        val transition = if (targetState) {
-          fadeIn(motion.defaultEffectsSpec()) togetherWith (
-            fadeOut(motion.fastEffectsSpec()) +
-              scaleOut(motion.fastSpatialSpec(), targetScale = 0.8f)
-            )
-        } else {
-          (
-            fadeIn(motion.defaultEffectsSpec()) +
-              scaleIn(motion.defaultSpatialSpec(), initialScale = 0.78f)
-            ) togetherWith fadeOut(motion.fastEffectsSpec())
-        }
-        transition using SizeTransform(clip = false)
-      },
-      contentAlignment = Alignment.Center,
-      label = "commandBarExpanded",
-    ) { isExpanded ->
-      if (isExpanded) {
-        Row(
-          modifier = Modifier
-            .fillMaxSize()
-            .padding(contentPadding),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(horizontalSpacing),
-        ) {
-          if (leadingContent != null) {
-            leadingContent()
+    Box(
+      modifier = Modifier
+        .fillMaxSize()
+        .drawShapedBackground(CircleShape) { animatedContainerColor.value }
+        .then(borderModifier),
+    ) {
+      AnimatedContent(
+        targetState = showExpanded,
+        transitionSpec = {
+          val transition = if (targetState) {
+            fadeIn(motion.defaultEffectsSpec()) togetherWith (
+              fadeOut(motion.fastEffectsSpec()) +
+                scaleOut(motion.fastSpatialSpec(), targetScale = 0.8f)
+              )
+          } else {
+            (
+              fadeIn(motion.defaultEffectsSpec()) +
+                scaleIn(motion.defaultSpatialSpec(), initialScale = 0.78f)
+              ) togetherWith fadeOut(motion.fastEffectsSpec())
           }
+          transition using SizeTransform(clip = false)
+        },
+        contentAlignment = Alignment.Center,
+        label = "commandBarExpanded",
+      ) { isExpanded ->
+        if (isExpanded) {
           Row(
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+              .fillMaxSize()
+              .padding(contentPadding),
             verticalAlignment = Alignment.CenterVertically,
-            content = content,
-          )
-          if (trailingContent != null) {
-            trailingContent()
+            horizontalArrangement = Arrangement.spacedBy(horizontalSpacing),
+          ) {
+            if (leadingContent != null) {
+              leadingContent()
+            }
+            Row(
+              modifier = Modifier.weight(1f),
+              verticalAlignment = Alignment.CenterVertically,
+              content = content,
+            )
+            if (trailingContent != null) {
+              trailingContent()
+            }
           }
-        }
-      } else {
-        Box(
-          modifier = Modifier.fillMaxSize(),
-          contentAlignment = Alignment.Center,
-        ) {
-          collapsedContent?.invoke()
+        } else {
+          Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center,
+          ) {
+            collapsedContent?.invoke()
+          }
         }
       }
     }
@@ -156,12 +178,11 @@ object SfmCommandBarDefaults {
     text: String,
     modifier: Modifier = Modifier,
     style: TextStyle = MaterialTheme.typography.bodyLarge,
-    color: Color = LocalContentColor.current,
   ) {
     Text(
       text = text,
       style = style,
-      color = color,
+      color = LocalContentColor.current,
       maxLines = 1,
       overflow = TextOverflow.Ellipsis,
       modifier = modifier,
@@ -169,14 +190,11 @@ object SfmCommandBarDefaults {
   }
 
   @Composable
-  fun SearchIcon(
-    modifier: Modifier = Modifier,
-    tint: Color = LocalContentColor.current,
-  ) {
+  fun SearchIcon(modifier: Modifier = Modifier) {
     Icon(
       painter = painterResource(id = R.drawable.ic_design_search),
       contentDescription = null,
-      tint = tint,
+      tint = LocalContentColor.current,
       modifier = modifier.size(22.dp),
     )
   }

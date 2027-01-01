@@ -36,6 +36,13 @@ class FileThumbnailAndVisualKindTest {
     assertThat(FileVisualKind.resolve("report.pdf")).isEqualTo(FileVisualKind.PDF)
     assertThat(FileVisualKind.resolve("photo.JPG")).isEqualTo(FileVisualKind.IMAGE)
     assertThat(FileVisualKind.resolve("contract.docx")).isEqualTo(FileVisualKind.DOCX)
+    assertThat(FileVisualKind.DOCX.supportsThumbnailPreview).isTrue()
+    assertThat(FileVisualKind.resolve("legacy.doc")).isEqualTo(FileVisualKind.DOCUMENT)
+    assertThat(FileVisualKind.resolve("draft.odt")).isEqualTo(FileVisualKind.DOCUMENT)
+    assertThat(FileVisualKind.resolve("notes.rtf")).isEqualTo(FileVisualKind.DOCUMENT)
+    assertThat(FileVisualKind.resolve("noext", DocumentType.DOCX)).isEqualTo(FileVisualKind.DOCUMENT)
+    assertThat(FileVisualKind.DOCUMENT.supportsThumbnailPreview).isFalse()
+    assertThat(FileVisualKind.DOCUMENT.isDocumentPaperPreview).isFalse()
     assertThat(FileVisualKind.resolve("index.html")).isEqualTo(FileVisualKind.HTML)
     assertThat(FileVisualKind.resolve("page.HTM")).isEqualTo(FileVisualKind.HTML)
     assertThat(FileVisualKind.resolve("notes.txt")).isEqualTo(FileVisualKind.TEXT)
@@ -262,43 +269,160 @@ class FileThumbnailAndVisualKindTest {
     }
 
   @Test
-  fun factory_usesBoundedVideoDispatcherLimitedToTwoConcurrentRenders(): Unit =
+  fun factory_boundsVideoToTwoAndPdfToOneConcurrentRender(): Unit =
     kotlinx.coroutines.runBlocking {
       val context = org.robolectric.RuntimeEnvironment.getApplication()
       val imageLoader = coil3.ImageLoader.Builder(context).build()
       try {
         val factory = FileThumbnailFetcher.Factory(kotlinx.coroutines.Dispatchers.IO)
-        val active = java.util.concurrent.atomic.AtomicInteger(0)
-        val peak = java.util.concurrent.atomic.AtomicInteger(0)
-        val request = FilePreviewRequest(
-          file = File(tempDir, "video.mp4"),
-          kind = FileVisualKind.VIDEO,
-          lastModifiedEpochMillis = 1_000L,
-          sizeBytes = 100L,
-        )
         val options = coil3.request.Options(context = context)
-        val created = factory.create(request, options, imageLoader)
-        assertThat(created).isInstanceOf(FileThumbnailFetcher::class.java)
-        val videoContextField = FileThumbnailFetcher::class.java.getDeclaredField("renderContext").apply {
-          isAccessible = true
-        }
-        val videoContext = videoContextField.get(created) as kotlin.coroutines.CoroutineContext
 
-        kotlinx.coroutines.coroutineScope {
-          (1..6).map {
-            launch(videoContext) {
-              val current = active.incrementAndGet()
-              peak.accumulateAndGet(current, ::maxOf)
-              Thread.sleep(25L)
-              active.decrementAndGet()
-            }
-          }.forEach { it.join() }
-        }
-        assertThat(peak.get()).isAtMost(2)
+        assertBoundedConcurrency(
+          renderContext = (
+            factory.create(
+              FilePreviewRequest(
+                file = File(tempDir, "video.mp4"),
+                kind = FileVisualKind.VIDEO,
+                lastModifiedEpochMillis = 1_000L,
+                sizeBytes = 100L,
+              ),
+              options,
+              imageLoader,
+            ) as FileThumbnailFetcher
+            ).renderContext,
+          limit = 2,
+        )
+
+        assertBoundedConcurrency(
+          renderContext = (
+            factory.create(
+              FilePreviewRequest(
+                file = File(tempDir, "doc.pdf"),
+                kind = FileVisualKind.PDF,
+                lastModifiedEpochMillis = 1_000L,
+                sizeBytes = 100L,
+              ),
+              options,
+              imageLoader,
+            ) as FileThumbnailFetcher
+            ).renderContext,
+          limit = 1,
+        )
       } finally {
         imageLoader.shutdown()
       }
     }
+
+  private suspend fun assertBoundedConcurrency(
+    renderContext: kotlin.coroutines.CoroutineContext,
+    limit: Int,
+  ) = kotlinx.coroutines.coroutineScope {
+    val entered = java.util.concurrent.CountDownLatch(limit)
+    val overflow = java.util.concurrent.CountDownLatch(1)
+    val release = java.util.concurrent.CountDownLatch(1)
+    val active = java.util.concurrent.atomic.AtomicInteger(0)
+    val peak = java.util.concurrent.atomic.AtomicInteger(0)
+    val jobs = (1..(limit + 1)).map {
+      launch(renderContext) {
+        val current = active.incrementAndGet()
+        peak.accumulateAndGet(current, ::maxOf)
+        if (current > limit) {
+          overflow.countDown()
+        }
+        entered.countDown()
+        try {
+          release.await(5L, java.util.concurrent.TimeUnit.SECONDS)
+        } finally {
+          active.decrementAndGet()
+        }
+      }
+    }
+    try {
+      assertThat(entered.await(5L, java.util.concurrent.TimeUnit.SECONDS)).isTrue()
+      assertThat(overflow.await(100L, java.util.concurrent.TimeUnit.MILLISECONDS)).isFalse()
+      assertThat(peak.get()).isEqualTo(limit)
+    } finally {
+      release.countDown()
+      jobs.forEach { it.join() }
+    }
+  }
+
+  @Test
+  fun filePreviewKeyer_appendsSnappedTargetSizePx() {
+    val context = org.robolectric.RuntimeEnvironment.getApplication()
+    val request = FilePreviewRequest(
+      file = File(tempDir, "report.pdf"),
+      kind = FileVisualKind.PDF,
+      lastModifiedEpochMillis = 1_000L,
+      sizeBytes = 512L,
+    )
+    val keyer = FilePreviewKeyer()
+    val compactKey = keyer.key(
+      request,
+      coil3.request.Options(
+        context = context,
+        size = coil3.size.Size(coil3.size.Dimension(96), coil3.size.Dimension(96)),
+      ),
+    )
+    val defaultKey = keyer.key(
+      request,
+      coil3.request.Options(
+        context = context,
+        size = coil3.size.Size(coil3.size.Dimension(200), coil3.size.Dimension(200)),
+      ),
+    )
+    assertThat(compactKey).isEqualTo("${request.cacheKey()}:${FileThumbnailFetcher.COMPACT_THUMBNAIL_PX}")
+    assertThat(defaultKey).isEqualTo("${request.cacheKey()}:${FileThumbnailFetcher.DEFAULT_THUMBNAIL_PX}")
+    assertThat(compactKey).isNotEqualTo(defaultKey)
+  }
+
+  @Test
+  fun fileThumbnailFetcher_negativeCacheSkipsRepeatedCorruptRenders(): Unit = kotlinx.coroutines.runBlocking {
+    val context = org.robolectric.RuntimeEnvironment.getApplication()
+    val docFile = File(tempDir, "corrupt_then_valid.docx").apply { writeText("not a zip") }
+    val request = FilePreviewRequest(
+      file = docFile,
+      kind = FileVisualKind.DOCX,
+      lastModifiedEpochMillis = 1_000L,
+      sizeBytes = 123L,
+    )
+    val options = coil3.request.Options(
+      context = context,
+      size = coil3.size.Size(coil3.size.Dimension(120), coil3.size.Dimension(120)),
+    )
+    val failedKeys = android.util.LruCache<String, Boolean>(16)
+    val cachedFetcher = FileThumbnailFetcher(
+      request = request,
+      options = options,
+      renderContext = kotlinx.coroutines.Dispatchers.Unconfined,
+      diskIoContext = kotlinx.coroutines.Dispatchers.Unconfined,
+      failedKeysCache = failedKeys,
+    )
+    assertThat(cachedFetcher.fetch()).isNull()
+
+    // Replace contents with valid DOCX while keeping request key metadata unchanged.
+    ZipOutputStream(docFile.outputStream()).use { zip ->
+      zip.putNextEntry(ZipEntry("word/document.xml"))
+      zip.write(
+        """
+        <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+          <w:body><w:p><w:r><w:t>Recovered document</w:t></w:r></w:p></w:body>
+        </w:document>
+        """.trimIndent().toByteArray(Charsets.UTF_8),
+      )
+      zip.closeEntry()
+    }
+    assertThat(cachedFetcher.fetch()).isNull()
+
+    val uncachedFetcher = FileThumbnailFetcher(
+      request = request,
+      options = options,
+      renderContext = kotlinx.coroutines.Dispatchers.Unconfined,
+      diskIoContext = kotlinx.coroutines.Dispatchers.Unconfined,
+      failedKeysCache = null,
+    )
+    assertThat(uncachedFetcher.fetch()).isInstanceOf(coil3.fetch.ImageFetchResult::class.java)
+  }
 
   @Test
   fun fileThumbnailFetcher_honorsOptionsDiskCacheKey(): Unit = kotlinx.coroutines.runBlocking {

@@ -14,7 +14,6 @@ import androidx.compose.material3.contentColorFor
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
 /**
@@ -26,19 +25,18 @@ fun SfmFactCalloutCard(
   label: @Composable () -> Unit,
   value: @Composable () -> Unit,
   modifier: Modifier = Modifier,
-  containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLowest,
-  contentColor: Color = contentColorFor(containerColor),
-  border: BorderStroke? = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
   trailingBadge: (@Composable () -> Unit)? = null,
   subtitle: (@Composable () -> Unit)? = null,
   footerContent: (@Composable () -> Unit)? = null,
 ) {
+  val colors = MaterialTheme.colorScheme
+  val containerColor = colors.surfaceContainerLowest
   Surface(
     modifier = modifier.fillMaxWidth(),
     shape = MaterialTheme.shapes.largeIncreased,
     color = containerColor,
-    contentColor = contentColor,
-    border = border,
+    contentColor = contentColorFor(containerColor),
+    border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.6f)),
   ) {
     Column(
       modifier = Modifier

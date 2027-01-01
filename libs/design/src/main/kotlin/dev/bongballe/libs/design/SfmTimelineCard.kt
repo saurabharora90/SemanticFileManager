@@ -25,7 +25,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
@@ -36,19 +35,17 @@ import androidx.compose.ui.unit.dp
 fun SfmTimelineCard(
   title: @Composable () -> Unit,
   modifier: Modifier = Modifier,
-  containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLowest,
-  contentColor: Color = contentColorFor(containerColor),
-  border: BorderStroke? = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-  headerAction: (@Composable () -> Unit)? = null,
   footerContent: (@Composable () -> Unit)? = null,
   content: @Composable ColumnScope.() -> Unit,
 ) {
+  val colors = MaterialTheme.colorScheme
+  val containerColor = colors.surfaceContainerLowest
   Surface(
     modifier = modifier.fillMaxWidth(),
     shape = MaterialTheme.shapes.largeIncreased,
     color = containerColor,
-    contentColor = contentColor,
-    border = border,
+    contentColor = contentColorFor(containerColor),
+    border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.6f)),
   ) {
     Column(
       modifier = Modifier
@@ -56,16 +53,7 @@ fun SfmTimelineCard(
         .padding(14.dp),
       verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        Box(modifier = Modifier.weight(1f)) {
-          title()
-        }
-        headerAction?.invoke()
-      }
+      title()
       Column(
         modifier = Modifier.fillMaxWidth(),
         content = content,
@@ -96,10 +84,10 @@ object SfmTimelineCardDefaults {
     modifier: Modifier = Modifier,
     detail: String? = null,
     isLast: Boolean = false,
-    accentColor: Color = MaterialTheme.colorScheme.primary,
   ) {
     val colors = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
+    val accentColor = colors.primary
     Row(
       modifier = modifier
         .fillMaxWidth()

@@ -20,7 +20,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -100,13 +99,12 @@ object SfmTopBarDefaults {
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     contentDescription: String = "Back",
-    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
   ) {
     Surface(
       onClick = onClick,
       modifier = modifier.size(44.dp),
       shape = CircleShape,
-      color = containerColor,
+      color = MaterialTheme.colorScheme.surfaceContainerLow,
       contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
       Box(contentAlignment = Alignment.Center) {
@@ -124,13 +122,12 @@ object SfmTopBarDefaults {
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     contentDescription: String = "Close",
-    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLowest,
   ) {
     Surface(
       onClick = onClick,
       modifier = modifier.size(44.dp),
       shape = CircleShape,
-      color = containerColor,
+      color = MaterialTheme.colorScheme.surfaceContainerLowest,
       contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
       Box(contentAlignment = Alignment.Center) {
@@ -149,7 +146,6 @@ object SfmTopBarDefaults {
     contentDescription: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    iconTint: Color = LocalContentColor.current,
   ) {
     IconButton(
       onClick = onClick,
@@ -158,7 +154,7 @@ object SfmTopBarDefaults {
       Icon(
         painter = painterResource(id = iconRes),
         contentDescription = contentDescription,
-        tint = iconTint,
+        tint = LocalContentColor.current,
         modifier = Modifier.size(22.dp),
       )
     }
@@ -168,11 +164,10 @@ object SfmTopBarDefaults {
   fun SettingsButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    contentDescription: String = "Settings",
   ) {
     ActionButton(
       iconRes = R.drawable.ic_design_settings,
-      contentDescription = contentDescription,
+      contentDescription = "Settings",
       onClick = onClick,
       modifier = modifier,
     )
@@ -181,13 +176,12 @@ object SfmTopBarDefaults {
   @Composable
   fun ActionPill(
     modifier: Modifier = Modifier,
-    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
     content: @Composable RowScope.() -> Unit,
   ) {
     Surface(
       modifier = modifier,
       shape = CircleShape,
-      color = containerColor,
+      color = MaterialTheme.colorScheme.surfaceContainerLow,
       contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
       Row(

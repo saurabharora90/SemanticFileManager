@@ -11,6 +11,7 @@ enum class FileVisualKind(val supportsThumbnailPreview: Boolean, val isDocumentP
   PDF(supportsThumbnailPreview = true, isDocumentPaperPreview = true),
   IMAGE(supportsThumbnailPreview = true, isDocumentPaperPreview = false),
   DOCX(supportsThumbnailPreview = true, isDocumentPaperPreview = true),
+  DOCUMENT(supportsThumbnailPreview = false, isDocumentPaperPreview = false),
   HTML(supportsThumbnailPreview = true, isDocumentPaperPreview = true),
   TEXT(supportsThumbnailPreview = true, isDocumentPaperPreview = true),
   AUDIO(supportsThumbnailPreview = false, isDocumentPaperPreview = false),
@@ -23,7 +24,7 @@ enum class FileVisualKind(val supportsThumbnailPreview: Boolean, val isDocumentP
     @DrawableRes get() = when (this) {
       PDF -> R.drawable.ic_design_pdf
       IMAGE -> R.drawable.ic_design_image
-      DOCX -> R.drawable.ic_design_doc
+      DOCX, DOCUMENT -> R.drawable.ic_design_doc
       HTML -> R.drawable.ic_design_html
       TEXT -> R.drawable.ic_design_text
       AUDIO -> R.drawable.ic_design_audio
@@ -37,6 +38,7 @@ enum class FileVisualKind(val supportsThumbnailPreview: Boolean, val isDocumentP
       PDF -> "PDF"
       IMAGE -> "Image"
       DOCX -> "DOCX"
+      DOCUMENT -> "Document"
       HTML -> "HTML"
       TEXT -> "TXT"
       AUDIO -> "Audio"
@@ -47,7 +49,8 @@ enum class FileVisualKind(val supportsThumbnailPreview: Boolean, val isDocumentP
 
   companion object {
     private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "heic", "heif", "bmp", "gif")
-    private val DOCX_EXTENSIONS = setOf("docx", "doc", "odt", "rtf")
+    private val DOCX_EXTENSIONS = setOf("docx")
+    private val LEGACY_DOC_EXTENSIONS = setOf("doc", "odt", "rtf")
     private val HTML_EXTENSIONS = setOf("html", "htm", "xhtml", "mhtml")
     private val TEXT_EXTENSIONS = setOf(
       "txt", "md", "markdown", "log", "csv", "json", "xml", "yaml", "yml", "ini", "properties", "conf",
@@ -65,6 +68,7 @@ enum class FileVisualKind(val supportsThumbnailPreview: Boolean, val isDocumentP
         "pdf" -> PDF
         in IMAGE_EXTENSIONS -> IMAGE
         in DOCX_EXTENSIONS -> DOCX
+        in LEGACY_DOC_EXTENSIONS -> DOCUMENT
         in HTML_EXTENSIONS -> HTML
         in TEXT_EXTENSIONS -> TEXT
         in AUDIO_EXTENSIONS -> AUDIO
@@ -73,7 +77,7 @@ enum class FileVisualKind(val supportsThumbnailPreview: Boolean, val isDocumentP
         else -> when (documentType) {
           DocumentType.PDF -> PDF
           DocumentType.IMAGE -> IMAGE
-          DocumentType.DOCX -> DOCX
+          DocumentType.DOCX -> DOCUMENT
           DocumentType.TEXT, DocumentType.MARKDOWN -> TEXT
           DocumentType.OTHER -> OTHER
         }

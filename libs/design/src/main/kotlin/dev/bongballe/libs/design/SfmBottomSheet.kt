@@ -23,14 +23,10 @@ private val DefaultEnabledSheetValues = setOf(SheetValue.Hidden, SheetValue.Expa
  */
 @ExperimentalMaterial3Api
 @Composable
-fun rememberSfmBottomSheetState(
-  initialValue: SheetValue = if (LocalInspectionMode.current) SheetValue.Expanded else SheetValue.Hidden,
-  enabledValues: Set<SheetValue> = DefaultEnabledSheetValues,
-  confirmValueChange: (SheetValue) -> Boolean = { true },
-): SheetState = rememberBottomSheetState(
-  initialValue = initialValue,
-  enabledValues = enabledValues,
-  confirmValueChange = confirmValueChange,
+fun rememberSfmBottomSheetState(): SheetState = rememberBottomSheetState(
+  initialValue = if (LocalInspectionMode.current) SheetValue.Expanded else SheetValue.Hidden,
+  enabledValues = DefaultEnabledSheetValues,
+  confirmValueChange = { true },
 )
 
 /**

@@ -3,9 +3,7 @@ package dev.bongballe.libs.design
 import android.content.Context
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.SnapSpec
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -42,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,9 +50,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.LocalView
@@ -91,7 +93,7 @@ data class SfmImageViewerItem(
   val subtitle: String = "",
   val lastModifiedEpochMillis: Long = 0L,
   val sizeBytes: Long = 0L,
-  val isSelectedForTrash: Boolean? = null,
+  val isSelected: Boolean? = null,
 )
 
 /**
@@ -105,6 +107,8 @@ fun SfmImageViewerDialog(
   onDismissRequest: () -> Unit,
   modifier: Modifier = Modifier,
   subtitleFormatter: (SfmImageViewerItem) -> String = { it.subtitle },
+  selectedLabel: String = "Selected",
+  unselectedLabel: String = "Keep",
   onToggleSelection: ((SfmImageViewerItem) -> Unit)? = null,
   onOpenExternal: ((SfmImageViewerItem) -> Unit)? = null,
   selectionNotice: (@Composable () -> Unit)? = null,
@@ -126,7 +130,7 @@ fun SfmImageViewerDialog(
   }
 
   val hasBottomOverlay = selectionNotice != null ||
-    (onToggleSelection != null && items.any { it.isSelectedForTrash != null }) ||
+    (onToggleSelection != null && items.any { it.isSelected != null }) ||
     items.size in 2..MAX_DOT_INDICATORS
 
   Dialog(
@@ -156,6 +160,8 @@ fun SfmImageViewerDialog(
           SfmImageViewerDefaults.BottomOverlay(
             items = items,
             currentIndex = currentIndex,
+            selectedLabel = selectedLabel,
+            unselectedLabel = unselectedLabel,
             onToggleSelection = onToggleSelection,
             selectionNotice = selectionNotice,
           )
@@ -170,7 +176,7 @@ fun SfmImageViewerDialog(
 
 /**
  * Full-screen swipeable image pager with toggleable top/bottom chrome, slot-based actions, and
- * optional Trash selection toggle synced directly from [items].
+ * optional selection toggle synced directly from [items].
  */
 @Composable
 fun SfmImageViewerContent(
@@ -197,8 +203,9 @@ fun SfmImageViewerContent(
   }
   val pagerState = rememberPagerState(initialPage = initialIndex, pageCount = { items.size })
   var chromeVisible by rememberSaveable { mutableStateOf(true) }
-  val currentIndex = pagerState.currentPage.coerceIn(0, items.lastIndex)
-  val currentItem = items[currentIndex]
+  val currentIndexProvider = remember(pagerState, items.lastIndex) {
+    { pagerState.currentPage.coerceIn(0, items.lastIndex) }
+  }
 
   Box(
     modifier = modifier
@@ -214,9 +221,12 @@ fun SfmImageViewerContent(
         .testTag(SfmImageViewerDefaults.PAGER_TEST_TAG),
     ) { page ->
       val item = items[page]
+      val isCurrentPage by remember(pagerState, page) {
+        derivedStateOf { pagerState.settledPage == page }
+      }
       pageContent(
         item,
-        pagerState.settledPage == page,
+        isCurrentPage,
         { chromeVisible = !chromeVisible },
       )
     }
@@ -228,10 +238,9 @@ fun SfmImageViewerContent(
       modifier = Modifier.align(Alignment.TopCenter),
       label = "imageViewerTopBar",
     ) {
-      ViewerTopOverlayBar(
-        currentItem = currentItem,
-        currentIndex = currentIndex,
-        totalCount = items.size,
+      ViewerTopOverlayHost(
+        items = items,
+        currentIndexProvider = currentIndexProvider,
         subtitleFormatter = subtitleFormatter,
         onDismissRequest = onDismissRequest,
         actions = topBarActions,
@@ -245,19 +254,52 @@ fun SfmImageViewerContent(
       modifier = Modifier.align(Alignment.BottomCenter),
       label = "imageViewerBottomBar",
     ) {
-      Box(
-        modifier = Modifier
-          .fillMaxWidth()
-          .background(
-            Brush.verticalGradient(colors = listOf(Color.Transparent, VIEWER_SCRIM_COLOR)),
-          )
-          .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
-          .padding(horizontal = 16.dp, vertical = 16.dp),
-        contentAlignment = Alignment.Center,
-      ) {
-        bottomBar?.invoke(currentItem, currentIndex, items.size)
-      }
+      ViewerBottomOverlayHost(
+        items = items,
+        currentIndexProvider = currentIndexProvider,
+        bottomBar = bottomBar,
+      )
     }
+  }
+}
+
+@Composable
+private fun ViewerTopOverlayHost(
+  items: List<SfmImageViewerItem>,
+  currentIndexProvider: () -> Int,
+  subtitleFormatter: (SfmImageViewerItem) -> String,
+  onDismissRequest: () -> Unit,
+  actions: (@Composable RowScope.(SfmImageViewerItem) -> Unit)?,
+) {
+  val currentIndex = currentIndexProvider()
+  ViewerTopOverlayBar(
+    currentItem = items[currentIndex],
+    currentIndex = currentIndex,
+    totalCount = items.size,
+    subtitleFormatter = subtitleFormatter,
+    onDismissRequest = onDismissRequest,
+    actions = actions,
+  )
+}
+
+@Composable
+private fun ViewerBottomOverlayHost(
+  items: List<SfmImageViewerItem>,
+  currentIndexProvider: () -> Int,
+  bottomBar: (@Composable (item: SfmImageViewerItem, currentIndex: Int, totalCount: Int) -> Unit)?,
+) {
+  val currentIndex = currentIndexProvider()
+  Box(
+    modifier = Modifier
+      .fillMaxWidth()
+      .background(
+        Brush.verticalGradient(colors = listOf(Color.Transparent, VIEWER_SCRIM_COLOR)),
+      )
+      .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+      .padding(horizontal = 16.dp, vertical = 16.dp),
+    contentAlignment = Alignment.Center,
+  ) {
+    bottomBar?.invoke(items[currentIndex], currentIndex, items.size)
   }
 }
 
@@ -355,7 +397,7 @@ private fun ViewerTopOverlayBar(
 private fun ConfigureDarkDialogSystemBars() {
   if (LocalInspectionMode.current) return
   val view = LocalView.current
-  SideEffect {
+  SideEffect(view) {
     val dialogWindow = (view.parent as? DialogWindowProvider)?.window ?: return@SideEffect
     dialogWindow.setDimAmount(0f)
     dialogWindow.isNavigationBarContrastEnforced = false
@@ -398,12 +440,14 @@ object SfmImageViewerDefaults {
     items: List<SfmImageViewerItem>,
     currentIndex: Int,
     modifier: Modifier = Modifier,
+    selectedLabel: String = "Selected",
+    unselectedLabel: String = "Keep",
     onToggleSelection: ((SfmImageViewerItem) -> Unit)? = null,
     selectionNotice: (@Composable () -> Unit)? = null,
   ) {
     val currentItem = items.getOrNull(currentIndex) ?: return
-    val selectedForTrash = currentItem.isSelectedForTrash
-    val showToggle = selectedForTrash != null && onToggleSelection != null
+    val isSelected = currentItem.isSelected
+    val showToggle = isSelected != null && onToggleSelection != null
     val showDots = items.size in 2..MAX_DOT_INDICATORS
     if (selectionNotice == null && !showToggle && !showDots) return
 
@@ -413,9 +457,11 @@ object SfmImageViewerDefaults {
       verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
       selectionNotice?.invoke()
-      if (selectedForTrash != null && onToggleSelection != null) {
-        TrashSelectionToggle(
-          selectedForTrash = selectedForTrash,
+      if (isSelected != null && onToggleSelection != null) {
+        SelectionToggle(
+          selected = isSelected,
+          selectedLabel = selectedLabel,
+          unselectedLabel = unselectedLabel,
           onToggle = { onToggleSelection(currentItem) },
         )
       }
@@ -426,53 +472,52 @@ object SfmImageViewerDefaults {
   }
 
   @Composable
-  fun TrashSelectionToggle(
-    selectedForTrash: Boolean,
+  fun SelectionToggle(
+    selected: Boolean,
+    selectedLabel: String,
+    unselectedLabel: String,
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
   ) {
     val colors = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
     val motion = MaterialTheme.motionScheme
-    val containerColor by animateColorAsState(
-      targetValue = if (selectedForTrash) colors.tertiary else colors.secondaryContainer,
+    val containerColor = rememberLazyAnimatedColor(
+      targetValue = if (selected) colors.tertiary else colors.secondaryContainer,
       animationSpec = motion.fastEffectsSpec(),
-      label = "viewerTrashToggleContainer",
     )
-    val contentColor by animateColorAsState(
-      targetValue = if (selectedForTrash) colors.onTertiary else colors.onSecondaryContainer,
-      animationSpec = motion.fastEffectsSpec(),
-      label = "viewerTrashToggleContent",
-    )
+    val contentColor = if (selected) colors.onTertiary else colors.onSecondaryContainer
 
     Surface(
       modifier = modifier
         .heightIn(min = 48.dp)
         .clip(CircleShape)
         .toggleable(
-          value = selectedForTrash,
+          value = selected,
           role = Role.Checkbox,
           onValueChange = { onToggle() },
         ),
       shape = CircleShape,
-      color = containerColor,
+      color = Color.Transparent,
       contentColor = contentColor,
       shadowElevation = 4.dp,
     ) {
       Row(
-        modifier = Modifier.padding(start = 14.dp, end = 18.dp, top = 12.dp, bottom = 12.dp),
+        modifier = Modifier
+          .drawShapedBackground(CircleShape) { containerColor.value }
+          .padding(start = 14.dp, end = 18.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
       ) {
         AnimatedContent(
-          targetState = selectedForTrash,
+          targetState = selected,
           transitionSpec = {
             (fadeIn(motion.fastEffectsSpec()) + scaleIn(motion.fastSpatialSpec(), initialScale = 0.75f)) togetherWith
               (fadeOut(motion.fastEffectsSpec()) + scaleOut(motion.fastSpatialSpec(), targetScale = 0.75f))
           },
-          label = "viewerTrashCheckBadge",
-        ) { trashed ->
-          if (trashed) {
+          label = "viewerSelectionCheckBadge",
+        ) { isSelected ->
+          if (isSelected) {
             Box(
               modifier = Modifier
                 .size(22.dp)
@@ -501,7 +546,7 @@ object SfmImageViewerDefaults {
           }
         }
         Text(
-          text = if (selectedForTrash) "Selected for Trash" else "Keep",
+          text = if (selected) selectedLabel else unselectedLabel,
           style = typography.labelLargeEmphasized,
           maxLines = 1,
         )
@@ -510,9 +555,9 @@ object SfmImageViewerDefaults {
   }
 
   @Composable
-  fun AllCopiesTrashNotice(
+  fun NoticePill(
+    text: String,
     modifier: Modifier = Modifier,
-    text: String = "All copies will move to Trash",
   ) {
     val colors = MaterialTheme.colorScheme
     Surface(
@@ -616,26 +661,37 @@ private fun ViewerPageDots(
   ) {
     items.forEachIndexed { index, item ->
       val isActive = index == currentIndex
-      val width by animateDpAsState(
+      val widthState = rememberLazyAnimatedDp(
         targetValue = if (isActive) 20.dp else 7.dp,
         animationSpec = motion.fastSpatialSpec(),
-        label = "viewerDotWidth",
       )
-      val baseColor = when (item.isSelectedForTrash) {
+      val baseColor = when (item.isSelected) {
         true -> colors.tertiary
         false -> colors.secondaryContainer
         null -> Color.White
       }
-      val dotColor by animateColorAsState(
+      val dotColorState = rememberLazyAnimatedColor(
         targetValue = baseColor.copy(alpha = if (isActive) 1f else 0.45f),
         animationSpec = motion.fastEffectsSpec(),
-        label = "viewerDotColor",
       )
       Box(
         modifier = Modifier
-          .size(width = width, height = 7.dp)
-          .clip(CircleShape)
-          .background(dotColor),
+          .layout { measurable, constraints ->
+            val widthPx = widthState.value.roundToPx().coerceAtLeast(0)
+            val heightPx = 7.dp.roundToPx()
+            val placeable = measurable.measure(
+              constraints.copy(minWidth = widthPx, maxWidth = widthPx, minHeight = heightPx, maxHeight = heightPx),
+            )
+            layout(widthPx, heightPx) {
+              placeable.placeRelative(0, 0)
+            }
+          }
+          .drawBehind {
+            drawRoundRect(
+              color = dotColorState.value,
+              cornerRadius = CornerRadius(size.height / 2f),
+            )
+          },
       )
     }
   }

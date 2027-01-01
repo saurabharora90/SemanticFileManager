@@ -56,12 +56,6 @@ fun SfmFolderPickerContent(
   dismissAction: @Composable () -> Unit,
   modifier: Modifier = Modifier,
   emptyContent: @Composable () -> Unit = { SfmFolderPickerDefaults.EmptyFolders() },
-  folderRowContent: @Composable (SfmFolderPickerItem) -> Unit = { folder ->
-    SfmFolderPickerDefaults.FolderRow(
-      folder = folder,
-      onClick = { onOpenFolder(folder) },
-    )
-  },
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
@@ -139,7 +133,10 @@ fun SfmFolderPickerContent(
                 fadeOutSpec = motion.defaultEffectsSpec(),
               ),
             ) {
-              folderRowContent(folder)
+              SfmFolderPickerDefaults.FolderRow(
+                folder = folder,
+                onClick = { onOpenFolder(folder) },
+              )
             }
           }
         }
@@ -171,12 +168,9 @@ object SfmFolderPickerDefaults {
   }
 
   @Composable
-  fun EmptyFolders(
-    modifier: Modifier = Modifier,
-    text: String = "No subfolders here.",
-  ) {
+  fun EmptyFolders(modifier: Modifier = Modifier) {
     Text(
-      text = text,
+      text = "No subfolders here.",
       style = MaterialTheme.typography.bodyMedium,
       color = MaterialTheme.colorScheme.onSurfaceVariant,
       modifier = modifier.padding(vertical = 16.dp),
