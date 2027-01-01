@@ -129,6 +129,20 @@ internal constructor(
     }
   }
 
+  override suspend fun setHasCompletedFirstSearch(completed: Boolean) {
+    withContext(ioContext) {
+      dataStore.edit { it[KEY_HAS_COMPLETED_FIRST_SEARCH] = completed }
+      logcat(LogPriority.INFO) { "Updated preference hasCompletedFirstSearch=$completed" }
+    }
+  }
+
+  override suspend fun setSearchNudgeDismissed(dismissed: Boolean) {
+    withContext(ioContext) {
+      dataStore.edit { it[KEY_SEARCH_NUDGE_DISMISSED] = dismissed }
+      logcat(LogPriority.INFO) { "Updated preference searchNudgeDismissed=$dismissed" }
+    }
+  }
+
   private fun Preferences.toUserPreferences(): UserPreferences = UserPreferences(
     excludedRelativeDirs = this[KEY_EXCLUDED_DIRS].orEmpty(),
     ocrEnabled = this[KEY_OCR_ENABLED] ?: true,
@@ -138,6 +152,8 @@ internal constructor(
     weeklyStorageDigestEnabled = this[KEY_WEEKLY_STORAGE_DIGEST_ENABLED] ?: true,
     onboardingCompleted = this[KEY_ONBOARDING_COMPLETED] ?: false,
     lastStorageDigestNotifiedEpochMillis = this[KEY_LAST_STORAGE_DIGEST_NOTIFIED_MS],
+    hasCompletedFirstSearch = this[KEY_HAS_COMPLETED_FIRST_SEARCH] ?: false,
+    searchNudgeDismissed = this[KEY_SEARCH_NUDGE_DISMISSED] ?: false,
   )
 
   internal companion object {
@@ -150,6 +166,8 @@ internal constructor(
     val KEY_WEEKLY_STORAGE_DIGEST_ENABLED = booleanPreferencesKey("weekly_storage_digest_enabled")
     val KEY_ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
     val KEY_LAST_STORAGE_DIGEST_NOTIFIED_MS = longPreferencesKey("last_storage_digest_notified_epoch_millis")
+    val KEY_HAS_COMPLETED_FIRST_SEARCH = booleanPreferencesKey("has_completed_first_search")
+    val KEY_SEARCH_NUDGE_DISMISSED = booleanPreferencesKey("search_nudge_dismissed")
 
     fun normalizeRelativeDir(raw: String): String {
       val cleaned = raw.trim()

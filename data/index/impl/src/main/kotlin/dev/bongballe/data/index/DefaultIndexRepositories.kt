@@ -8,11 +8,14 @@ import dev.bongballe.libs.base.DispatcherType
 import dev.bongballe.libs.base.qualifier.WithDispatcherType
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
+import dev.bongballe.libs.model.DocumentType
 import dev.bongballe.libs.model.Dossier
 import dev.bongballe.libs.model.DuplicateGroup
+import dev.bongballe.libs.model.ExtractionStatus
 import dev.bongballe.libs.model.Insight
 import dev.bongballe.libs.model.InsightId
 import dev.bongballe.libs.model.InsightStatus
+import dev.bongballe.libs.model.SearchDiscoverySnapshot
 import dev.bongballe.libs.model.SearchHit
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.ContributesBinding
@@ -22,8 +25,14 @@ import java.util.UUID
 import kotlin.coroutines.CoroutineContext
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.withContext
 import logcat.LogPriority
 import logcat.asLog
@@ -35,6 +44,7 @@ internal constructor(
   private val store: IndexStore,
   private val embedder: TextEmbedder,
   private val ioContext: CoroutineContext,
+  private val discoveryDebounceMillis: Long = DEFAULT_DISCOVERY_DEBOUNCE_MILLIS,
 ) : SearchRepository {
 
   @Inject
@@ -46,23 +56,36 @@ internal constructor(
     store = storeHolder.store,
     embedder = embedder,
     ioContext = ioContext,
+    discoveryDebounceMillis = DEFAULT_DISCOVERY_DEBOUNCE_MILLIS,
   )
 
-  override suspend fun instantSearch(query: String, limit: Int): List<DocumentMetadata> =
+  override suspend fun instantSearch(
+    query: String,
+    limit: Int,
+    dossierId: String?,
+  ): List<DocumentMetadata> =
     withContext(ioContext) {
       val startMark = TimeSource.Monotonic.markNow()
       val trimmed = query.trim().lowercase(Locale.ROOT)
       if (trimmed.isEmpty() || limit <= 0) return@withContext emptyList()
 
+      val allowedIds = resolveDossierDocumentIds(dossierId)
+      if (allowedIds != null && allowedIds.isEmpty()) return@withContext emptyList()
+
       val docsById = store.getAllDocuments()
         .map { it.metadata }
-        .filter { !it.isTrashed }
+        .filter { !it.isTrashed && (allowedIds == null || it.id in allowedIds) }
         .associateBy { it.id }
+      if (docsById.isEmpty()) return@withContext emptyList()
 
-      val dossierMatchedIds = store.getAllDossiers()
-        .filter { it.name.lowercase(Locale.ROOT).contains(trimmed) }
-        .flatMap { it.documentIds }
-        .toSet()
+      val dossierMatchedIds = if (dossierId == null) {
+        store.getAllDossiers()
+          .filter { it.name.lowercase(Locale.ROOT).contains(trimmed) }
+          .flatMap { it.documentIds }
+          .toSet()
+      } else {
+        emptySet()
+      }
 
       val results = docsById.values
         .filter { doc ->
@@ -77,26 +100,39 @@ internal constructor(
         )
         .take(limit)
       logcat(LogPriority.DEBUG) {
-        "Instant search: queryLen=${trimmed.length}, results=${results.size}, " +
+        "Instant search: queryLen=${trimmed.length}, scoped=${dossierId != null}, results=${results.size}, " +
           "elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
       }
       results
     }
 
   @Suppress("TooGenericExceptionCaught")
-  override suspend fun search(query: String, limit: Int, minScore: Float): List<SearchHit> =
+  override suspend fun search(
+    query: String,
+    limit: Int,
+    minScore: Float,
+    dossierId: String?,
+  ): List<SearchHit> =
     withContext(ioContext) {
       val startMark = TimeSource.Monotonic.markNow()
       val trimmed = query.trim()
       if (trimmed.isEmpty() || limit <= 0) return@withContext emptyList()
 
+      val allowedIds = resolveDossierDocumentIds(dossierId)
+      if (allowedIds != null && allowedIds.isEmpty()) return@withContext emptyList()
+
       val docsById = store.getAllDocuments()
-        .filter { !it.metadata.isTrashed }
+        .filter { !it.metadata.isTrashed && (allowedIds == null || it.metadata.id in allowedIds) }
         .associateBy { it.metadata.id }
       if (docsById.isEmpty()) return@withContext emptyList()
 
       val oversampleK = maxOf(limit * HNSW_OVERSAMPLE_FACTOR, MIN_HNSW_CANDIDATES)
-      val keywordBestByDoc = rankKeywordCandidates(trimmed, docsById, oversampleK)
+      val vectorOversampleK = if (allowedIds != null) {
+        maxOf(oversampleK * 2, MIN_SCOPED_HNSW_CANDIDATES)
+      } else {
+        oversampleK
+      }
+      val keywordBestByDoc = rankKeywordCandidates(trimmed, docsById, oversampleK, allowedIds)
 
       val fingerprint = store.readFingerprint()
       val vectorBestByDoc: Map<DocumentId, RankedCandidate>
@@ -109,7 +145,7 @@ internal constructor(
               if (desc.modelSignature == fingerprint.embedderSignature &&
                 desc.dimension == fingerprint.embeddingDimension
               ) {
-                rankVectorCandidates(trimmed, docsById, oversampleK) to true
+                rankVectorCandidates(trimmed, docsById, vectorOversampleK) to true
               } else {
                 emptyMap<DocumentId, RankedCandidate>() to false
               }
@@ -143,17 +179,27 @@ internal constructor(
         limit = limit,
       )
       logcat(LogPriority.DEBUG) {
-        "Hybrid RRF search: queryLen=${trimmed.length}, vectorRan=$vectorRan, " +
+        "Hybrid RRF search: queryLen=${trimmed.length}, scoped=${dossierId != null}, vectorRan=$vectorRan, " +
           "kw=${keywordBestByDoc.size}, vec=${vectorBestByDoc.size}, hits=${hits.size}, " +
           "topScore=${hits.firstOrNull()?.score}, elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
       }
       hits
     }
 
+  private fun resolveDossierDocumentIds(dossierId: String?): Set<DocumentId>? {
+    if (dossierId == null) return null
+    return store.getAllDossiers()
+      .firstOrNull { it.id == dossierId }
+      ?.documentIds
+      ?.toSet()
+      ?: emptySet()
+  }
+
   private fun rankKeywordCandidates(
     query: String,
     docsById: Map<DocumentId, IndexedDocument>,
     oversampleK: Int,
+    allowedDocIds: Set<DocumentId>?,
   ): Map<DocumentId, RankedCandidate> {
     val terms = Bm25Scorer.extractQueryTerms(query)
     if (terms.isEmpty()) return emptyMap()
@@ -170,6 +216,7 @@ internal constructor(
       terms = terms,
       matchingDocIds = filenameMatchedIds,
       maxResults = MAX_KEYWORD_CANDIDATE_CHUNKS,
+      allowedDocIds = allowedDocIds,
     ).filter { it.documentId in docsById }
     if (candidateChunks.isEmpty()) return emptyMap()
 
@@ -274,6 +321,7 @@ internal constructor(
           score = normalizedScore,
           semanticScore = vec?.score ?: 0f,
           keywordScore = kw?.score ?: 0f,
+          documentType = doc.metadata.type,
         )
       }
     }.sortedWith(
@@ -282,16 +330,109 @@ internal constructor(
     ).take(limit)
   }
 
+  @OptIn(ExperimentalCoroutinesApi::class)
+  override fun observeSearchDiscovery(maxSuggestions: Int): Flow<SearchDiscoverySnapshot> =
+    store.observeIndexChanges()
+      .debounceAfterFirst(discoveryDebounceMillis)
+      .mapLatest {
+        withContext(ioContext) {
+          computeSearchDiscovery(maxSuggestions)
+        }
+      }
+      .distinctUntilChanged()
+
+  @OptIn(FlowPreview::class)
+  private fun <T> Flow<T>.debounceAfterFirst(timeoutMillis: Long): Flow<T> {
+    if (timeoutMillis <= 0L) return this
+    return flow {
+      var isFirst = true
+      debounce {
+        if (isFirst) {
+          isFirst = false
+          0L
+        } else {
+          timeoutMillis
+        }
+      }.collect(::emit)
+    }
+  }
+
+  private fun computeSearchDiscovery(maxSuggestions: Int): SearchDiscoverySnapshot {
+    val startMark = TimeSource.Monotonic.markNow()
+    val allDocs = store.getAllDocumentMetadata()
+    val indexed = allDocs.filter {
+      !it.isTrashed && it.extractionStatus == ExtractionStatus.INDEXED
+    }
+    val textDocs = indexed.filter {
+      it.type == DocumentType.PDF ||
+        it.type == DocumentType.DOCX ||
+        it.type == DocumentType.TEXT ||
+        it.type == DocumentType.MARKDOWN
+    }
+    val indexedImages = indexed.filter { it.type == DocumentType.IMAGE }
+    val chunkedImageIds = store.getDocumentIdsWithChunks(indexedImages.mapTo(HashSet()) { it.id })
+    val searchableImages = indexedImages.filter { it.id in chunkedImageIds }
+
+    if (maxSuggestions <= 0) {
+      val snapshot = SearchDiscoverySnapshot(
+        searchableDocumentCount = textDocs.size,
+        searchableImageCount = searchableImages.size,
+        suggestions = emptyList(),
+      )
+      logcat(LogPriority.DEBUG) {
+        "Search discovery counts refreshed: docs=${snapshot.searchableDocumentCount}, " +
+          "images=${snapshot.searchableImageCount}, elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
+      }
+      return snapshot
+    }
+
+    val dossiers = store.getAllDossiers()
+    val sampleImageIds = searchableImages
+      .asSequence()
+      .sortedByDescending { it.lastModifiedEpochMillis }
+      .take(MAX_DISCOVERY_SAMPLE_IMAGES)
+      .map { it.id }
+      .toSet()
+    val sampleTextIds = textDocs
+      .asSequence()
+      .sortedByDescending { it.lastModifiedEpochMillis }
+      .take(MAX_DISCOVERY_SAMPLE_TEXT_DOCS)
+      .map { it.id }
+      .toSet()
+    val sampledChunks = store.getLeadingChunkTextsForDocuments(
+      ids = sampleImageIds + sampleTextIds,
+      maxChunksPerDoc = DISCOVERY_CHUNKS_PER_DOC,
+    )
+    val snapshot = SearchSuggestionBuilder.build(
+      documents = allDocs,
+      dossiers = dossiers,
+      leadingChunks = sampledChunks,
+      maxSuggestions = maxSuggestions,
+      imageIdsWithText = chunkedImageIds,
+    )
+    logcat(LogPriority.DEBUG) {
+      "Search discovery refreshed: docs=${snapshot.searchableDocumentCount}, " +
+        "images=${snapshot.searchableImageCount}, suggestions=${snapshot.suggestions.size}, " +
+        "elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
+    }
+    return snapshot
+  }
+
   private data class RankedCandidate(val rank: Int, val pageNumber: Int, val text: String, val score: Float)
 
   private companion object {
     const val HNSW_OVERSAMPLE_FACTOR = 4
     const val MIN_HNSW_CANDIDATES = 40
+    const val MIN_SCOPED_HNSW_CANDIDATES = 80
     const val MAX_KEYWORD_CANDIDATE_CHUNKS = 500
     const val RRF_K = 60
     const val MIN_KEYWORD_BM25 = 0.15f
     const val MIN_VECTOR_COSINE = 0.20f
     const val MAX_SNIPPET_CHARS = 220
+    const val MAX_DISCOVERY_SAMPLE_IMAGES = 20
+    const val MAX_DISCOVERY_SAMPLE_TEXT_DOCS = 20
+    const val DISCOVERY_CHUNKS_PER_DOC = 2
+    const val DEFAULT_DISCOVERY_DEBOUNCE_MILLIS = 350L
   }
 }
 

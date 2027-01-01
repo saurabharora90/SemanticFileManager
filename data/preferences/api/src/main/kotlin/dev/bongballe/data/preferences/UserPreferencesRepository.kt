@@ -20,4 +20,6 @@ interface UserPreferencesRepository {
   suspend fun setWeeklyStorageDigestEnabled(enabled: Boolean)
   suspend fun setOnboardingCompleted(completed: Boolean)
   suspend fun setLastStorageDigestNotifiedEpochMillis(epochMillis: Long)
+  suspend fun setHasCompletedFirstSearch(completed: Boolean)
+  suspend fun setSearchNudgeDismissed(dismissed: Boolean)
 }

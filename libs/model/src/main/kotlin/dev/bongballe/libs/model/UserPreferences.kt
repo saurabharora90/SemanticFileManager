@@ -15,4 +15,6 @@ data class UserPreferences(
   val weeklyStorageDigestEnabled: Boolean = true,
   val onboardingCompleted: Boolean = false,
   val lastStorageDigestNotifiedEpochMillis: Long? = null,
+  val hasCompletedFirstSearch: Boolean = false,
+  val searchNudgeDismissed: Boolean = false,
 )

@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -28,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 /** Horizontal pill chip row using shared design spacing and padding defaults. */
@@ -126,5 +128,58 @@ object SfmFilterChipDefaults {
       maxLines = 1,
       modifier = modifier,
     )
+  }
+}
+
+/** Pill suggestion chip with leading search icon, single-line label, and optional trailing badge. */
+@Composable
+fun SfmSuggestionChip(
+  label: String,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+  badge: (@Composable () -> Unit)? = null,
+) {
+  val colors = MaterialTheme.colorScheme
+  val typography = MaterialTheme.typography
+
+  Surface(
+    onClick = onClick,
+    modifier = modifier,
+    shape = CircleShape,
+    color = colors.surfaceContainerLowest,
+    contentColor = colors.onSurface,
+    border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.2f)),
+  ) {
+    Row(
+      modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+      Icon(
+        painter = painterResource(id = R.drawable.ic_design_search),
+        contentDescription = null,
+        tint = colors.onSurfaceVariant,
+        modifier = Modifier.size(15.dp),
+      )
+      Text(
+        text = label,
+        style = typography.labelLarge,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+      if (badge != null) {
+        badge()
+      }
+    }
+  }
+}
+
+/** Default slot composables for [SfmSuggestionChip]. */
+object SfmSuggestionChipDefaults {
+  @Composable
+  fun OcrBadge(modifier: Modifier = Modifier) {
+    SfmStatusBadge(tone = SfmBadgeTone.Warning, modifier = modifier) {
+      Text(text = "OCR", style = MaterialTheme.typography.labelSmallEmphasized)
+    }
   }
 }

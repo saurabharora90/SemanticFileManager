@@ -235,24 +235,33 @@ internal class ObjectBoxIndexStore private constructor(
     terms: List<String>,
     matchingDocIds: Set<DocumentId>,
     maxResults: Int,
+    allowedDocIds: Set<DocumentId>?,
   ): List<ChunkText> {
+    if (allowedDocIds != null && allowedDocIds.isEmpty()) return emptyList()
     val distinctTerms = terms.map { it.lowercase(Locale.ROOT) }.distinct().filter { it.isNotEmpty() }
-    if (maxResults <= 0 || (distinctTerms.isEmpty() && matchingDocIds.isEmpty())) return emptyList()
+    val scopedMatchingIds = if (allowedDocIds != null) matchingDocIds.intersect(allowedDocIds) else matchingDocIds
+    if (maxResults <= 0 || (distinctTerms.isEmpty() && scopedMatchingIds.isEmpty())) return emptyList()
+    val allowedPaths = allowedDocIds?.map { it.relativePath }?.toTypedArray()
     val collected = LinkedHashMap<Long, ChunkText>(minOf(maxResults, 64))
 
     // Stage 1: exact multi-term AND matches so common single terms cannot crowd them out.
     if (distinctTerms.size >= 2) {
       val firstCondition: io.objectbox.query.QueryCondition<ChunkEntity> =
         ChunkEntity_.searchText.contains(distinctTerms.first(), QueryBuilder.StringOrder.CASE_SENSITIVE)
-      val andCondition = distinctTerms.drop(1).fold(firstCondition) { acc, term ->
+      val baseAndCondition = distinctTerms.drop(1).fold(firstCondition) { acc, term ->
         acc.and(ChunkEntity_.searchText.contains(term, QueryBuilder.StringOrder.CASE_SENSITIVE))
+      }
+      val andCondition = if (allowedPaths != null) {
+        baseAndCondition.and(ChunkEntity_.documentPath.oneOf(allowedPaths, QueryBuilder.StringOrder.CASE_SENSITIVE))
+      } else {
+        baseAndCondition
       }
       collectChunks(andCondition, maxResults.toLong(), maxResults, collected)
     }
 
     // Stage 2: leading chunks from filename-matched docs (capped so one large PDF cannot dominate).
-    if (matchingDocIds.isNotEmpty() && collected.size < maxResults) {
-      val paths = matchingDocIds.map { it.relativePath }.toTypedArray()
+    if (scopedMatchingIds.isNotEmpty() && collected.size < maxResults) {
+      val paths = scopedMatchingIds.map { it.relativePath }.toTypedArray()
       val filenameCap = minOf(maxResults - collected.size, maxOf(1, maxResults / 2))
       val filenameCondition = ChunkEntity_.documentPath
         .oneOf(paths, QueryBuilder.StringOrder.CASE_SENSITIVE)
@@ -263,7 +272,12 @@ internal class ObjectBoxIndexStore private constructor(
     // Stage 3: backfill remaining budget rarest-term first using cheap count() checks.
     if (distinctTerms.isNotEmpty() && collected.size < maxResults) {
       val termCounts = distinctTerms.mapNotNull { term ->
-        val condition = ChunkEntity_.searchText.contains(term, QueryBuilder.StringOrder.CASE_SENSITIVE)
+        val baseCondition = ChunkEntity_.searchText.contains(term, QueryBuilder.StringOrder.CASE_SENSITIVE)
+        val condition = if (allowedPaths != null) {
+          baseCondition.and(ChunkEntity_.documentPath.oneOf(allowedPaths, QueryBuilder.StringOrder.CASE_SENSITIVE))
+        } else {
+          baseCondition
+        }
         val count = chunkBox.query(condition).build().use { it.count() }
         if (count > 0L) Triple(term, condition, count) else null
       }.sortedBy { it.third }
@@ -274,6 +288,19 @@ internal class ObjectBoxIndexStore private constructor(
     }
 
     return collected.values.toList()
+  }
+
+  override fun getDocumentIdsWithChunks(ids: Set<DocumentId>): Set<DocumentId> {
+    if (ids.isEmpty()) return emptySet()
+    val paths = ids.map { it.relativePath }.toTypedArray()
+    return chunkBox.query(ChunkEntity_.documentPath.oneOf(paths, QueryBuilder.StringOrder.CASE_SENSITIVE))
+      .build()
+      .use { query ->
+        query.property(ChunkEntity_.documentPath)
+          .distinct()
+          .findStrings()
+          .mapTo(HashSet()) { DocumentId(it) }
+      }
   }
 
   private fun collectChunks(
@@ -310,6 +337,42 @@ internal class ObjectBoxIndexStore private constructor(
       entries.sortedBy { it.first }.map { it.second }
     }
   }
+
+  override fun getLeadingChunkTextsForDocuments(
+    ids: Set<DocumentId>,
+    maxChunksPerDoc: Int,
+  ): Map<DocumentId, List<String>> {
+    if (ids.isEmpty() || maxChunksPerDoc <= 0) return emptyMap()
+    val paths = ids.map { it.relativePath }.toTypedArray()
+    val byDoc = HashMap<DocumentId, MutableList<Pair<Int, String>>>()
+    val condition = ChunkEntity_.documentPath
+      .oneOf(paths, QueryBuilder.StringOrder.CASE_SENSITIVE)
+      .and(ChunkEntity_.chunkIndex.less(maxChunksPerDoc.toLong()))
+    chunkBox.query(condition).build().use { query ->
+      for (entity in query.find()) {
+        val docId = DocumentId(entity.documentPath)
+        byDoc.getOrPut(docId) { mutableListOf() }.add(entity.chunkIndex to entity.text)
+      }
+    }
+    return byDoc.mapValues { (_, entries) ->
+      entries.sortedBy { it.first }.map { it.second }
+    }
+  }
+
+  override fun observeIndexChanges(): Flow<Unit> = callbackFlow {
+    val docSub = boxStore.subscribe(DocumentEntity::class.java).observer {
+      trySend(Unit)
+    }
+    val dossierSub = boxStore.subscribe(DossierEntity::class.java).onlyChanges().observer {
+      trySend(Unit)
+    }
+    awaitClose {
+      docSub.cancel()
+      dossierSub.cancel()
+    }
+  }
+    .conflate()
+    .flowOn(ioContext)
 
   private fun <E, T> observeEntity(
     entityClass: Class<E>,

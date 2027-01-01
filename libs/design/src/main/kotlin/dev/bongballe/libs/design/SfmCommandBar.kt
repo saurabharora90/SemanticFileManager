@@ -20,13 +20,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -46,14 +50,34 @@ fun SfmCommandBar(
   contentPadding: PaddingValues = SfmCommandBarDefaults.ContentPadding,
   horizontalSpacing: Dp = 12.dp,
   shadowElevation: Dp = 0.dp,
+  containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLowest,
+  contentColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+  border: BorderStroke = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
   leadingContent: (@Composable () -> Unit)? = null,
   trailingContent: (@Composable () -> Unit)? = null,
   collapsedContent: (@Composable () -> Unit)? = null,
   content: @Composable RowScope.() -> Unit,
 ) {
-  val colors = MaterialTheme.colorScheme
   val motion = MaterialTheme.motionScheme
   val showExpanded = expanded || collapsedContent == null
+  val animatedContainerColor by rememberLazyAnimatedColor(
+    targetValue = containerColor,
+    animationSpec = motion.fastEffectsSpec(),
+  )
+  val animatedContentColor by rememberLazyAnimatedColor(
+    targetValue = contentColor,
+    animationSpec = motion.fastEffectsSpec(),
+  )
+  val borderColor = (border.brush as? SolidColor)?.value
+  val animatedBorder = if (borderColor != null) {
+    val resolvedBorderColor by rememberLazyAnimatedColor(
+      targetValue = borderColor,
+      animationSpec = motion.fastEffectsSpec(),
+    )
+    BorderStroke(border.width, resolvedBorderColor)
+  } else {
+    border
+  }
   Surface(
     onClick = onClick,
     modifier = modifier.then(
@@ -66,9 +90,9 @@ fun SfmCommandBar(
       },
     ),
     shape = CircleShape,
-    color = colors.surfaceContainerLowest,
-    contentColor = colors.onSurfaceVariant,
-    border = BorderStroke(1.dp, colors.outlineVariant),
+    color = animatedContainerColor,
+    contentColor = animatedContentColor,
+    border = animatedBorder,
     shadowElevation = shadowElevation,
   ) {
     AnimatedContent(
@@ -132,11 +156,12 @@ object SfmCommandBarDefaults {
     text: String,
     modifier: Modifier = Modifier,
     style: TextStyle = MaterialTheme.typography.bodyLarge,
+    color: Color = LocalContentColor.current,
   ) {
     Text(
       text = text,
       style = style,
-      color = MaterialTheme.colorScheme.onSurfaceVariant,
+      color = color,
       maxLines = 1,
       overflow = TextOverflow.Ellipsis,
       modifier = modifier,
@@ -144,11 +169,14 @@ object SfmCommandBarDefaults {
   }
 
   @Composable
-  fun SearchIcon(modifier: Modifier = Modifier) {
+  fun SearchIcon(
+    modifier: Modifier = Modifier,
+    tint: Color = LocalContentColor.current,
+  ) {
     Icon(
       painter = painterResource(id = R.drawable.ic_design_search),
       contentDescription = null,
-      tint = MaterialTheme.colorScheme.onSurfaceVariant,
+      tint = tint,
       modifier = modifier.size(22.dp),
     )
   }
@@ -184,7 +212,7 @@ object SfmCommandBarDefaults {
       Icon(
         painter = painterResource(id = R.drawable.ic_design_search),
         contentDescription = null,
-        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        tint = LocalContentColor.current,
         modifier = Modifier
           .size(22.dp)
           .align(AbsoluteAlignment.BottomLeft),

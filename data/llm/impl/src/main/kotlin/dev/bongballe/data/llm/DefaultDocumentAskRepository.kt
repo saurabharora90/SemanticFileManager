@@ -2,7 +2,6 @@ package dev.bongballe.data.llm
 
 import dev.bongballe.data.files.FileStorageRepository
 import dev.bongballe.data.index.DossierNamingRules
-import dev.bongballe.data.index.DossierRepository
 import dev.bongballe.data.index.SearchRepository
 import dev.bongballe.libs.base.DispatcherType
 import dev.bongballe.libs.base.qualifier.WithDispatcherType
@@ -23,7 +22,6 @@ import dev.zacsweers.metro.SingleIn
 import kotlin.coroutines.CoroutineContext
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import logcat.LogPriority
@@ -43,7 +41,6 @@ import logcat.logcat
 class DefaultDocumentAskRepository(
   private val llmEngine: LlmEngine,
   private val searchRepository: SearchRepository,
-  private val dossierRepository: DossierRepository,
   private val fileStorage: FileStorageRepository,
   private val documentExtractor: DocumentExtractor,
   @WithDispatcherType(DispatcherType.IO) private val ioContext: CoroutineContext,
@@ -304,22 +301,11 @@ class DefaultDocumentAskRepository(
     question: String,
     dossierId: String?,
     maxContextChunks: Int,
-  ): List<SearchHit> {
-    val allowedIds =
-      if (dossierId != null) {
-        dossierRepository.observeDossiers().first().firstOrNull { it.id == dossierId }?.documentIds?.toSet()
-      } else {
-        null
-      }
-    val rawHits = searchRepository.search(question, limit = maxContextChunks * 3)
-    val filtered =
-      if (allowedIds != null) {
-        rawHits.filter { it.documentId in allowedIds }
-      } else {
-        rawHits
-      }
-    return filtered.take(maxContextChunks.coerceAtLeast(1))
-  }
+  ): List<SearchHit> = searchRepository.search(
+    query = question,
+    limit = maxContextChunks.coerceAtLeast(1),
+    dossierId = dossierId,
+  )
 
   private suspend fun extractBoundedDocumentText(id: DocumentId): String {
     val file = fileStorage.resolveFile(id)

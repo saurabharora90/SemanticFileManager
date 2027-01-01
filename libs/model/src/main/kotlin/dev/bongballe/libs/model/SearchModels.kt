@@ -46,9 +46,39 @@ data class SearchHit(
   val score: Float,
   val semanticScore: Float = 0f,
   val keywordScore: Float = 0f,
+  val documentType: DocumentType = DocumentType.OTHER,
 ) {
   init {
     require(displayName.isNotBlank()) { "displayName must not be blank." }
     require(pageNumber >= 1) { "pageNumber must be 1-based (got $pageNumber)." }
   }
+}
+
+@Serializable
+enum class SearchSuggestionSource {
+  COLLECTION,
+  OCR_IMAGE,
+  DOCUMENT,
+}
+
+@Serializable
+data class SearchSuggestion(val query: String, val source: SearchSuggestionSource) {
+  init {
+    require(query.isNotBlank()) { "SearchSuggestion query must not be blank." }
+  }
+}
+
+@Serializable
+data class SearchDiscoverySnapshot(
+  val searchableDocumentCount: Int = 0,
+  val searchableImageCount: Int = 0,
+  val suggestions: List<SearchSuggestion> = emptyList(),
+) {
+  init {
+    require(searchableDocumentCount >= 0) { "searchableDocumentCount must be non-negative." }
+    require(searchableImageCount >= 0) { "searchableImageCount must be non-negative." }
+  }
+
+  val totalSearchableCount: Int
+    get() = searchableDocumentCount + searchableImageCount
 }
