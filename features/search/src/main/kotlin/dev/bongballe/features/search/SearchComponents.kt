@@ -280,11 +280,17 @@ internal fun SearchZeroQueryContent(
 
 @Composable
 internal fun SearchAskPromptChip(
+  matchingFileCount: Int,
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
+  val label = when {
+    matchingFileCount == 1 -> "Ask AI about this file"
+    matchingFileCount > 1 -> "Ask AI about these $matchingFileCount files"
+    else -> "Ask on-device AI"
+  }
   SfmTonalButton(
     onClick = onClick,
     modifier = modifier,
@@ -298,7 +304,7 @@ internal fun SearchAskPromptChip(
       modifier = Modifier.size(16.dp),
     )
     Text(
-      text = "Ask on-device AI",
+      text = label,
       style = typography.labelLargeEmphasized,
     )
   }

@@ -228,12 +228,22 @@ internal fun SearchSheetContent(
             }
           } else if (uiState.canAskOnDevice) {
             item(key = "ask_prompt", contentType = "ask_prompt") {
-              SearchAskPromptChip(onClick = onAskOnDevice)
+              SearchAskPromptChip(
+                matchingFileCount = uiState.contentHits.size,
+                onClick = onAskOnDevice,
+              )
             }
           }
         }
 
         if (uiState.contentHits.isNotEmpty()) {
+          if (uiState.askState.isLoading || uiState.askState.answer != null) {
+            item(key = "matching_files_header", contentType = "section_header") {
+              SfmSectionHeader(
+                title = { SfmSectionHeaderDefaults.Title("Matching files (${uiState.contentHits.size})") },
+              )
+            }
+          }
           items(
             items = uiState.contentHits,
             key = { "content:${it.documentId.relativePath}" },

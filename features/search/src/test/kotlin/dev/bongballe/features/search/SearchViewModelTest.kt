@@ -294,6 +294,110 @@ class SearchViewModelTest {
     assertThat(state.isSearching).isFalse()
   }
 
+  @Test
+  fun submitQuestionLessNaturalLanguage_triggersAskOnlyWhenContentHitsExist() = runTest(dispatcher) {
+    val nlQuestion = "when does my lease expire"
+    val hits = listOf(
+      SearchHit(
+        documentId = pdfId,
+        displayName = "lease.pdf",
+        pageNumber = 2,
+        snippet = "Expires Dec 31, 2027.",
+        score = 0.92f,
+        documentType = DocumentType.PDF,
+      ),
+    )
+    val customSearch = FakeSearchRepository(
+      discoveryInitial = SearchDiscoverySnapshot(),
+      instantByQuery = emptyMap(),
+      hitsByQuery = mapOf(nlQuestion to hits),
+    )
+    askRepo.availability = LlmAvailability.Ready("gemini-nano")
+    val vm = SearchViewModel(
+      searchRepository = customSearch,
+      documentCatalogRepository = catalogRepo,
+      documentAskRepository = askRepo,
+      fileStorage = FakeFileStorageRepository(),
+      userPreferencesRepository = prefsRepo,
+      appScope = appScope,
+      ioDispatcher = dispatcher,
+      debounceMillis = 0L,
+      autoLoad = true,
+    )
+
+    vm.applyLaunchRequest(SearchLaunchRequest(id = 11L))
+    advanceUntilIdle()
+
+    // Typing a question without submitting never calls Ask.
+    vm.onQueryChange(nlQuestion)
+    advanceUntilIdle()
+    assertThat(askRepo.askCalls).isEqualTo(0)
+
+    // Submitting a ?-less NL question with content hits auto-triggers Ask.
+    vm.onSubmitQuery()
+    advanceUntilIdle()
+    assertThat(askRepo.askCalls).isEqualTo(1)
+    assertThat(vm.uiState.value.askState.isLoading).isFalse()
+    assertThat(vm.uiState.value.askState.answer).isNotNull()
+  }
+
+  @Test
+  fun submitQuestion_withZeroContentHits_clearsLoadingAndSkipsAsk() = runTest(dispatcher) {
+    askRepo.availability = LlmAvailability.Ready("gemini-nano")
+    viewModel.applyLaunchRequest(SearchLaunchRequest(id = 12L))
+    advanceUntilIdle()
+
+    viewModel.onQueryChange("when does my nonexistent boat expire")
+    viewModel.onSubmitQuery()
+    advanceUntilIdle()
+
+    assertThat(viewModel.uiState.value.contentHits).isEmpty()
+    assertThat(viewModel.uiState.value.askState.isLoading).isFalse()
+    assertThat(viewModel.uiState.value.askState.answer).isNull()
+    assertThat(askRepo.askCalls).isEqualTo(0)
+  }
+
+  @Test
+  fun submitShortKeyword_whenUnscoped_runsSearchOnlyWithoutAutoAsk() = runTest(dispatcher) {
+    askRepo.availability = LlmAvailability.Ready("gemini-nano")
+    viewModel.applyLaunchRequest(SearchLaunchRequest(id = 13L))
+    advanceUntilIdle()
+
+    viewModel.onQueryChange("espresso")
+    viewModel.onSubmitQuery()
+    advanceUntilIdle()
+
+    assertThat(viewModel.uiState.value.contentHits).hasSize(2)
+    assertThat(viewModel.uiState.value.canAskOnDevice).isTrue()
+    assertThat(viewModel.uiState.value.askState.answer).isNull()
+    assertThat(askRepo.askCalls).isEqualTo(0)
+  }
+
+  @Test
+  fun submitQuery_whileAskIsLoading_doesNotRestartInFlightAsk() = runTest(dispatcher) {
+    val gate = CompletableDeferred<AskAnswer>()
+    askRepo.availability = LlmAvailability.Ready("gemini-nano")
+    askRepo.deferredAnswer = gate
+
+    viewModel.applyLaunchRequest(SearchLaunchRequest(id = 14L, initialQuery = "espresso"))
+    advanceUntilIdle()
+
+    viewModel.askOnDevice()
+    dispatcher.scheduler.runCurrent()
+    assertThat(viewModel.uiState.value.askState.isLoading).isTrue()
+    assertThat(askRepo.askCalls).isEqualTo(1)
+
+    viewModel.onSubmitQuery()
+    dispatcher.scheduler.runCurrent()
+    assertThat(askRepo.askCalls).isEqualTo(1)
+    assertThat(viewModel.uiState.value.askState.isLoading).isTrue()
+
+    gate.complete(AskAnswer(answer = "Done [1].", citations = emptyList(), isGrounded = true))
+    advanceUntilIdle()
+    assertThat(viewModel.uiState.value.askState.isLoading).isFalse()
+    assertThat(viewModel.uiState.value.askState.answer?.answer).isEqualTo("Done [1].")
+  }
+
   private fun metadata(id: DocumentId, name: String, type: DocumentType, sizeBytes: Long) =
     DocumentMetadata(
       id = id,
