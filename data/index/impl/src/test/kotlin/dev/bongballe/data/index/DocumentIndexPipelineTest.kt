@@ -1996,6 +1996,7 @@ class DocumentIndexPipelineTest {
     assertThat(store.getDocument(lowerId)?.metadata?.sizeBytes).isEqualTo(200L)
     assertThat(store.getLeadingChunkTextsForDocuments(setOf(upperId))[upperId]).containsExactly("Upper content")
     assertThat(store.getLeadingChunkTextsForDocuments(setOf(lowerId))[lowerId]).containsExactly("Lower content")
+    assertThat(store.getDocumentIdsWithChunks(setOf(upperId, lowerId))).containsExactly(upperId, lowerId)
 
     store.markInsightsSeen(listOf(upperDeadline.id))
     assertThat(store.getAllInsights().first { it.id == upperDeadline.id }.status)

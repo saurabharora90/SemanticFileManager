@@ -418,7 +418,7 @@ internal class ObjectBoxIndexStore private constructor(
       .build()
       .use { query ->
         query.property(ChunkEntity_.documentPath)
-          .distinct()
+          .distinct(QueryBuilder.StringOrder.CASE_SENSITIVE)
           .findStrings()
           .mapTo(HashSet()) { DocumentId(it) }
       }
