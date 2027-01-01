@@ -398,6 +398,56 @@ class SearchViewModelTest {
     assertThat(viewModel.uiState.value.askState.answer?.answer).isEqualTo("Done [1].")
   }
 
+  @Test
+  fun compareDocuments_loadsComparisonAndCancelsOnQueryChange() = runTest(dispatcher) {
+    val prevId = DocumentId("Documents/lease_2025.pdf")
+    val latestId = DocumentId("Documents/lease_2026.pdf")
+    val gate = CompletableDeferred<DocumentComparison>()
+    askRepo.availability = LlmAvailability.Ready("gemini-nano")
+    askRepo.deferredComparison = gate
+
+    viewModel.applyLaunchRequest(SearchLaunchRequest(id = 15L, initialQuery = "lease"))
+    advanceUntilIdle()
+
+    viewModel.compareDocuments(prevId, latestId)
+    dispatcher.scheduler.runCurrent()
+    assertThat(viewModel.uiState.value.askState.comparisonState.isLoading).isTrue()
+    assertThat(askRepo.compareCalls).isEqualTo(1)
+
+    // Calling compareDocuments again while loading must not restart the in-flight request.
+    viewModel.compareDocuments(prevId, latestId)
+    dispatcher.scheduler.runCurrent()
+    assertThat(askRepo.compareCalls).isEqualTo(1)
+    assertThat(viewModel.uiState.value.askState.comparisonState.isLoading).isTrue()
+
+    gate.complete(
+      DocumentComparison(
+        previousDocumentId = prevId,
+        latestDocumentId = latestId,
+        summary = "Rent increased by $150 per month.",
+        keyChanges = listOf("Rent: $2,250 -> $2,400"),
+        citations = listOf(Citation(1, prevId, "lease_2025.pdf", pageNumber = 1, excerpt = "$2,250")),
+      ),
+    )
+    advanceUntilIdle()
+
+    val loaded = viewModel.uiState.value.askState.comparisonState
+    assertThat(loaded.isLoading).isFalse()
+    assertThat(loaded.comparison?.summary).isEqualTo("Rent increased by $150 per month.")
+
+    // Changing the query cancels in-flight comparison and clears comparison state.
+    val secondGate = CompletableDeferred<DocumentComparison>()
+    askRepo.deferredComparison = secondGate
+    viewModel.compareDocuments(prevId, latestId)
+    dispatcher.scheduler.runCurrent()
+    assertThat(viewModel.uiState.value.askState.comparisonState.isLoading).isTrue()
+
+    viewModel.onQueryChange("lease renewal")
+    advanceUntilIdle()
+    assertThat(viewModel.uiState.value.askState.comparisonState.isLoading).isFalse()
+    assertThat(viewModel.uiState.value.askState.comparisonState.comparison).isNull()
+  }
+
   private fun metadata(id: DocumentId, name: String, type: DocumentType, sizeBytes: Long) =
     DocumentMetadata(
       id = id,
@@ -449,8 +499,10 @@ class SearchViewModelTest {
   private class FakeDocumentAskRepository : DocumentAskRepository {
     var availability: LlmAvailability = LlmAvailability.Unavailable("Not ready")
     var deferredAnswer: CompletableDeferred<AskAnswer>? = null
+    var deferredComparison: CompletableDeferred<DocumentComparison>? = null
     var lastDossierId: String? = null
     var askCalls: Int = 0
+    var compareCalls: Int = 0
     var availabilityCalls: Int = 0
 
     override suspend fun checkAvailability(): LlmAvailability {
@@ -464,8 +516,10 @@ class SearchViewModelTest {
       return deferredAnswer?.await()
         ?: AskAnswer(answer = "Stub answer", citations = emptyList(), isGrounded = false)
     }
-    override suspend fun compareVersions(previousId: DocumentId, latestId: DocumentId): DocumentComparison =
-      error("Unused")
+    override suspend fun compareVersions(previousId: DocumentId, latestId: DocumentId): DocumentComparison {
+      compareCalls++
+      return deferredComparison?.await() ?: error("No deferredComparison configured")
+    }
     override suspend fun suggestDossierLabel(documentTitles: List<String>, excerpts: List<String>): String? = null
   }
 

@@ -84,6 +84,7 @@ class SearchViewModel internal constructor(
   private var pipelineJob: Job? = null
   private var availabilityJob: Job? = null
   private var askJob: Job? = null
+  private var compareJob: Job? = null
   private var lastAppliedRequestId: Long? = null
   private var lastCompletedQuery: Pair<String, String?>? = null
 
@@ -335,6 +336,42 @@ class SearchViewModel internal constructor(
     }
   }
 
+  fun compareDocuments(previousId: DocumentId, latestId: DocumentId) {
+    val state = _uiState.value
+    if (state.llmAvailability !is LlmAvailability.Ready || state.askState.comparisonState.isLoading) {
+      return
+    }
+    compareJob?.cancel()
+    val expectedQuery = state.trimmedQuery
+    val expectedDossierId = state.scopedDossierId
+    _uiState.update { current ->
+      current.copy(
+        askState = current.askState.copy(
+          comparisonState = SearchComparisonUiState(isLoading = true),
+        ),
+      )
+    }
+    compareJob = viewModelScope.launch {
+      val startMark = TimeSource.Monotonic.markNow()
+      val comparison = documentAskRepository.compareVersions(previousId, latestId)
+      _uiState.update { current ->
+        if (current.trimmedQuery == expectedQuery && current.scopedDossierId == expectedDossierId) {
+          current.copy(
+            askState = current.askState.copy(
+              comparisonState = SearchComparisonUiState(isLoading = false, comparison = comparison),
+            ),
+          )
+        } else {
+          current
+        }
+      }
+      logcat(LOG_TAG, LogPriority.INFO) {
+        "Version comparison finished: keyChanges=${comparison.keyChanges.size}, " +
+          "hasError=${comparison.errorReason != null}, elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
+      }
+    }
+  }
+
   fun clearQuery() {
     cancelAsk()
     lastCompletedQuery = null
@@ -408,6 +445,8 @@ class SearchViewModel internal constructor(
   private fun cancelAsk() {
     askJob?.cancel()
     askJob = null
+    compareJob?.cancel()
+    compareJob = null
   }
 
   private fun markFirstSearchCompleted() {
