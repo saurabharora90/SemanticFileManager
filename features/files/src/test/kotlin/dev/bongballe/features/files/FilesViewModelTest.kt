@@ -1176,7 +1176,10 @@ class FilesViewModelTest {
       }
 
       vm.confirmEmptyTrash()
-      awaitUntil { vm.uiState.value.snackbarEvent is FilesSnackbarEvent.Message }
+      awaitUntil {
+        vm.uiState.value.snackbarEvent is FilesSnackbarEvent.Message &&
+          fakeStorageObserver.watchStartCount(trashDir) > startsBefore
+      }
       releaseStaleRead.complete(Unit)
       settle()
 
@@ -3524,6 +3527,7 @@ class FilesViewModelTest {
   }
 
   private class FakeStorageChangeObserver : StorageChangeObserver {
+    private val lock = Any()
     private val activeDirectoryChannels = HashMap<File, MutableList<Channel<Unit>>>()
     private val watchStartCounts = HashMap<File, Int>()
     private val externalFlow = MutableSharedFlow<Unit>(
@@ -3531,27 +3535,32 @@ class FilesViewModelTest {
       onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
     val activeWatchedDirectories: Set<File>
-      get() = activeDirectoryChannels.filterValues { it.isNotEmpty() }.keys.toSet()
+      get() = synchronized(lock) { activeDirectoryChannels.filterValues { it.isNotEmpty() }.keys.toSet() }
     var isExternalObserved = false
       private set
 
-    fun watchStartCount(directory: File): Int = watchStartCounts[directory.canonicalFile] ?: 0
+    fun watchStartCount(directory: File): Int =
+      synchronized(lock) { watchStartCounts[directory.canonicalFile] ?: 0 }
 
     override fun observeDirectoryChanges(directory: File): Flow<Unit> = flow {
       val canonical = directory.canonicalFile
       if (!canonical.isDirectory) return@flow
       val channel = Channel<Unit>(Channel.UNLIMITED)
-      watchStartCounts[canonical] = (watchStartCounts[canonical] ?: 0) + 1
-      activeDirectoryChannels.getOrPut(canonical) { mutableListOf() }.add(channel)
+      synchronized(lock) {
+        watchStartCounts[canonical] = (watchStartCounts[canonical] ?: 0) + 1
+        activeDirectoryChannels.getOrPut(canonical) { mutableListOf() }.add(channel)
+      }
       try {
         for (event in channel) {
           emit(event)
         }
       } finally {
-        activeDirectoryChannels[canonical]?.let { channels ->
-          channels.remove(channel)
-          if (channels.isEmpty()) {
-            activeDirectoryChannels.remove(canonical)
+        synchronized(lock) {
+          activeDirectoryChannels[canonical]?.let { channels ->
+            channels.remove(channel)
+            if (channels.isEmpty()) {
+              activeDirectoryChannels.remove(canonical)
+            }
           }
         }
         channel.close()
@@ -3564,11 +3573,13 @@ class FilesViewModelTest {
         .onCompletion { isExternalObserved = false }
 
     fun emitDirectoryChange(directory: File) {
-      activeDirectoryChannels[directory.canonicalFile]?.toList()?.forEach { it.trySend(Unit) }
+      val snapshot = synchronized(lock) { activeDirectoryChannels[directory.canonicalFile]?.toList().orEmpty() }
+      snapshot.forEach { it.trySend(Unit) }
     }
 
     fun emitDirectoryChangeAndClose(directory: File) {
-      activeDirectoryChannels[directory.canonicalFile]?.toList()?.forEach { channel ->
+      val snapshot = synchronized(lock) { activeDirectoryChannels[directory.canonicalFile]?.toList().orEmpty() }
+      snapshot.forEach { channel ->
         channel.trySend(Unit)
         channel.close()
       }
