@@ -153,18 +153,36 @@ class IndexWorkScheduler(
     enqueueRescheduleMediaStoreObserver()
   }
 
+  internal fun buildQuotaRetryInputData(request: QuotaRetryRequest): Data {
+    val ensureObserver =
+      request.ensureObserver || (!request.requireChargingIdle && request.syncMode == IndexSyncMode.IMMEDIATE)
+    return Data.Builder()
+      .putBoolean(IndexWorker.INPUT_RESCHEDULE_OBSERVER, request.rescheduleObserver)
+      .putBoolean(IndexWorker.INPUT_ENSURE_OBSERVER, ensureObserver)
+      .putBoolean(IndexWorker.INPUT_NOTIFY_ON_COMPLETE, request.notifyOnComplete)
+      .putBoolean(IndexWorker.INPUT_REQUIRE_CHARGING_IDLE, request.requireChargingIdle)
+      .putString(IndexWorker.INPUT_SYNC_MODE, request.syncMode.name)
+      .build()
+  }
+
   @android.annotation.SuppressLint("IdleBatteryChargingConstraints")
   internal suspend fun scheduleQuotaRetryNow(request: QuotaRetryRequest) = withContext(ioContext) {
-    val clampedDelayMillis = request.delayMillis.coerceAtLeast(MIN_QUOTA_RETRY_DELAY_MS)
-    val input =
-      Data.Builder()
-        .putBoolean(IndexWorker.INPUT_RESCHEDULE_OBSERVER, request.rescheduleObserver)
-        .putBoolean(IndexWorker.INPUT_ENSURE_OBSERVER, request.ensureObserver)
-        .putBoolean(IndexWorker.INPUT_NOTIFY_ON_COMPLETE, request.notifyOnComplete)
-        .putBoolean(IndexWorker.INPUT_REQUIRE_CHARGING_IDLE, request.requireChargingIdle)
-        .putString(IndexWorker.INPUT_SYNC_MODE, request.syncMode.name)
-        .build()
+    val uniqueName = when {
+      request.requireChargingIdle -> UNIQUE_QUOTA_RETRY_CONSTRAINED
+      request.syncMode == IndexSyncMode.FULL -> UNIQUE_QUOTA_RETRY_FULL
+      else -> UNIQUE_QUOTA_RETRY
+    }
+    val workManager = WorkManager.getInstance(context)
+    val unfinished = workManager.getWorkInfosForUniqueWork(uniqueName).get().filter { !it.state.isFinished }
+    if (unfinished.any { it.id != request.originWorkId }) {
+      logcat(LogPriority.DEBUG) {
+        "Keeping existing queued quota retry sync: unique=$uniqueName, mode=${request.syncMode}"
+      }
+      return@withContext
+    }
 
+    val clampedDelayMillis = request.delayMillis.coerceAtLeast(MIN_QUOTA_RETRY_DELAY_MS)
+    val input = buildQuotaRetryInputData(request)
     val builder =
       OneTimeWorkRequestBuilder<IndexWorker>()
         .setInitialDelay(clampedDelayMillis, TimeUnit.MILLISECONDS)
@@ -179,19 +197,19 @@ class IndexWorkScheduler(
     } else {
       builder.setBackoffCriteria(BackoffPolicy.EXPONENTIAL, BACKOFF_DELAY_MINUTES, TimeUnit.MINUTES)
     }
-    val uniqueName = when {
-      request.requireChargingIdle -> UNIQUE_QUOTA_RETRY_CONSTRAINED
-      request.syncMode == IndexSyncMode.FULL -> UNIQUE_QUOTA_RETRY_FULL
-      else -> UNIQUE_QUOTA_RETRY
+    val policy = if (unfinished.any { it.id == request.originWorkId }) {
+      ExistingWorkPolicy.APPEND_OR_REPLACE
+    } else {
+      ExistingWorkPolicy.KEEP
     }
 
     logcat(LogPriority.DEBUG) {
-      "Scheduling quota retry sync: unique=$uniqueName, mode=${request.syncMode}, delayMs=$clampedDelayMillis, " +
-        "rescheduleObserver=${request.rescheduleObserver}, ensureObserver=${request.ensureObserver}, " +
+      "Scheduling quota retry sync: unique=$uniqueName, policy=$policy, mode=${request.syncMode}, " +
+        "delayMs=$clampedDelayMillis, rescheduleObserver=${request.rescheduleObserver}, " +
+        "ensureObserver=${input.getBoolean(IndexWorker.INPUT_ENSURE_OBSERVER, false)}, " +
         "requireChargingIdle=${request.requireChargingIdle}"
     }
-    WorkManager.getInstance(context)
-      .enqueueUniqueWork(uniqueName, ExistingWorkPolicy.KEEP, builder.build())
+    workManager.enqueueUniqueWork(uniqueName, policy, builder.build())
   }
 
   private fun enqueueEnsureMediaStoreObserver() {

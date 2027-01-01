@@ -21,6 +21,7 @@ import dev.bongballe.libs.model.IndexSyncMode
 import dev.bongballe.semanticfilemanager.R
 import dev.bongballe.semanticfilemanager.notifications.InsightNotificationPublisher
 import dev.bongballe.semanticfilemanager.notifications.NoOpInsightNotificationPublisher
+import java.util.UUID
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
@@ -43,6 +44,7 @@ data class QuotaRetryRequest(
   val ensureObserver: Boolean,
   val notifyOnComplete: Boolean,
   val requireChargingIdle: Boolean,
+  val originWorkId: UUID,
 )
 
 class IndexWorker(
@@ -155,6 +157,7 @@ class IndexWorker(
             ensureObserver = shouldEnsureObserver,
             notifyOnComplete = notifyOnComplete,
             requireChargingIdle = requireChargingIdle,
+            originWorkId = id,
           ),
         )
         return Result.success()

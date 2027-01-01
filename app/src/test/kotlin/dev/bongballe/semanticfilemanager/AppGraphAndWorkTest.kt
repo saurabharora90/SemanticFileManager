@@ -674,6 +674,7 @@ class AppGraphAndWorkTest {
         ensureObserver = false,
         notifyOnComplete = true,
         requireChargingIdle = true,
+        originWorkId = positiveWorker.id,
       ),
     )
 
@@ -719,6 +720,7 @@ class AppGraphAndWorkTest {
           ensureObserver = true,
           notifyOnComplete = false,
           requireChargingIdle = true,
+          originWorkId = UUID.randomUUID(),
         ),
       )
       assertThat(workerThreadName.get()).isEqualTo("sfm-quota-retry-io-test")
@@ -738,6 +740,7 @@ class AppGraphAndWorkTest {
           ensureObserver = false,
           notifyOnComplete = true,
           requireChargingIdle = false,
+          originWorkId = UUID.randomUUID(),
         ),
       )
       val fullWorkId = workManager
@@ -755,11 +758,39 @@ class AppGraphAndWorkTest {
           ensureObserver = false,
           notifyOnComplete = false,
           requireChargingIdle = false,
+          originWorkId = UUID.randomUUID(),
         ),
       )
       assertThat(
         workManager.getWorkInfosForUniqueWork(IndexWorkScheduler.UNIQUE_QUOTA_RETRY_FULL).get().single().id,
       ).isEqualTo(fullWorkId)
+
+      // Unconstrained IMMEDIATE retry forces ensureObserver = true while unconstrained FULL preserves false.
+      val immediateInput = scheduler.buildQuotaRetryInputData(
+        QuotaRetryRequest(
+          syncMode = IndexSyncMode.IMMEDIATE,
+          delayMillis = 30_000L,
+          rescheduleObserver = false,
+          ensureObserver = false,
+          notifyOnComplete = false,
+          requireChargingIdle = false,
+          originWorkId = UUID.randomUUID(),
+        ),
+      )
+      assertThat(immediateInput.getBoolean(IndexWorker.INPUT_ENSURE_OBSERVER, false)).isTrue()
+
+      val fullInput = scheduler.buildQuotaRetryInputData(
+        QuotaRetryRequest(
+          syncMode = IndexSyncMode.FULL,
+          delayMillis = 30_000L,
+          rescheduleObserver = false,
+          ensureObserver = false,
+          notifyOnComplete = true,
+          requireChargingIdle = false,
+          originWorkId = UUID.randomUUID(),
+        ),
+      )
+      assertThat(fullInput.getBoolean(IndexWorker.INPUT_ENSURE_OBSERVER, true)).isFalse()
 
       // IMMEDIATE retry uses its own queue and does not overwrite the pending FULL retry.
       scheduler.scheduleQuotaRetryNow(
@@ -770,6 +801,7 @@ class AppGraphAndWorkTest {
           ensureObserver = false,
           notifyOnComplete = false,
           requireChargingIdle = false,
+          originWorkId = UUID.randomUUID(),
         ),
       )
       val immediateWorkId = workManager
@@ -782,7 +814,7 @@ class AppGraphAndWorkTest {
         workManager.getWorkInfosForUniqueWork(IndexWorkScheduler.UNIQUE_QUOTA_RETRY_FULL).get().single().id,
       ).isEqualTo(fullWorkId)
 
-      // Repeating IMMEDIATE retry also keeps existing queued work.
+      // External duplicate IMMEDIATE retry with a different originWorkId keeps the existing queued work.
       scheduler.scheduleQuotaRetryNow(
         QuotaRetryRequest(
           syncMode = IndexSyncMode.IMMEDIATE,
@@ -791,11 +823,43 @@ class AppGraphAndWorkTest {
           ensureObserver = false,
           notifyOnComplete = false,
           requireChargingIdle = false,
+          originWorkId = UUID.randomUUID(),
         ),
       )
       assertThat(
         workManager.getWorkInfosForUniqueWork(IndexWorkScheduler.UNIQUE_QUOTA_RETRY).get().single().id,
       ).isEqualTo(immediateWorkId)
+
+      // Self-re-enqueue from the active quota retry chains a follow-up item (APPEND_OR_REPLACE).
+      scheduler.scheduleQuotaRetryNow(
+        QuotaRetryRequest(
+          syncMode = IndexSyncMode.IMMEDIATE,
+          delayMillis = 120_000L,
+          rescheduleObserver = true,
+          ensureObserver = false,
+          notifyOnComplete = false,
+          requireChargingIdle = false,
+          originWorkId = immediateWorkId,
+        ),
+      )
+      val chainedWork = workManager.getWorkInfosForUniqueWork(IndexWorkScheduler.UNIQUE_QUOTA_RETRY).get()
+      assertThat(chainedWork).hasSize(2)
+      assertThat(chainedWork.any { it.id != immediateWorkId && it.state == androidx.work.WorkInfo.State.BLOCKED })
+        .isTrue()
+
+      // A third call with the same originWorkId keeps the already-chained follow-up without duplicating it.
+      scheduler.scheduleQuotaRetryNow(
+        QuotaRetryRequest(
+          syncMode = IndexSyncMode.IMMEDIATE,
+          delayMillis = 180_000L,
+          rescheduleObserver = true,
+          ensureObserver = false,
+          notifyOnComplete = false,
+          requireChargingIdle = false,
+          originWorkId = immediateWorkId,
+        ),
+      )
+      assertThat(workManager.getWorkInfosForUniqueWork(IndexWorkScheduler.UNIQUE_QUOTA_RETRY).get()).hasSize(2)
     } finally {
       testScope.cancel()
       workerDispatcher.close()
