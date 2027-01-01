@@ -134,6 +134,6 @@ enum class FileTypeCategory(val label: String, @param:DrawableRes val iconRes: I
     }
 
     private fun defaultMimeTypeForExtension(ext: String): String? =
-      MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+      MimeTypeMap.getSingleton()?.getMimeTypeFromExtension(ext)
   }
 }

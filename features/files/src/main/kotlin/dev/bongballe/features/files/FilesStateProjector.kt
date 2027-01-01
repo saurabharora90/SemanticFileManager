@@ -96,7 +96,6 @@ internal data class FilesSourceState(
   val mutations: MutationOverlayState = MutationOverlayState(),
   val sortOrder: FilesSortOrder = FilesSortOrder.NEWEST,
   val selectedType: FileTypeCategory? = null,
-  val typeSelectionSeq: Long = 0L,
   val nowEpochMillis: Long,
 )
 
@@ -569,6 +568,7 @@ internal object FilesStateProjector {
           )
           ?.let { (dl, badge) ->
             DossierDeadlineUi(
+              insightId = dl.id,
               title = dl.title,
               dueDateIso = dl.dueDateIso,
               badgeLabel = badge,

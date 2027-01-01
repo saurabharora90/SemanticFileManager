@@ -4,7 +4,6 @@ import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.CapturedAnimatedVisibility
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
@@ -31,7 +30,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -138,27 +136,10 @@ internal fun MultiSelectFloatingToolbar(
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
-  val motion = MaterialTheme.motionScheme
-  val shareContainerColor by animateColorAsState(
-    targetValue = if (hasSelectedFiles) colors.primaryContainer else colors.surfaceContainerHighest,
-    animationSpec = motion.fastEffectsSpec(),
-    label = "shareContainerColor",
-  )
-  val shareContentColor by animateColorAsState(
-    targetValue = if (hasSelectedFiles) colors.onPrimaryContainer else colors.onSurfaceVariant,
-    animationSpec = motion.fastEffectsSpec(),
-    label = "shareContentColor",
-  )
-  val trashContainerColor by animateColorAsState(
-    targetValue = if (canTrashSelected) colors.errorContainer else colors.surfaceContainerHigh,
-    animationSpec = motion.fastEffectsSpec(),
-    label = "trashContainerColor",
-  )
-  val trashContentColor by animateColorAsState(
-    targetValue = if (canTrashSelected) colors.onErrorContainer else colors.onSurfaceVariant,
-    animationSpec = motion.fastEffectsSpec(),
-    label = "trashContentColor",
-  )
+  val shareContainerColor = if (hasSelectedFiles) colors.primaryContainer else colors.surfaceContainerHighest
+  val shareContentColor = if (hasSelectedFiles) colors.onPrimaryContainer else colors.onSurfaceVariant
+  val trashContainerColor = if (canTrashSelected) colors.errorContainer else colors.surfaceContainerHigh
+  val trashContentColor = if (canTrashSelected) colors.onErrorContainer else colors.onSurfaceVariant
 
   Row(
     modifier = modifier

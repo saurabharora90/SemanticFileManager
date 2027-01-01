@@ -135,46 +135,18 @@ class FilesUiTest {
     composeTestRule.waitForIdle()
     assertThat(trashedItem?.name).isEqualTo("PayStub_Dec2026.pdf")
 
+    composeTestRule.onNodeWithContentDescription("Switch to list view").performClick()
+    composeTestRule.onNodeWithContentDescription("More actions for Tax Returns").performClick()
+    composeTestRule.onNodeWithText("Move to Trash").performClick()
+    composeTestRule.waitForIdle()
+    assertThat(trashedItem?.name).isEqualTo("Tax Returns")
+    assertThat(trashedItem?.isDirectory).isTrue()
+
     composeTestRule.onNodeWithText("Trash").performClick()
     composeTestRule.onNodeWithText("Empty Trash").performClick()
     composeTestRule.onNodeWithText("Empty Trash?").assertIsDisplayed()
     composeTestRule.onAllNodes(hasText("Empty Trash"))[1].performClick()
     assertThat(emptyTrashConfirmed).isTrue()
-  }
-
-  @Test
-  fun filesContent_folderActionSheetMovesFolderToTrash() {
-    var trashedItem: FileEntryItem? = null
-
-    composeTestRule.setContentWithTheme {
-      TestFilesHost(
-        initialState = sampleFilesUiState(viewMode = FilesViewMode.LIST),
-        onTrash = { trashedItem = it },
-      )
-    }
-
-    composeTestRule.onNodeWithContentDescription("More actions for Tax Returns").performClick()
-    composeTestRule.onNodeWithText("Move to Trash").performClick()
-    composeTestRule.waitForIdle()
-
-    assertThat(trashedItem?.name).isEqualTo("Tax Returns")
-    assertThat(trashedItem?.isDirectory).isTrue()
-  }
-
-  @Test
-  fun filesContent_folderOnlyMultiSelectDisablesShareAndEnablesTrash() {
-    var batchTrashed = false
-
-    composeTestRule.setContentWithTheme {
-      TestFilesHost(onBatchTrash = { batchTrashed = true })
-    }
-
-    composeTestRule.onNodeWithText("Tax Returns").performTouchInput { longClick() }
-    composeTestRule.onNodeWithText("1 selected").assertIsDisplayed()
-    composeTestRule.onNodeWithText("Share").assertIsNotEnabled()
-    composeTestRule.onNodeWithContentDescription("Move selected to Trash").assertIsEnabled()
-    composeTestRule.onNodeWithContentDescription("Move selected to Trash").performClick()
-    assertThat(batchTrashed).isTrue()
   }
 
   @Test
@@ -189,12 +161,14 @@ class FilesUiTest {
       )
     }
 
-    composeTestRule.onNodeWithText("Lease_2027_Final.pdf").performTouchInput { longClick() }
+    composeTestRule.onNodeWithText("Tax Returns").performTouchInput { longClick() }
     composeTestRule.onNodeWithText("1 selected").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Share").assertIsNotEnabled()
+    composeTestRule.onNodeWithContentDescription("Move selected to Trash").assertIsEnabled()
 
     composeTestRule.onNodeWithText("Select all").performClick()
     composeTestRule.onNodeWithText("6 selected").assertIsDisplayed()
-    composeTestRule.onNodeWithText("Share").performClick()
+    composeTestRule.onNodeWithText("Share").assertIsEnabled().performClick()
     assertThat(batchShared).isTrue()
 
     composeTestRule.onNodeWithContentDescription("Move selected to Trash").performClick()
@@ -527,10 +501,11 @@ class FilesUiTest {
   fun filesContent_sortPillAppearsOnFoldersHeaderAndFilesOnlyHeader() {
     var selectedSort: FilesSortOrder? = null
     val foldersOnlyState = sampleFilesUiState().copy(files = emptyList())
+    val stateHolder = TestFilesStateHolder(foldersOnlyState)
 
     composeTestRule.setContentWithTheme {
       TestFilesHost(
-        initialState = foldersOnlyState,
+        stateOverride = stateHolder,
         onSortSelect = { selectedSort = it },
       )
     }
@@ -541,19 +516,12 @@ class FilesUiTest {
     composeTestRule.onNodeWithText("Largest").performClick()
     assertThat(selectedSort).isEqualTo(FilesSortOrder.LARGEST)
     composeTestRule.onNodeWithText("Largest").assertIsDisplayed()
-  }
 
-  @Test
-  fun filesContent_sortPillAppearsOnFilesHeaderWhenNoFoldersExist() {
-    var selectedSort: FilesSortOrder? = null
-    val filesOnlyState = sampleFilesUiState().copy(folders = emptyList())
-
-    composeTestRule.setContentWithTheme {
-      TestFilesHost(
-        initialState = filesOnlyState,
-        onSortSelect = { selectedSort = it },
-      )
+    composeTestRule.runOnUiThread {
+      stateHolder.value = sampleFilesUiState().copy(folders = emptyList())
+      Snapshot.sendApplyNotifications()
     }
+    composeTestRule.waitForIdle()
 
     composeTestRule.onNode(hasText("Folders") and !hasClickAction()).assertDoesNotExist()
     composeTestRule.onAllNodes(hasText("Files")).assertCountEquals(2)
@@ -874,78 +842,31 @@ class FilesUiTest {
         state = state,
         contentPadding = PaddingValues(0.dp),
         snackbarHostState = remember { SnackbarHostState() },
-        onOpenSettings = {},
-        onLensSelect = {},
-        onToggleViewMode = {},
-        onSortSelect = {},
-        onBreadcrumbClick = {},
-        onNavigateUp = {},
-        onFolderClick = {},
-        onFileClick = {},
-        onItemLongClick = {},
-        onMoreClick = {},
-        onClearSelection = {},
-        onToggleSelectAll = {},
-        onBatchShare = {},
-        onBatchMove = {},
-        onBatchCopy = {},
-        onBatchTrash = {},
-        onTypeSelect = {},
-        onReviewReclaimable = {},
-        onDossierClick = {},
-        onDossierBack = {},
-        onDossierTogglePin = {},
-        onDossierRenameClick = {},
-        onDossierFilterSelect = {},
-        onDossierAddToCalendar = {},
-        onAskAboutDossier = {},
-        onEmptyTrashRequest = {},
-        onRestoreTrash = {},
-        onDismissActionSheet = {},
-        onSheetShareClean = {},
-        onSheetShare = {},
-        onSheetRename = {},
-        onSheetMove = {},
-        onSheetCopy = {},
-        onSheetAddToDossier = {},
-        onSheetRemoveFromDossier = {},
-        onSheetDetails = {},
-        onSheetTrash = {},
-        onDismissInsightSheet = { state = state.copy(activeInsightSheet = null, imageViewer = null) },
-        onInsightOpenDocument = { docId ->
-          state = state.copy(
-            imageViewer = FilesImageViewerState.DuplicateSheet(dupSheet.insightId, docId.relativePath),
-          )
-        },
-        onInsightToggleDuplicateMember = { docId ->
-          val current = state.activeInsightSheet as ActiveFileInsightSheet.Duplicate
-          state = state.copy(
-            activeInsightSheet = current.copy(
-              members = current.members.map { member ->
-                if (member.documentId == docId) {
-                  member.copy(isSelectedForTrash = !member.isSelectedForTrash)
-                } else {
-                  member
-                }
-              },
-            ),
-          )
-        },
-        onDismissImageViewer = { state = state.copy(imageViewer = null) },
-        onRenameConfirm = { _, _ -> },
-        onRenameDismiss = {},
-        onDetailsDismiss = {},
-        onAddToExistingDossier = { _, _ -> },
-        onCreateDossierWithItem = { _, _ -> },
-        onAddToDossierDismiss = {},
-        onRenameDossierConfirm = { _, _ -> },
-        onRenameDossierDismiss = {},
-        onPickerNavigateUp = {},
-        onPickerOpenFolder = {},
-        onPickerConfirm = {},
-        onPickerDismiss = {},
-        onEmptyTrashConfirm = {},
-        onEmptyTrashDismiss = {},
+        actions = FilesActions(
+          sheets = FilesSheetActions(
+            onDismissInsightSheet = { state = state.copy(activeInsightSheet = null, imageViewer = null) },
+            onInsightOpenDocument = { docId ->
+              state = state.copy(
+                imageViewer = FilesImageViewerState.DuplicateSheet(dupSheet.insightId, docId.relativePath),
+              )
+            },
+            onInsightToggleDuplicateMember = { docId ->
+              val current = state.activeInsightSheet as ActiveFileInsightSheet.Duplicate
+              state = state.copy(
+                activeInsightSheet = current.copy(
+                  members = current.members.map { member ->
+                    if (member.documentId == docId) {
+                      member.copy(isSelectedForTrash = !member.isSelectedForTrash)
+                    } else {
+                      member
+                    }
+                  },
+                ),
+              )
+            },
+            onDismissImageViewer = { state = state.copy(imageViewer = null) },
+          ),
+        ),
       )
     }
 
@@ -1023,70 +944,26 @@ class FilesUiTest {
         state = state,
         contentPadding = PaddingValues(0.dp),
         snackbarHostState = remember { SnackbarHostState() },
-        onOpenSettings = {},
-        onLensSelect = {},
-        onToggleViewMode = {},
-        onSortSelect = {},
-        onBreadcrumbClick = {},
-        onNavigateUp = {},
-        onFolderClick = {},
-        onFileClick = { file ->
-          val images = state.files
-            .filter { FileVisualKind.isInlineImage(it.name, it.documentType) }
-            .map {
-              SfmImageViewerItem(
-                key = it.relativePath,
-                file = null,
-                displayName = it.name,
-                subtitle = formatByteSize(it.sizeBytes ?: 0L),
-              )
-            }
-          state = state.copy(imageViewer = FilesImageViewerState.Collection(images, file.relativePath))
-        },
-        onItemLongClick = {},
-        onMoreClick = {},
-        onClearSelection = {},
-        onToggleSelectAll = {},
-        onBatchShare = {},
-        onBatchMove = {},
-        onBatchCopy = {},
-        onBatchTrash = {},
-        onTypeSelect = {},
-        onReviewReclaimable = {},
-        onDossierClick = {},
-        onDossierBack = {},
-        onDossierTogglePin = {},
-        onDossierRenameClick = {},
-        onDossierFilterSelect = {},
-        onDossierAddToCalendar = {},
-        onAskAboutDossier = {},
-        onEmptyTrashRequest = {},
-        onRestoreTrash = {},
-        onDismissActionSheet = {},
-        onSheetShareClean = {},
-        onSheetShare = {},
-        onSheetRename = {},
-        onSheetMove = {},
-        onSheetCopy = {},
-        onSheetAddToDossier = {},
-        onSheetRemoveFromDossier = {},
-        onSheetDetails = {},
-        onSheetTrash = {},
-        onDismissImageViewer = { state = state.copy(imageViewer = null) },
-        onRenameConfirm = { _, _ -> },
-        onRenameDismiss = {},
-        onDetailsDismiss = {},
-        onAddToExistingDossier = { _, _ -> },
-        onCreateDossierWithItem = { _, _ -> },
-        onAddToDossierDismiss = {},
-        onRenameDossierConfirm = { _, _ -> },
-        onRenameDossierDismiss = {},
-        onPickerNavigateUp = {},
-        onPickerOpenFolder = {},
-        onPickerConfirm = {},
-        onPickerDismiss = {},
-        onEmptyTrashConfirm = {},
-        onEmptyTrashDismiss = {},
+        actions = FilesActions(
+          browse = FilesBrowseActions(
+            onFileClick = { file ->
+              val images = state.files
+                .filter { FileVisualKind.isInlineImage(it.name, it.documentType) }
+                .map {
+                  SfmImageViewerItem(
+                    key = it.relativePath,
+                    file = null,
+                    displayName = it.name,
+                    subtitle = formatByteSize(it.sizeBytes ?: 0L),
+                  )
+                }
+              state = state.copy(imageViewer = FilesImageViewerState.Collection(images, file.relativePath))
+            },
+          ),
+          sheets = FilesSheetActions(
+            onDismissImageViewer = { state = state.copy(imageViewer = null) },
+          ),
+        ),
       )
     }
 
@@ -1736,168 +1613,158 @@ class FilesUiTest {
       state = state,
       contentPadding = PaddingValues(bottom = 84.dp),
       snackbarHostState = snackbarHostState,
-      onOpenSettings = {},
-      onLensSelect = { lens -> state = state.copy(activeLens = lens) },
-      onToggleViewMode = {
-        val next = if (state.viewMode == FilesViewMode.LIST) FilesViewMode.GRID else FilesViewMode.LIST
-        state = state.copy(viewMode = next)
-      },
-      onSortSelect = { order ->
-        onSortSelect(order)
-        state = state.copy(sortOrder = order)
-      },
-      onBreadcrumbClick = onBreadcrumbClick,
-      onNavigateUp = onNavigateUp,
-      onFolderClick = { folder ->
-        if (state.isSelectionMode) {
-          val next = if (folder.relativePath in state.selectedPaths) {
-            state.selectedPaths - folder.relativePath
-          } else {
-            state.selectedPaths + folder.relativePath
-          }
-          state = state.copy(selectedPaths = next)
-        }
-      },
-      onFileClick = { file ->
-        onFileClick(file)
-        if (state.isSelectionMode) {
-          val next = if (file.relativePath in state.selectedPaths) {
-            state.selectedPaths - file.relativePath
-          } else {
-            state.selectedPaths + file.relativePath
-          }
-          state = state.copy(selectedPaths = next)
-        }
-      },
-      onOpenFile = onOpenFile,
-      onItemLongClick = { item -> state = state.copy(selectedPaths = setOf(item.relativePath)) },
-      onMoreClick = { item -> state = state.copy(actionSheetItem = item, selectedPaths = emptySet()) },
-      onBadgeClick = onBadgeClick,
-      onDismissInsightSheet = { state = state.copy(activeInsightSheet = null) },
-      onClearSelection = { state = state.copy(selectedPaths = emptySet()) },
-      onToggleSelectAll = {
-        val all = state.visibleSelectableItems.map { it.relativePath }.toSet()
-        state = state.copy(selectedPaths = if (state.selectedPaths.containsAll(all)) emptySet() else all)
-      },
-      onBatchShare = onBatchShare,
-      onBatchMove = {},
-      onBatchCopy = {},
-      onBatchTrash = {
-        if (applyTrashToState) {
-          val removed = state.selectedPaths
-          state = state.copy(
-            folders = state.folders.filterNot { it.relativePath in removed },
-            files = state.files.filterNot { it.relativePath in removed },
-            typeFiles = state.typeFiles.filterNot { it.relativePath in removed },
-            selectedPaths = emptySet(),
-          )
-        }
-        onBatchTrash()
-      },
-      onTypeSelect = {},
-      onReviewReclaimable = onReviewReclaimable,
-      onDossierClick = { dossier -> state = state.copy(activeDossierId = dossier.id) },
-      onDossierBack = { state = state.copy(activeDossierId = null) },
-      onDossierTogglePin = onPinToggle,
-      onDossierRenameClick = {},
-      onDossierDeleteClick = {
-        state = state.copy(deleteDossierTarget = state.activeDossier)
-      },
-      onDossierFilterSelect = { filter -> state = state.copy(activeDossierFilter = filter) },
-      onDossierAddToCalendar = {},
-      onAskAboutDossier = onAskDossier,
-      onEmptyTrashRequest = { state = state.copy(showEmptyTrashDialog = true) },
-      onRestoreTrash = {},
-      onDismissActionSheet = { state = state.copy(actionSheetItem = null) },
-      onSheetShareClean = {},
-      onSheetShare = {},
-      onSheetRename = { item -> state = state.copy(actionSheetItem = null, renameTarget = item) },
-      onSheetMove = {},
-      onSheetCopy = {},
-      onSheetAddToDossier = {},
-      onSheetRemoveFromDossier = {},
-      onSheetDetails = { item -> state = state.copy(actionSheetItem = null, detailsTarget = item) },
-      onSheetTrash = { item ->
-        onTrash(item)
-        state = if (applyTrashToState) {
-          state.copy(
-            folders = state.folders.filterNot { it.relativePath == item.relativePath },
-            files = state.files.filterNot { it.relativePath == item.relativePath },
-            typeFiles = state.typeFiles.filterNot { it.relativePath == item.relativePath },
-            actionSheetItem = null,
-          )
-        } else {
-          state.copy(actionSheetItem = null)
-        }
-      },
-      onSheetInsightClick = { item ->
-        onSheetInsightClick(item)
-        state = state.copy(actionSheetItem = null)
-      },
-      onRenameConfirm = { _, newName ->
-        onRename(newName)
-        state = state.copy(renameTarget = null)
-      },
-      onRenameDismiss = { state = state.copy(renameTarget = null) },
-      onDetailsDismiss = { state = state.copy(detailsTarget = null) },
-      onAddToExistingDossier = { _, _ -> },
-      onCreateDossierWithItem = { _, _ -> },
-      onAddToDossierDismiss = {},
-      onRenameDossierConfirm = { _, _ -> },
-      onRenameDossierDismiss = {},
-      onOpenMergeDossiers = { anchorId ->
-        val anchor = anchorId?.let { id -> state.dossiers.firstOrNull { it.id == id } }
-        state = state.copy(
-          mergeDossiers = MergeDossiersState(
-            anchorDossierId = anchor?.id,
-            selectedIds = anchor?.let { listOf(it.id) }.orEmpty(),
-            targetName = anchor?.name.orEmpty(),
-          ),
-        )
-      },
-      onMergeDossierToggle = { dossierId ->
-        state.mergeDossiers?.let { merge ->
-          val nextSelected = if (dossierId in merge.selectedIds) {
-            merge.selectedIds - dossierId
-          } else {
-            merge.selectedIds + dossierId
-          }
-          val nextName = if (!merge.hasEditedName) {
-            nextSelected.firstOrNull()?.let { id -> state.dossiers.firstOrNull { it.id == id }?.name }.orEmpty()
-          } else {
-            merge.targetName
-          }
-          state = state.copy(
-            mergeDossiers = merge.copy(selectedIds = nextSelected, targetName = nextName),
-          )
-        }
-      },
-      onMergeDossiersNameChange = { name ->
-        state.mergeDossiers?.let { merge ->
-          state = state.copy(mergeDossiers = merge.copy(targetName = name, hasEditedName = true))
-        }
-      },
-      onMergeDossiersConfirm = {
-        state.mergeDossiers?.let { merge ->
-          onMergeConfirm(merge.selectedIds, merge.targetName)
-          state = state.copy(mergeDossiers = null)
-        }
-      },
-      onMergeDossiersDismiss = { state = state.copy(mergeDossiers = null) },
-      onDeleteDossierConfirm = { dossierId ->
-        onDeleteDossierConfirm(dossierId)
-        state = state.copy(deleteDossierTarget = null)
-      },
-      onDeleteDossierDismiss = { state = state.copy(deleteDossierTarget = null) },
-      onPickerNavigateUp = {},
-      onPickerOpenFolder = {},
-      onPickerConfirm = {},
-      onPickerDismiss = {},
-      onEmptyTrashConfirm = {
-        onEmptyTrash()
-        state = state.copy(showEmptyTrashDialog = false)
-      },
-      onEmptyTrashDismiss = { state = state.copy(showEmptyTrashDialog = false) },
+      actions = FilesActions(
+        browse = FilesBrowseActions(
+          onLensSelect = { lens -> state = state.copy(activeLens = lens) },
+          onToggleViewMode = {
+            val next = if (state.viewMode == FilesViewMode.LIST) FilesViewMode.GRID else FilesViewMode.LIST
+            state = state.copy(viewMode = next)
+          },
+          onSortSelect = { order ->
+            onSortSelect(order)
+            state = state.copy(sortOrder = order)
+          },
+          onBreadcrumbClick = onBreadcrumbClick,
+          onNavigateUp = onNavigateUp,
+          onFolderClick = { folder ->
+            if (state.isSelectionMode) {
+              val next = if (folder.relativePath in state.selectedPaths) {
+                state.selectedPaths - folder.relativePath
+              } else {
+                state.selectedPaths + folder.relativePath
+              }
+              state = state.copy(selectedPaths = next)
+            }
+          },
+          onFileClick = { file ->
+            onFileClick(file)
+            if (state.isSelectionMode) {
+              val next = if (file.relativePath in state.selectedPaths) {
+                state.selectedPaths - file.relativePath
+              } else {
+                state.selectedPaths + file.relativePath
+              }
+              state = state.copy(selectedPaths = next)
+            }
+          },
+          onOpenFile = onOpenFile,
+          onItemLongClick = { item -> state = state.copy(selectedPaths = setOf(item.relativePath)) },
+          onMoreClick = { item -> state = state.copy(actionSheetItem = item, selectedPaths = emptySet()) },
+          onBadgeClick = onBadgeClick,
+          onReviewReclaimable = onReviewReclaimable,
+        ),
+        selection = FilesSelectionActions(
+          onClearSelection = { state = state.copy(selectedPaths = emptySet()) },
+          onToggleSelectAll = {
+            val all = state.visibleSelectableItems.map { it.relativePath }.toSet()
+            state = state.copy(selectedPaths = if (state.selectedPaths.containsAll(all)) emptySet() else all)
+          },
+          onBatchShare = onBatchShare,
+          onBatchTrash = {
+            if (applyTrashToState) {
+              val removed = state.selectedPaths
+              state = state.copy(
+                folders = state.folders.filterNot { it.relativePath in removed },
+                files = state.files.filterNot { it.relativePath in removed },
+                typeFiles = state.typeFiles.filterNot { it.relativePath in removed },
+                selectedPaths = emptySet(),
+              )
+            }
+            onBatchTrash()
+          },
+        ),
+        dossier = FilesDossierActions(
+          onDossierClick = { dossier -> state = state.copy(activeDossierId = dossier.id) },
+          onDossierBack = { state = state.copy(activeDossierId = null) },
+          onDossierTogglePin = onPinToggle,
+          onDossierDeleteClick = {
+            state = state.copy(deleteDossierTarget = state.activeDossier)
+          },
+          onDossierFilterSelect = { filter -> state = state.copy(activeDossierFilter = filter) },
+          onAskAboutDossier = onAskDossier,
+          onOpenMergeDossiers = { anchorId ->
+            val anchor = anchorId?.let { id -> state.dossiers.firstOrNull { it.id == id } }
+            state = state.copy(
+              mergeDossiers = MergeDossiersState(
+                anchorDossierId = anchor?.id,
+                selectedIds = anchor?.let { listOf(it.id) }.orEmpty(),
+                targetName = anchor?.name.orEmpty(),
+              ),
+            )
+          },
+          onMergeDossierToggle = { dossierId ->
+            state.mergeDossiers?.let { merge ->
+              val nextSelected = if (dossierId in merge.selectedIds) {
+                merge.selectedIds - dossierId
+              } else {
+                merge.selectedIds + dossierId
+              }
+              val nextName = if (!merge.hasEditedName) {
+                nextSelected.firstOrNull()?.let { id -> state.dossiers.firstOrNull { it.id == id }?.name }.orEmpty()
+              } else {
+                merge.targetName
+              }
+              state = state.copy(
+                mergeDossiers = merge.copy(selectedIds = nextSelected, targetName = nextName),
+              )
+            }
+          },
+          onMergeDossiersNameChange = { name ->
+            state.mergeDossiers?.let { merge ->
+              state = state.copy(mergeDossiers = merge.copy(targetName = name, hasEditedName = true))
+            }
+          },
+          onMergeDossiersConfirm = {
+            state.mergeDossiers?.let { merge ->
+              onMergeConfirm(merge.selectedIds, merge.targetName)
+              state = state.copy(mergeDossiers = null)
+            }
+          },
+          onMergeDossiersDismiss = { state = state.copy(mergeDossiers = null) },
+          onDeleteDossierConfirm = { dossierId ->
+            onDeleteDossierConfirm(dossierId)
+            state = state.copy(deleteDossierTarget = null)
+          },
+          onDeleteDossierDismiss = { state = state.copy(deleteDossierTarget = null) },
+        ),
+        trash = FilesTrashActions(
+          onEmptyTrashRequest = { state = state.copy(showEmptyTrashDialog = true) },
+          onEmptyTrashConfirm = {
+            onEmptyTrash()
+            state = state.copy(showEmptyTrashDialog = false)
+          },
+          onEmptyTrashDismiss = { state = state.copy(showEmptyTrashDialog = false) },
+        ),
+        sheets = FilesSheetActions(
+          onDismissActionSheet = { state = state.copy(actionSheetItem = null) },
+          onSheetRename = { item -> state = state.copy(actionSheetItem = null, renameTarget = item) },
+          onSheetDetails = { item -> state = state.copy(actionSheetItem = null, detailsTarget = item) },
+          onSheetTrash = { item ->
+            onTrash(item)
+            state = if (applyTrashToState) {
+              state.copy(
+                folders = state.folders.filterNot { it.relativePath == item.relativePath },
+                files = state.files.filterNot { it.relativePath == item.relativePath },
+                typeFiles = state.typeFiles.filterNot { it.relativePath == item.relativePath },
+                actionSheetItem = null,
+              )
+            } else {
+              state.copy(actionSheetItem = null)
+            }
+          },
+          onSheetInsightClick = { item ->
+            onSheetInsightClick(item)
+            state = state.copy(actionSheetItem = null)
+          },
+          onDismissInsightSheet = { state = state.copy(activeInsightSheet = null) },
+          onRenameConfirm = { _, newName ->
+            onRename(newName)
+            state = state.copy(renameTarget = null)
+          },
+          onRenameDismiss = { state = state.copy(renameTarget = null) },
+          onDetailsDismiss = { state = state.copy(detailsTarget = null) },
+        ),
+      ),
     )
   }
 }

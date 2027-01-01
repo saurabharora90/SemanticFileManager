@@ -43,7 +43,6 @@ import java.io.IOException
 import java.nio.file.Files
 import java.time.Instant
 import java.time.ZoneId
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.CoroutineContext
@@ -53,17 +52,12 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -137,7 +131,6 @@ class FilesViewModel internal constructor(
   private val snackbarIds = AtomicLong(1L)
   private val mutationOpIds = AtomicLong(1L)
   private val scanRequestIds = AtomicLong(1L)
-  private val watchGenerations = AtomicLong(0L)
   private val storageRoot: File
     get() = storageRootProvider.externalStorageRoot
 
@@ -155,13 +148,33 @@ class FilesViewModel internal constructor(
     ),
   )
   val uiState: StateFlow<FilesUiState> = _uiState.asStateFlow()
-  private val watchedDirectory = MutableStateFlow<DirectoryWatchTarget?>(null)
-  private val directoryWatchActive = AtomicBoolean(false)
-  private val watchedFolderPickerDirectory = MutableStateFlow<DirectoryWatchTarget?>(null)
-  private val folderPickerWatchActive = AtomicBoolean(false)
-  private val pendingScanRefreshOnLensExit = AtomicBoolean(false)
   private val inFlightTrashMutations = AtomicInteger(0)
   private val trashMutationEpoch = AtomicLong(0L)
+
+  @Volatile
+  private var lastProjection: FilesProjectionResult? = null
+
+  private val liveObserver = FilesLiveObserver(
+    storageRootProvider = storageRootProvider,
+    storageChangeObserver = storageChangeObserver,
+    liveDirectoryRefreshDelayMillis = liveDirectoryRefreshDelayMillis,
+    liveScanRefreshDelayMillis = liveScanRefreshDelayMillis,
+    liveSubscriptionStopTimeoutMillis = liveSubscriptionStopTimeoutMillis,
+    activeLens = { _uiState.value.activeLens },
+    directoryState = { sources.value.directory },
+    pickerDirectory = { _uiState.value.folderPicker?.currentDirectory },
+    onRefresh = ::refresh,
+    onReloadActiveSurface = ::reloadActiveSurfaceForLiveChange,
+    onReloadScannedBuckets = { loadScannedBuckets(forceRefresh = true)?.join() },
+  )
+  private val dossierController = FilesDossierController(
+    dossierRepository = dossierRepository,
+    uiState = _uiState,
+    viewModelScope = viewModelScope,
+    appScope = appScope,
+    showMessage = ::showMessage,
+    onTrashItems = { eligible -> trashItemsInternal(eligible, clearSelection = true) },
+  )
 
   private var lastIndexProgress: IndexProgress = IndexProgress.Idle
   private var currentDirectoryJob: Job? = null
@@ -175,7 +188,7 @@ class FilesViewModel internal constructor(
     // Subscribe the single projector before any source updates or repository collections start.
     startProjectionLoop()
     observeSemanticMetadata()
-    observeLiveStorageChanges()
+    liveObserver.start(viewModelScope, _uiState.subscriptionCount)
     loadCurrentDirectory()
     loadScannedBuckets(forceRefresh = false)
     loadTrash()
@@ -199,6 +212,7 @@ class FilesViewModel internal constructor(
   }
 
   private fun commitProjection(projection: FilesProjectionResult) {
+    lastProjection = projection
     _uiState.update { state ->
       val hadActiveDossier = state.activeDossierId != null &&
         state.dossiers.any { it.id == state.activeDossierId }
@@ -396,176 +410,6 @@ class FilesViewModel internal constructor(
     }
   }
 
-  private fun observeLiveStorageChanges() {
-    viewModelScope.launch {
-      var hasObservedSubscribers = false
-      var activeObserverJob: Job? = null
-      var stopGraceJob: Job? = null
-      _uiState.subscriptionCount
-        .map { it > 0 }
-        .distinctUntilChanged()
-        .collect { hasSubscribers ->
-          if (hasSubscribers) {
-            stopGraceJob?.cancel()
-            stopGraceJob = null
-            if (activeObserverJob == null) {
-              if (hasObservedSubscribers) {
-                refresh()
-              }
-              hasObservedSubscribers = true
-              activeObserverJob = launch { collectLiveStorageChanges() }
-            }
-          } else if (activeObserverJob != null) {
-            stopGraceJob?.cancel()
-            stopGraceJob = if (liveSubscriptionStopTimeoutMillis > 0L) {
-              launch {
-                delay(liveSubscriptionStopTimeoutMillis)
-                activeObserverJob?.cancel()
-                activeObserverJob = null
-                stopGraceJob = null
-              }
-            } else {
-              activeObserverJob?.cancel()
-              activeObserverJob = null
-              null
-            }
-          }
-        }
-    }
-  }
-
-  private fun syncWatchedDirectory(rearmIfInactive: Boolean = false) {
-    val desired = when {
-      _uiState.value.activeLens == FilesLens.TRASH -> storageRootProvider.trashDirectory
-      sources.value.directory.isLoaded -> sources.value.directory.directory
-      else -> null
-    }
-    val current = watchedDirectory.value
-    when {
-      desired == null && current != null -> watchedDirectory.value = null
-      desired != null && (
-        current == null || current.directory != desired ||
-          (rearmIfInactive && !directoryWatchActive.get())
-        ) -> {
-        watchedDirectory.value = DirectoryWatchTarget(
-          directory = desired,
-          generation = watchGenerations.incrementAndGet(),
-        )
-      }
-    }
-    syncWatchedFolderPickerDirectory()
-  }
-
-  private fun syncWatchedFolderPickerDirectory(rearmIfInactive: Boolean = false) {
-    val mainDir = watchedDirectory.value?.directory
-    val pickerDir = _uiState.value.folderPicker?.currentDirectory?.takeIf { it != mainDir }
-    val current = watchedFolderPickerDirectory.value
-    when {
-      pickerDir == null && current != null -> watchedFolderPickerDirectory.value = null
-      pickerDir != null && (
-        current == null || current.directory != pickerDir ||
-          (rearmIfInactive && !folderPickerWatchActive.get())
-        ) -> {
-        watchedFolderPickerDirectory.value = DirectoryWatchTarget(
-          directory = pickerDir,
-          generation = watchGenerations.incrementAndGet(),
-        )
-      }
-    }
-  }
-
-  private suspend fun collectLiveStorageChanges() = coroutineScope {
-    val fastRefreshSignals = Channel<Unit>(Channel.CONFLATED)
-    val scanRefreshSignals = Channel<Unit>(Channel.CONFLATED)
-
-    launch {
-      watchedDirectory.collectLatest { target ->
-        if (target == null) {
-          directoryWatchActive.set(false)
-          return@collectLatest
-        }
-        var sawEvent = false
-        directoryWatchActive.set(true)
-        try {
-          storageChangeObserver.observeDirectoryChanges(target.directory).collect {
-            sawEvent = true
-            fastRefreshSignals.trySend(Unit)
-            if (_uiState.value.activeLens != FilesLens.TRASH) {
-              scanRefreshSignals.trySend(Unit)
-            }
-          }
-        } finally {
-          if (watchedDirectory.value == target) {
-            directoryWatchActive.set(false)
-          }
-        }
-        if (sawEvent) {
-          fastRefreshSignals.trySend(Unit)
-        }
-      }
-    }
-
-    launch {
-      watchedFolderPickerDirectory.collectLatest { target ->
-        if (target == null) {
-          folderPickerWatchActive.set(false)
-          return@collectLatest
-        }
-        var sawEvent = false
-        folderPickerWatchActive.set(true)
-        try {
-          storageChangeObserver.observeDirectoryChanges(target.directory).collect {
-            sawEvent = true
-            fastRefreshSignals.trySend(Unit)
-            if (_uiState.value.activeLens != FilesLens.TRASH) {
-              scanRefreshSignals.trySend(Unit)
-            }
-          }
-        } finally {
-          if (watchedFolderPickerDirectory.value == target) {
-            folderPickerWatchActive.set(false)
-          }
-        }
-        if (sawEvent) {
-          fastRefreshSignals.trySend(Unit)
-        }
-      }
-    }
-
-    launch {
-      storageChangeObserver.observeExternalStorageChanges().collect {
-        if (_uiState.value.activeLens == FilesLens.TRASH) {
-          pendingScanRefreshOnLensExit.set(true)
-        } else {
-          fastRefreshSignals.trySend(Unit)
-          scanRefreshSignals.trySend(Unit)
-        }
-      }
-    }
-
-    launch {
-      while (true) {
-        fastRefreshSignals.receive()
-        if (liveDirectoryRefreshDelayMillis > 0L) {
-          delay(liveDirectoryRefreshDelayMillis)
-        }
-        fastRefreshSignals.tryReceive()
-        reloadActiveSurfaceForLiveChange()
-      }
-    }
-
-    launch {
-      while (true) {
-        scanRefreshSignals.receive()
-        if (liveScanRefreshDelayMillis > 0L) {
-          delay(liveScanRefreshDelayMillis)
-        }
-        scanRefreshSignals.tryReceive()
-        loadScannedBuckets(forceRefresh = true)?.join()
-      }
-    }
-  }
-
   private suspend fun reloadActiveSurfaceForLiveChange() {
     when (_uiState.value.activeLens) {
       FilesLens.FOLDERS -> loadCurrentDirectory().join()
@@ -599,7 +443,7 @@ class FilesViewModel internal constructor(
         state
       }
     }
-    syncWatchedFolderPickerDirectory(rearmIfInactive = true)
+    liveObserver.syncWatchedFolderPickerDirectory(rearmIfInactive = true)
   }
 
   fun selectLens(lens: FilesLens) {
@@ -611,12 +455,12 @@ class FilesViewModel internal constructor(
         activeDossierId = if (lens == FilesLens.DOSSIERS) it.activeDossierId else null,
       )
     }
-    syncWatchedDirectory()
+    liveObserver.syncWatchedDirectory()
     if (lens == FilesLens.TRASH) {
       loadTrash()
       return
     }
-    val needsForcedScan = pendingScanRefreshOnLensExit.getAndSet(false)
+    val needsForcedScan = liveObserver.consumePendingScanRefresh()
     when (lens) {
       FilesLens.FOLDERS -> {
         loadCurrentDirectory()
@@ -685,7 +529,7 @@ class FilesViewModel internal constructor(
         it.copy(selectedType = null, typeFiles = emptyList(), isLoadingTypeFiles = false, selectedPaths = emptySet())
       }
       if (wasSelected) {
-        sources.update { it.copy(selectedType = null, typeSelectionSeq = it.typeSelectionSeq + 1L) }
+        sources.update { it.copy(selectedType = null) }
       }
       return
     }
@@ -693,14 +537,19 @@ class FilesViewModel internal constructor(
       _uiState.update { it.copy(selectedPaths = emptySet()) }
       return
     }
+    val cached = lastProjection?.takeIf { it.selectedType == bucket }
     val now = clockMillis()
     _uiState.update {
-      it.copy(selectedType = bucket, typeFiles = emptyList(), isLoadingTypeFiles = true, selectedPaths = emptySet())
+      it.copy(
+        selectedType = bucket,
+        typeFiles = cached?.typeFiles.orEmpty(),
+        isLoadingTypeFiles = cached?.isLoadingTypeFiles ?: true,
+        selectedPaths = emptySet(),
+      )
     }
     sources.update {
       it.copy(
         selectedType = bucket,
-        typeSelectionSeq = it.typeSelectionSeq + 1L,
         nowEpochMillis = now,
       )
     }
@@ -737,23 +586,9 @@ class FilesViewModel internal constructor(
     _uiState.update { it.copy(selectedPaths = emptySet()) }
   }
 
-  fun openDossier(dossierId: String) {
-    logcat(LogPriority.DEBUG) { "Opened dossier detail: id=$dossierId" }
-    _uiState.update {
-      it.copy(
-        activeDossierId = dossierId,
-        activeDossierFilter = DossierFilter.All,
-        selectedPaths = emptySet(),
-      )
-    }
-  }
+  fun openDossier(dossierId: String) = dossierController.openDossier(dossierId)
 
-  fun closeDossier() {
-    logcat(LogPriority.DEBUG) { "Closed dossier detail" }
-    _uiState.update {
-      it.copy(activeDossierId = null, activeDossierFilter = DossierFilter.All, selectedPaths = emptySet())
-    }
-  }
+  fun closeDossier() = dossierController.closeDossier()
 
   fun openDossierFromExternal(dossierId: String) {
     logcat(LogPriority.DEBUG) { "Opened dossier from external navigation: id=$dossierId" }
@@ -765,8 +600,8 @@ class FilesViewModel internal constructor(
         selectedPaths = emptySet(),
       )
     }
-    syncWatchedDirectory()
-    val needsForcedScan = pendingScanRefreshOnLensExit.getAndSet(false)
+    liveObserver.syncWatchedDirectory()
+    val needsForcedScan = liveObserver.consumePendingScanRefresh()
     loadScannedBuckets(forceRefresh = needsForcedScan)
   }
 
@@ -780,254 +615,50 @@ class FilesViewModel internal constructor(
         selectedPaths = emptySet(),
       )
     }
-    syncWatchedDirectory()
-    val needsForcedScan = pendingScanRefreshOnLensExit.getAndSet(false)
+    liveObserver.syncWatchedDirectory()
+    val needsForcedScan = liveObserver.consumePendingScanRefresh()
     loadScannedBuckets(forceRefresh = needsForcedScan)
   }
 
-  fun selectDossierFilter(filter: DossierFilter) {
-    logcat(LogPriority.DEBUG) { "Selected dossier filter: $filter" }
-    _uiState.update { it.copy(activeDossierFilter = filter, selectedPaths = emptySet()) }
-  }
+  fun selectDossierFilter(filter: DossierFilter) = dossierController.selectDossierFilter(filter)
 
-  fun togglePinDossier(dossierId: String) {
-    val current = _uiState.value.dossiers.firstOrNull { it.id == dossierId } ?: return
-    val targetPinned = !current.isPinned
-    viewModelScope.launch {
-      appScope.async {
-        dossierRepository.setPinned(dossierId, targetPinned)
-        logcat(LogPriority.INFO) { "Dossier pin committed: id=$dossierId, pinned=$targetPinned" }
-      }.await()
-    }
-  }
+  fun togglePinDossier(dossierId: String) = dossierController.togglePinDossier(dossierId)
 
-  fun openRenameDossierDialog(dossier: DossierCardUiModel) {
-    _uiState.update { it.copy(renameDossierTarget = dossier) }
-  }
+  fun openRenameDossierDialog(dossier: DossierCardUiModel) = dossierController.openRenameDossierDialog(dossier)
 
-  fun dismissRenameDossierDialog() {
-    _uiState.update { it.copy(renameDossierTarget = null) }
-  }
+  fun dismissRenameDossierDialog() = dossierController.dismissRenameDossierDialog()
 
-  fun openDeleteDossierDialog(dossier: DossierCardUiModel) {
-    _uiState.update { it.copy(deleteDossierTarget = dossier) }
-  }
+  fun openDeleteDossierDialog(dossier: DossierCardUiModel) = dossierController.openDeleteDossierDialog(dossier)
 
-  fun dismissDeleteDossierDialog() {
-    _uiState.update { it.copy(deleteDossierTarget = null) }
-  }
+  fun dismissDeleteDossierDialog() = dossierController.dismissDeleteDossierDialog()
 
-  fun confirmDeleteDossier(dossierId: String) {
-    val state = _uiState.value
-    val target = state.deleteDossierTarget?.takeIf { it.id == dossierId }
-      ?: state.dossiers.firstOrNull { it.id == dossierId }
-    _uiState.update { it.copy(deleteDossierTarget = null) }
-    if (target == null) return
-    val eligible = target.files.filter { it.documentId != null }
-    if (eligible.isEmpty()) {
-      logcat(LogPriority.DEBUG) { "Ignored collection trash with zero eligible files: id=$dossierId" }
-      showMessage("Only items inside storage can be moved to Trash")
-      return
-    }
-    trashItemsInternal(eligible, clearSelection = true)
-  }
+  fun confirmDeleteDossier(dossierId: String) = dossierController.confirmDeleteDossier(dossierId)
 
-  fun confirmRenameDossier(dossierId: String, newName: String) {
-    val trimmed = newName.trim()
-    _uiState.update { it.copy(renameDossierTarget = null) }
-    if (trimmed.isEmpty()) {
-      logcat(LogPriority.DEBUG) { "Rejected blank dossier rename for id=$dossierId" }
-      showMessage("Collection name cannot be empty")
-      return
-    }
-    viewModelScope.launch {
-      appScope.async {
-        dossierRepository.renameDossier(dossierId, trimmed)
-        logcat(LogPriority.INFO) { "Dossier rename committed: id=$dossierId" }
-      }.await()
-      showMessage("Renamed to $trimmed")
-    }
-  }
+  fun confirmRenameDossier(dossierId: String, newName: String) =
+    dossierController.confirmRenameDossier(dossierId, newName)
 
-  fun openMergeDossiersSheet(initialDossierId: String? = null) {
-    val state = _uiState.value
-    if (state.dossiers.size < 2) return
-    val anchor = initialDossierId?.let { id -> state.dossiers.firstOrNull { it.id == id } }
-    _uiState.update {
-      it.copy(
-        mergeDossiers = MergeDossiersState(
-          anchorDossierId = anchor?.id,
-          selectedIds = anchor?.let { listOf(it.id) }.orEmpty(),
-          targetName = anchor?.name.orEmpty(),
-          hasEditedName = false,
-        ),
-      )
-    }
-  }
+  fun openMergeDossiersSheet(initialDossierId: String? = null) =
+    dossierController.openMergeDossiersSheet(initialDossierId)
 
-  fun toggleMergeDossierSelection(dossierId: String) {
-    _uiState.update { state ->
-      val merge = state.mergeDossiers ?: return@update state
-      val liveById = state.dossiers.associateBy { it.id }
-      if (dossierId !in liveById) return@update state
-      val nextSelected = if (dossierId in merge.selectedIds) {
-        merge.selectedIds - dossierId
-      } else {
-        merge.selectedIds + dossierId
-      }
-      val nextName = if (!merge.hasEditedName) {
-        nextSelected.firstOrNull()?.let { liveById[it]?.name }.orEmpty()
-      } else {
-        merge.targetName
-      }
-      state.copy(
-        mergeDossiers = merge.copy(
-          selectedIds = nextSelected,
-          targetName = nextName,
-        ),
-      )
-    }
-  }
+  fun toggleMergeDossierSelection(dossierId: String) = dossierController.toggleMergeDossierSelection(dossierId)
 
-  fun updateMergeDossiersName(name: String) {
-    _uiState.update { state ->
-      val merge = state.mergeDossiers ?: return@update state
-      state.copy(mergeDossiers = merge.copy(targetName = name, hasEditedName = true))
-    }
-  }
+  fun updateMergeDossiersName(name: String) = dossierController.updateMergeDossiersName(name)
 
-  fun dismissMergeDossiersSheet() {
-    _uiState.update { it.copy(mergeDossiers = null) }
-  }
+  fun dismissMergeDossiersSheet() = dossierController.dismissMergeDossiersSheet()
 
-  fun confirmMergeDossiers() {
-    val state = _uiState.value
-    val merge = state.mergeDossiers ?: return
-    val dossiersById = state.dossiers.associateBy { it.id }
-    val validIds = merge.selectedIds.distinct().filter { it in dossiersById }
-    val trimmedName = merge.targetName.trim()
-    if (validIds.size < 2) {
-      logcat(LogPriority.DEBUG) { "Rejected dossier merge: selected=${validIds.size}" }
-      _uiState.update { it.copy(mergeDossiers = null) }
-      showMessage("Select at least 2 collections to merge")
-      return
-    }
-    if (trimmedName.isEmpty()) {
-      logcat(LogPriority.DEBUG) { "Rejected blank dossier merge name" }
-      _uiState.update { it.copy(mergeDossiers = null) }
-      showMessage("Collection name cannot be empty")
-      return
-    }
-    val activeId = state.activeDossierId
-    val mergingActiveDossier = activeId != null && activeId in validIds
-    val orderedSourceIds = if (mergingActiveDossier) {
-      listOf(activeId) + validIds.filterNot { it == activeId }
-    } else {
-      validIds
-    }
-    _uiState.update { it.copy(mergeDossiers = null) }
-    viewModelScope.launch {
-      val merged = appScope.async {
-        try {
-          val result = dossierRepository.mergeDossiers(orderedSourceIds, trimmedName)
-          logcat(LogPriority.INFO) {
-            "Dossier merge committed: sources=$orderedSourceIds, targetId=${result.id}"
-          }
-          result
-        } catch (e: CancellationException) {
-          throw e
-        } catch (e: IllegalArgumentException) {
-          logcat(LogPriority.WARN) { "Dossier merge rejected for sources=$orderedSourceIds: ${e.asLog()}" }
-          null
-        }
-      }.await()
-      if (merged == null) {
-        showMessage("Could not merge selected collections")
-        return@launch
-      }
-      if (mergingActiveDossier) {
-        _uiState.update { current ->
-          if (current.activeDossierId == activeId || current.activeDossierId == merged.id) {
-            current.copy(
-              activeDossierId = merged.id,
-              activeDossierFilter = DossierFilter.All,
-              selectedPaths = emptySet(),
-            )
-          } else {
-            current
-          }
-        }
-      }
-      showMessage("Merged ${orderedSourceIds.size} collections into $trimmedName")
-    }
-  }
+  fun confirmMergeDossiers() = dossierController.confirmMergeDossiers()
 
-  fun openAddToDossierSheet(item: FileEntryItem) {
-    _uiState.update { it.copy(actionSheetItem = null, addToDossierTarget = item) }
-  }
+  fun openAddToDossierSheet(item: FileEntryItem) = dossierController.openAddToDossierSheet(item)
 
-  fun dismissAddToDossierSheet() {
-    _uiState.update { it.copy(addToDossierTarget = null) }
-  }
+  fun dismissAddToDossierSheet() = dossierController.dismissAddToDossierSheet()
 
-  fun addDocumentToExistingDossier(dossierId: String, item: FileEntryItem) {
-    val docId = item.documentId
-    _uiState.update { it.copy(addToDossierTarget = null) }
-    if (item.isDirectory || docId == null) {
-      logcat(LogPriority.WARN) { "Rejected add-to-dossier for non-storage item: name=${item.name}" }
-      showMessage("Only files on your device can be added to collections")
-      return
-    }
-    val dossierName = _uiState.value.dossiers.firstOrNull { it.id == dossierId }?.name ?: "collection"
-    viewModelScope.launch {
-      appScope.async {
-        dossierRepository.addDocumentToDossier(dossierId, docId)
-        logcat(LogPriority.INFO) { "Dossier add committed: id=$dossierId, path=${docId.relativePath}" }
-      }.await()
-      showMessage("Added to $dossierName")
-    }
-  }
+  fun addDocumentToExistingDossier(dossierId: String, item: FileEntryItem) =
+    dossierController.addDocumentToExistingDossier(dossierId, item)
 
-  fun createDossierWithDocument(name: String, item: FileEntryItem) {
-    val trimmed = name.trim()
-    val docId = item.documentId
-    _uiState.update { it.copy(addToDossierTarget = null) }
-    if (trimmed.isEmpty() || item.isDirectory || docId == null) {
-      logcat(LogPriority.DEBUG) {
-        "Rejected dossier creation: blankName=${trimmed.isEmpty()}, isDir=${item.isDirectory}, " +
-          "hasDocId=${docId != null}"
-      }
-      showMessage("Enter a collection name")
-      return
-    }
-    viewModelScope.launch {
-      appScope.async {
-        val created = dossierRepository.createDossier(trimmed, listOf(docId))
-        logcat(LogPriority.INFO) { "Dossier create committed: id=${created.id}, path=${docId.relativePath}" }
-        created
-      }.await()
-      showMessage("Created collection $trimmed")
-    }
-  }
+  fun createDossierWithDocument(name: String, item: FileEntryItem) =
+    dossierController.createDossierWithDocument(name, item)
 
-  fun removeDocumentFromActiveDossier(item: FileEntryItem) {
-    val activeDossier = _uiState.value.activeDossier ?: return
-    if (item.isDirectory) return
-    val docId = item.documentId ?: return
-    _uiState.update { it.copy(actionSheetItem = null) }
-    viewModelScope.launch {
-      appScope.async {
-        dossierRepository.removeDocumentFromDossier(activeDossier.id, docId)
-        logcat(LogPriority.INFO) {
-          "Dossier remove committed: id=${activeDossier.id}, path=${docId.relativePath}"
-        }
-      }.await()
-      if (activeDossier.fileCount <= 1) {
-        closeDossier()
-      }
-      showMessage("Removed from ${activeDossier.name}")
-    }
-  }
+  fun removeDocumentFromActiveDossier(item: FileEntryItem) = dossierController.removeDocumentFromActiveDossier(item)
 
   fun refresh() {
     loadCurrentDirectory()
@@ -1289,12 +920,10 @@ class FilesViewModel internal constructor(
     onResolveInsights: (Collection<InsightId>) -> Unit = {},
   ) {
     _uiState.update { it.withoutInsightSheet() }
-    viewModelScope.launch {
-      appScope.async {
-        insightRepository.updateStatus(insightId, InsightStatus.DONE)
-        onResolveInsights(listOf(insightId))
-        logcat(LOG_TAG, LogPriority.INFO) { "Marked deadline added to calendar from Files: id=${insightId.value}" }
-      }.await()
+    appScope.launch {
+      insightRepository.updateStatus(insightId, InsightStatus.DONE)
+      onResolveInsights(listOf(insightId))
+      logcat(LOG_TAG, LogPriority.INFO) { "Marked deadline added to calendar from Files: id=${insightId.value}" }
     }
   }
 
@@ -1352,6 +981,7 @@ class FilesViewModel internal constructor(
         val result = fileStorage.renameFile(item.file, trimmed)
         if (result != null) {
           logcat(LogPriority.INFO) { "Rename committed: ${item.relativePath} -> ${result.name}" }
+          indexSyncTrigger.requestImmediateSync()
         } else {
           logcat(LogPriority.WARN) { "Rename failed: ${item.relativePath} -> $trimmed" }
         }
@@ -1359,7 +989,6 @@ class FilesViewModel internal constructor(
       }.await()
       if (renamed != null) {
         showMessage("Renamed to ${renamed.name}")
-        indexSyncTrigger.requestImmediateSync()
         refresh()
       } else {
         showMessage("Could not rename ${item.name}")
@@ -1413,7 +1042,7 @@ class FilesViewModel internal constructor(
   fun dismissFolderPicker() {
     folderPickerJob?.cancel()
     _uiState.update { it.copy(folderPicker = null) }
-    syncWatchedFolderPickerDirectory()
+    liveObserver.syncWatchedFolderPickerDirectory()
   }
 
   fun confirmFolderPicker() {
@@ -1443,10 +1072,16 @@ class FilesViewModel internal constructor(
     }
     folderPickerJob?.cancel()
     _uiState.update { it.copy(folderPicker = null, selectedPaths = emptySet()) }
-    syncWatchedFolderPickerDirectory()
+    liveObserver.syncWatchedFolderPickerDirectory()
     val targetLabel = picker.currentDirectory.name.ifBlank { "Internal storage" }
     viewModelScope.launch {
-      val outcome = appScope.async { executeFolderPickerOperation(picker, targetLabel) }.await()
+      val outcome = appScope.async {
+        val result = executeFolderPickerOperation(picker, targetLabel)
+        if (result.succeededCount > 0) {
+          indexSyncTrigger.requestImmediateSync()
+        }
+        result
+      }.await()
       if (moveOpId != null) {
         val commitNow = clockMillis()
         sources.update { src ->
@@ -1482,9 +1117,6 @@ class FilesViewModel internal constructor(
         else -> "$verb ${outcome.succeededCount} items to $targetLabel"
       }
       showMessage(message)
-      if (outcome.succeededCount > 0) {
-        indexSyncTrigger.requestImmediateSync()
-      }
       refresh()
     }
   }
@@ -1678,6 +1310,9 @@ class FilesViewModel internal constructor(
                 onResolveInsights(resolvedInsights)
               }
             }
+            if (trashedDocs.isNotEmpty()) {
+              indexSyncTrigger.requestImmediateSync()
+            }
             logcat(LogPriority.INFO) {
               "Batch trash committed: requested=${eligible.size}, trashed=${trashedDocs.size}, " +
                 "failed=${failedIds.size}, resolvedInsights=${resolvedInsights.size}"
@@ -1745,7 +1380,6 @@ class FilesViewModel internal constructor(
             ),
           )
         }
-        indexSyncTrigger.requestImmediateSync()
         if (outcome.failedIds.isNotEmpty()) {
           refresh()
         } else {
@@ -1808,6 +1442,7 @@ class FilesViewModel internal constructor(
               for (insightId in resolvedInsightIds) {
                 insightRepository.updateStatus(insightId, InsightStatus.SEEN)
               }
+              indexSyncTrigger.requestImmediateSync()
             }
             logcat(LogPriority.INFO) {
               "Batch restore committed: requested=${items.size}, restored=${restored.size}, " +
@@ -1877,9 +1512,6 @@ class FilesViewModel internal constructor(
         else -> "Restored ${restoredIds.size} items"
       }
       showMessage(message)
-      if (restoredIds.isNotEmpty()) {
-        indexSyncTrigger.requestImmediateSync()
-      }
       loadCurrentDirectory()
       loadTrash()
       if (hadInFlightScan || !sources.value.scanned.hasLoadedFromDisk || needsDirectoryOrPartialRescan) {
@@ -2030,7 +1662,7 @@ class FilesViewModel internal constructor(
             selectedPaths = emptySet(),
           )
         }
-        if (pendingScanRefreshOnLensExit.getAndSet(false)) {
+        if (liveObserver.consumePendingScanRefresh()) {
           loadScannedBuckets(forceRefresh = true)
         }
       }
@@ -2044,7 +1676,7 @@ class FilesViewModel internal constructor(
           )
         }
       }
-      syncWatchedDirectory(rearmIfInactive = true)
+      liveObserver.syncWatchedDirectory(rearmIfInactive = true)
     }
     currentDirectoryJob = job
     return job
@@ -2052,7 +1684,7 @@ class FilesViewModel internal constructor(
 
   private fun loadScannedBuckets(forceRefresh: Boolean = false): Job? {
     if (forceRefresh) {
-      pendingScanRefreshOnLensExit.set(false)
+      liveObserver.clearPendingScanRefresh()
     }
     val currentScanned = sources.value.scanned
     if (!forceRefresh) {
@@ -2183,7 +1815,7 @@ class FilesViewModel internal constructor(
         )
       }
       if (_uiState.value.activeLens == FilesLens.TRASH && trashDirExists) {
-        syncWatchedDirectory(rearmIfInactive = true)
+        liveObserver.syncWatchedDirectory(rearmIfInactive = true)
       }
     }
     trashJob = job
@@ -2197,7 +1829,7 @@ class FilesViewModel internal constructor(
   ) {
     val state = buildFolderPickerState(items = items, mode = mode, directory = directory)
     _uiState.update { it.copy(folderPicker = state) }
-    syncWatchedFolderPickerDirectory()
+    liveObserver.syncWatchedFolderPickerDirectory()
   }
 
   private suspend fun buildFolderPickerState(
@@ -2314,8 +1946,6 @@ class FilesViewModel internal constructor(
     val movedPaths: Set<String>,
     val movedDirPrefixes: Set<String>,
   )
-
-  private data class DirectoryWatchTarget(val directory: File, val generation: Long)
 
   private object IdleDocumentIndexer : DocumentIndexer {
     override val progress: StateFlow<IndexProgress> = MutableStateFlow(IndexProgress.Idle)
