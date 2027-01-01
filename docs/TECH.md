@@ -135,11 +135,12 @@ smart dossier labels on supported hardware with zero per-app model weights.
   `UNIQUE_PERIODIC_SYNC` (`ExistingPeriodicWorkPolicy.UPDATE`, `FULL`, `INPUT_ENSURE_OBSERVER = true`),
   and splits `ensureMediaStoreObserverScheduled()` (`KEEP`, `IMMEDIATE`) from
   `rescheduleMediaStoreObserver()` (`APPEND_OR_REPLACE`, `IMMEDIATE`).
-  Embedding quota retries use three isolated unique queues (`UNIQUE_QUOTA_RETRY` for immediate,
-  `UNIQUE_QUOTA_RETRY_FULL` for manual full, and `UNIQUE_QUOTA_RETRY_CONSTRAINED` with
-  charging+idle constraints for periodic runs), chaining self-retries via `APPEND_OR_REPLACE`
-  when only the originating worker is unfinished, keeping any other unfinished retry via `KEEP`,
-  and preserving observer re-arming through `INPUT_ENSURE_OBSERVER`.
+  Embedding quota retries use two isolated unique queues (`UNIQUE_QUOTA_RETRY` for immediate and
+  `UNIQUE_QUOTA_RETRY_FULL` for manual full) with `ExistingWorkPolicy.KEEP` and
+  `INPUT_IS_QUOTA_RETRY = true` on the first unconstrained quota failure; observer-triggered runs
+  re-arm the observer directly on that branch. Constrained periodic runs
+  (`INPUT_REQUIRE_CHARGING_IDLE = true`), repeat quota retries (`INPUT_IS_QUOTA_RETRY = true`), and
+  non-positive retry delays return `Result.retry()` natively.
 - **16 KB page-size alignment** for all native libraries (ObjectBox, ML Kit).
 
 ---

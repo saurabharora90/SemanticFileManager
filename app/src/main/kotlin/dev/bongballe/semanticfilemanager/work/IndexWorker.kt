@@ -21,7 +21,6 @@ import dev.bongballe.libs.model.IndexSyncMode
 import dev.bongballe.semanticfilemanager.R
 import dev.bongballe.semanticfilemanager.notifications.InsightNotificationPublisher
 import dev.bongballe.semanticfilemanager.notifications.NoOpInsightNotificationPublisher
-import java.util.UUID
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
@@ -37,15 +36,7 @@ import logcat.logcat
  * promotes itself lazily to a `dataSync` foreground service only when there is work to index, and
  * re-arms or ensures the MediaStore content observer on completion.
  */
-data class QuotaRetryRequest(
-  val syncMode: IndexSyncMode,
-  val delayMillis: Long,
-  val rescheduleObserver: Boolean,
-  val ensureObserver: Boolean,
-  val notifyOnComplete: Boolean,
-  val requireChargingIdle: Boolean,
-  val originWorkId: UUID,
-)
+data class QuotaRetryRequest(val syncMode: IndexSyncMode, val delayMillis: Long, val notifyOnComplete: Boolean)
 
 class IndexWorker(
   appContext: Context,
@@ -75,6 +66,7 @@ class IndexWorker(
     val shouldEnsureObserver = inputData.getBoolean(INPUT_ENSURE_OBSERVER, false)
     val notifyOnComplete = inputData.getBoolean(INPUT_NOTIFY_ON_COMPLETE, false)
     val requireChargingIdle = inputData.getBoolean(INPUT_REQUIRE_CHARGING_IDLE, false)
+    val isQuotaRetry = inputData.getBoolean(INPUT_IS_QUOTA_RETRY, false)
     val syncMode = inputData.getString(INPUT_SYNC_MODE)
       ?.let { raw -> IndexSyncMode.entries.firstOrNull { it.name == raw } }
       ?: IndexSyncMode.IMMEDIATE
@@ -145,7 +137,7 @@ class IndexWorker(
       throw ce
     } catch (e: EmbeddingQuotaExceededException) {
       val scheduler = onScheduleQuotaRetry
-      if (!isStopped && e.retryDelayMillis > 0L && scheduler != null) {
+      if (!isStopped && !requireChargingIdle && !isQuotaRetry && e.retryDelayMillis > 0L && scheduler != null) {
         logcat(LogPriority.WARN) {
           "IndexWorker scheduling delayed quota retry: retryDelayMs=${e.retryDelayMillis}"
         }
@@ -153,13 +145,12 @@ class IndexWorker(
           QuotaRetryRequest(
             syncMode = syncMode,
             delayMillis = e.retryDelayMillis,
-            rescheduleObserver = shouldRescheduleObserver,
-            ensureObserver = shouldEnsureObserver,
             notifyOnComplete = notifyOnComplete,
-            requireChargingIdle = requireChargingIdle,
-            originWorkId = id,
           ),
         )
+        if (shouldRescheduleObserver) {
+          onRescheduleObserver()
+        }
         return Result.success()
       }
       logcat(LogPriority.WARN) {
@@ -275,6 +266,7 @@ class IndexWorker(
     const val INPUT_ENSURE_OBSERVER = "ensure_observer"
     const val INPUT_NOTIFY_ON_COMPLETE = "notify_on_complete"
     const val INPUT_REQUIRE_CHARGING_IDLE = "require_charging_idle"
+    const val INPUT_IS_QUOTA_RETRY = "is_quota_retry"
     const val INPUT_SYNC_MODE = "sync_mode"
     const val NOTIFICATION_CHANNEL_ID = "semantic_index_sync"
     private const val NOTIFICATION_ID = 1001
