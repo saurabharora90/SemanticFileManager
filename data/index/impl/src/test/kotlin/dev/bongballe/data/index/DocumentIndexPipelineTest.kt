@@ -3,13 +3,16 @@ package dev.bongballe.data.index
 import com.google.common.truth.Truth.assertThat
 import dev.bongballe.data.embedding.DeterministicHashEmbedder
 import dev.bongballe.data.files.DefaultFileStorageRepository
+import dev.bongballe.data.files.FileStorageRepository
 import dev.bongballe.data.files.ImageFingerprint
 import dev.bongballe.data.files.ImageFingerprinter
 import dev.bongballe.data.files.StorageRootProvider
 import dev.bongballe.libs.extract.DefaultDocumentExtractor
 import dev.bongballe.libs.extract.TextChunker
 import dev.bongballe.libs.model.DocumentId
+import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.Dossier
+import dev.bongballe.libs.model.IndexFingerprint
 import dev.bongballe.libs.model.Insight
 import java.io.File
 import kotlinx.coroutines.CancellationException
@@ -1800,5 +1803,47 @@ class DocumentIndexPipelineTest {
     indexer.sync(nowEpochMillis = 6_000L)
     assertThat(store.readFingerprint()?.isComplete).isTrue()
     assertThat(store.getAllInsights().filterIsInstance<Insight.Duplicate>()).isNotEmpty()
+  }
+
+  @Test
+  fun sync_preservesExistingIndexWhenScanThrowsAccessDeniedOnVersionBump(): Unit = runBlocking {
+    val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
+    File(docsDir, "important.txt").writeText("Important contract preserved across unreadable scan.")
+    indexer.sync(nowEpochMillis = 1_000L)
+    assertThat(store.getAllDocumentMetadata()).hasSize(1)
+
+    store.writeFingerprint(
+      IndexFingerprint(
+        indexVersion = DefaultDocumentIndexer.CURRENT_INDEX_VERSION - 1,
+        isComplete = true,
+      ),
+    )
+
+    val failingStorage = object : FileStorageRepository by fileStorage {
+      override suspend fun scanDocuments(excludedRelativeDirs: Set<String>): List<DocumentMetadata> =
+        throw java.nio.file.AccessDeniedException("/storage/emulated/0")
+    }
+    val failingIndexer = DefaultDocumentIndexer(
+      fileStorage = failingStorage,
+      extractor = DefaultDocumentExtractor(Dispatchers.Unconfined),
+      chunker = TextChunker(),
+      embedder = DeterministicHashEmbedder(),
+      store = store,
+      deadlineExtractor = DeadlineExtractor(),
+      duplicateDetector = DuplicateDetector(),
+      dossierClusterer = EmbeddingDossierClusterer(),
+      ioContext = Dispatchers.Unconfined,
+    )
+
+    var caught = false
+    try {
+      failingIndexer.sync(nowEpochMillis = 2_000L)
+    } catch (_: java.nio.file.AccessDeniedException) {
+      caught = true
+    }
+
+    assertThat(caught).isTrue()
+    assertThat(store.getAllDocumentMetadata().map { it.id.relativePath })
+      .containsExactly("Documents/important.txt")
   }
 }

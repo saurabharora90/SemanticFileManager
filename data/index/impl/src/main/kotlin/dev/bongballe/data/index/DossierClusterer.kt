@@ -710,6 +710,7 @@ internal class EmbeddingDossierClusterer(
     val grouped = candidates.groupBy { DossierNamingRules.canonicalDossierLabelKey(it.dossier.name) }
     val consolidated = mutableListOf<ResolvedAutoDossier>()
     val usedKeys = HashSet<String>()
+    val pendingCollisions = mutableListOf<List<ResolvedAutoDossier>>()
     for ((_, group) in grouped) {
       if (group.size == 1) {
         val single = group.single()
@@ -731,8 +732,11 @@ internal class EmbeddingDossierClusterer(
         consolidated.add(kept.single())
         usedKeys.add(DossierNamingRules.canonicalDossierLabelKey(kept.single().dossier.name))
       } else {
-        consolidated.addAll(disambiguateCollisions(kept, docsById, chunkTextsByDoc, corpusDf, totalDocs, usedKeys))
+        pendingCollisions.add(kept)
       }
+    }
+    for (colliding in pendingCollisions) {
+      consolidated.addAll(disambiguateCollisions(colliding, docsById, chunkTextsByDoc, corpusDf, totalDocs, usedKeys))
     }
     return consolidated
   }

@@ -277,6 +277,8 @@ internal constructor(
         existingFingerprint != null && existingFingerprint.requiresDossierRefreshComparedTo(targetFingerprint)
       val needsInsightRefresh =
         existingFingerprint != null && existingFingerprint.requiresInsightRefreshComparedTo(targetFingerprint)
+      val allExclusions = FileStorageRepository.DEFAULT_EXCLUDED_RELATIVE_DIRS + excludedRelativeDirs
+      val scanned = fileStorage.scanDocuments(allExclusions)
       if (cleared) {
         logcat(LogPriority.WARN) {
           "Index fingerprint mismatch, clearing index boxes (preserving dossiers/insights): " +
@@ -287,9 +289,6 @@ internal constructor(
         }
         store.clearIndexForReindex()
       }
-
-      val allExclusions = FileStorageRepository.DEFAULT_EXCLUDED_RELATIVE_DIRS + excludedRelativeDirs
-      val scanned = fileStorage.scanDocuments(allExclusions)
       emitProgress(IndexProgress.Scanning(discoveredCount = scanned.size), onProgress)
       val scannedById = scanned.associateBy { it.id }
       val sizeCounts = scanned.groupingBy { it.sizeBytes }.eachCount()

@@ -12,7 +12,6 @@ import dev.bongballe.libs.model.IndexFingerprint
 import dev.bongballe.libs.model.SearchSuggestionSource
 import java.io.File
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
@@ -393,8 +392,29 @@ class SearchDiscoveryRepositoryTest {
     assertThat(chunkReads).isEqualTo(0)
 
     // Back-to-back burst of 5 updates coalesces into a single trailing read after the debounce window.
+    val addedId = DocumentId("Downloads/debounced.txt")
+    store.upsertDocument(
+      document = IndexedDocument(
+        metadata = DocumentMetadata(
+          id = addedId,
+          displayName = "debounced.txt",
+          type = DocumentType.TEXT,
+          sizeBytes = 32L,
+          lastModifiedEpochMillis = 2_000L,
+          extractionStatus = ExtractionStatus.INDEXED,
+        ),
+        documentVector = null,
+      ),
+      chunks = listOf(
+        IndexedChunk(
+          chunk = DocumentChunk(addedId, pageNumber = 1, chunkIndex = 0, text = "Debounced update content"),
+          vector = null,
+        ),
+      ),
+    )
     repeat(5) { changes.tryEmit(Unit) }
-    delay(450L)
+    val second = withTimeout(5_000L) { emissions.receive() }
+    assertThat(second.searchableDocumentCount).isEqualTo(1)
     assertThat(metadataReads).isEqualTo(2)
     assertThat(dossierReads).isEqualTo(0)
     assertThat(chunkReads).isEqualTo(0)

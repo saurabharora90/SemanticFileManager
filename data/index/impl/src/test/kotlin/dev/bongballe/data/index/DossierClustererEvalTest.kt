@@ -369,6 +369,40 @@ class DossierClustererEvalTest {
     assertThat(result.map { it.name }).containsExactly("Alpha", "Alpha (2)")
   }
 
+  @Test
+  fun disambiguatedCollisionDoesNotClashWithLaterSingletonLlmLabel() {
+    val c1a = indexedDoc("Docs/invoice_1.pdf", unitBasis(256, 0, 0.01f))
+    val c1b = indexedDoc("Docs/invoice_2.pdf", unitBasis(256, 0, -0.01f))
+    val c2a = indexedDoc("Docs/invoice_3.pdf", unitBasis(256, 5, 0.01f))
+    val c2b = indexedDoc("Docs/invoice_4.pdf", unitBasis(256, 5, -0.01f))
+    val s1 = indexedDoc("Docs/vendor_1.pdf", unitBasis(256, 10, 0.01f))
+    val s2 = indexedDoc("Docs/vendor_2.pdf", unitBasis(256, 10, -0.01f))
+
+    val preservedSingleton = Dossier(
+      id = "llm-invoice-acme",
+      name = "Invoice (Acme)",
+      documentIds = listOf(s1.metadata.id, s2.metadata.id),
+      isLlmLabeled = true,
+    )
+
+    val result = clusterer.buildDossiers(
+      documents = listOf(c1a, c1b, c2a, c2b, s1, s2),
+      chunkTextsByDoc = mapOf(
+        c1a.metadata.id to listOf("Invoice billing summary"),
+        c1b.metadata.id to listOf("Invoice billing record"),
+        c2a.metadata.id to listOf("Invoice Acme billing statement"),
+        c2b.metadata.id to listOf("Invoice Acme payment receipt"),
+        s1.metadata.id to listOf("Vendor quarterly ledger"),
+        s2.metadata.id to listOf("Vendor settlement statement"),
+      ),
+      existingDossiers = listOf(preservedSingleton),
+    )
+
+    assertThat(result).hasSize(3)
+    val canonicalNames = result.map { DossierNamingRules.canonicalDossierLabelKey(it.name) }
+    assertThat(canonicalNames).containsNoDuplicates()
+  }
+
   private fun indexedDoc(
     path: String,
     vector: FloatArray?,
