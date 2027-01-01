@@ -12,7 +12,7 @@ import com.google.mlkit.genai.embedding.EmbeddingResult
 import com.google.mlkit.genai.embedding.TaskConfig
 import com.google.mlkit.genai.embedding.TextPart
 import dev.bongballe.libs.base.DispatcherType
-import dev.bongballe.libs.base.LeasedResource
+import dev.bongballe.libs.base.ManagedClientHolder
 import dev.bongballe.libs.base.closeQuietly
 import dev.bongballe.libs.base.qualifier.WithDispatcherType
 import dev.bongballe.libs.base.truncateSurrogateSafe
@@ -22,12 +22,10 @@ import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import dev.zacsweers.metro.binding
 import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.CoroutineContext
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -43,10 +41,10 @@ import logcat.logcat
  * transient `BUSY` responses, and propagates `PER_APP_BATTERY_USE_QUOTA_EXCEEDED` as
  * [EmbeddingQuotaExceededException] so background workers pause instead of spin-retrying.
  *
- * Coordinates model acquisition and teardown with a lock-free [AtomicReference] state machine,
- * single-flight [CompletableDeferred], and [LeasedResource] drain barrier so non-blocking callers
- * (`allowDownload = false`) never stall behind downloads and `close()` waits for in-flight
- * inference coroutines to unwind before releasing native handles.
+ * Coordinates model acquisition, leasing, centralized error eviction, and teardown with
+ * [ManagedClientHolder] so non-blocking callers (`allowDownload = false`) never stall behind
+ * downloads and `close()` waits for in-flight inference coroutines to unwind before releasing
+ * native handles.
  *
  * Returns [EmbedderResolution.Unavailable] from [resolveDescriptor] on permanent incompatibility
  * or [targetDimension] mismatch, and [EmbedderResolution.TransientError] on transient AICore
@@ -73,25 +71,25 @@ class MlKitGenAiEmbedder internal constructor(
     ioContext = ioContext,
   )
 
-  private val state = AtomicReference<ModelState>(ModelState.Empty)
+  private val modelHolder = ManagedClientHolder<LoadedModel, AcquireFailure>(
+    closedMessage = "ML Kit GenAI EmbeddingModel was closed.",
+    downloadingFailure = AcquireFailure.DownloadDeferred,
+    retryFailure = AcquireFailure.Retry,
+    racedCloseFailure = AcquireFailure.TransientError(),
+    shouldRetryFailure = { allowDownload, failure ->
+      allowDownload && failure is AcquireFailure.DownloadDeferred
+    },
+  )
 
   override suspend fun checkStatus(): EmbedderStatus = withContext(ioContext) {
-    val current: ModelState = state.get()
-    when (current) {
-      is ModelState.Ready -> {
-        if (!isLoadedModelDeprecated(current.loaded)) {
-          return@withContext EmbedderStatus.Ready(current.loaded.descriptor)
-        }
-        if (state.compareAndSet(current, ModelState.Empty)) {
-          current.loaded.close()
-        }
+    val currentHandle = modelHolder.currentHandleOrNull()
+    if (currentHandle != null) {
+      if (!isLoadedModelDeprecated(currentHandle)) {
+        return@withContext EmbedderStatus.Ready(currentHandle.value.descriptor)
       }
-      is ModelState.Acquiring -> {
-        if (current.allowDownload) {
-          return@withContext EmbedderStatus.Downloading
-        }
-      }
-      ModelState.Empty -> Unit
+      modelHolder.evict(currentHandle)
+    } else if (modelHolder.isDownloading()) {
+      return@withContext EmbedderStatus.Downloading
     }
 
     var models: List<EmbeddingModel> = emptyList()
@@ -139,57 +137,56 @@ class MlKitGenAiEmbedder internal constructor(
   override suspend fun resolveDescriptor(allowDownload: Boolean): EmbedderResolution =
     withContext(ioContext) {
       when (val outcome = acquireModel(allowDownload = allowDownload)) {
-        is AcquireOutcome.Ready -> EmbedderResolution.Ready(outcome.loaded.descriptor)
-        AcquireOutcome.Unavailable -> EmbedderResolution.Unavailable
-        AcquireOutcome.DownloadDeferred -> EmbedderResolution.TransientError()
-        is AcquireOutcome.TransientError -> EmbedderResolution.TransientError(outcome.cause)
-        is AcquireOutcome.QuotaExceeded -> throw outcome.exception
-        AcquireOutcome.Retry -> EmbedderResolution.TransientError()
+        is ManagedClientHolder.AcquireResult.Ready -> EmbedderResolution.Ready(outcome.handle.value.descriptor)
+        is ManagedClientHolder.AcquireResult.Failed -> when (val failure = outcome.failure) {
+          AcquireFailure.Unavailable -> EmbedderResolution.Unavailable
+          AcquireFailure.DownloadDeferred,
+          AcquireFailure.Retry,
+          -> EmbedderResolution.TransientError()
+          is AcquireFailure.TransientError -> EmbedderResolution.TransientError(failure.cause)
+          is AcquireFailure.QuotaExceeded -> throw failure.exception
+        }
       }
     }
 
   override suspend fun embed(text: String, task: EmbeddingTask, title: String?): FloatArray =
     withContext(ioContext) {
-      val loaded = when (val outcome = acquireModel(allowDownload = true)) {
-        is AcquireOutcome.Ready -> outcome.loaded
-        AcquireOutcome.Unavailable ->
-          error("ML Kit GenAI EmbeddingModel is unavailable on this device.")
-        AcquireOutcome.DownloadDeferred,
-        AcquireOutcome.Retry,
-        -> throw EmbedderTransientException("ML Kit GenAI EmbeddingModel is transiently unavailable.")
-        is AcquireOutcome.TransientError ->
-          throw EmbedderTransientException(
-            "ML Kit GenAI EmbeddingModel is transiently unavailable.",
-            outcome.cause,
-          )
-        is AcquireOutcome.QuotaExceeded -> throw outcome.exception
+      val handle = when (val outcome = acquireModel(allowDownload = true)) {
+        is ManagedClientHolder.AcquireResult.Ready -> outcome.handle
+        is ManagedClientHolder.AcquireResult.Failed -> when (val failure = outcome.failure) {
+          AcquireFailure.Unavailable ->
+            error("ML Kit GenAI EmbeddingModel is unavailable on this device.")
+          AcquireFailure.DownloadDeferred,
+          AcquireFailure.Retry,
+          -> throw EmbedderTransientException("ML Kit GenAI EmbeddingModel is transiently unavailable.")
+          is AcquireFailure.TransientError ->
+            throw EmbedderTransientException(
+              "ML Kit GenAI EmbeddingModel is transiently unavailable.",
+              failure.cause,
+            )
+          is AcquireFailure.QuotaExceeded -> throw failure.exception
+        }
       }
       val taskConfig = task.toTaskConfig(title)
       val result = try {
-        loaded.lease.withLease(
+        modelHolder.use(
+          handle = handle,
           onClosed = { ce ->
             throw EmbedderTransientException("ML Kit GenAI EmbeddingModel was closed during inference.", ce)
           },
-        ) { handle ->
+          shouldEvict = { error ->
+            error is RemoteException || (error is IllegalStateException && isPermanentInCauseChain(error))
+          },
+        ) { loaded ->
           embedWithBudgetAndRetry(
-            model = handle.model,
+            model = loaded.model,
             rawText = text,
             taskConfig = taskConfig,
             outputDimension = loaded.requestedOutputDimension,
           )
         }
       } catch (e: RemoteException) {
-        evictLoadedModel(loaded)
         throw EmbedderTransientException("Android AICore connection interrupted.", e)
-      } catch (e: IllegalStateException) {
-        val isPermanent =
-          generateSequence<Throwable>(e) { it.cause }.any {
-            it is GenAiException && isPermanentErrorCode(it.errorCode)
-          }
-        if (isPermanent) {
-          evictLoadedModel(loaded)
-        }
-        throw e
       }
       val normalized = VectorMath.l2Normalize(result.embedding.vector)
       if (normalized.all { it == 0f } && normalized.isNotEmpty()) {
@@ -199,27 +196,18 @@ class MlKitGenAiEmbedder internal constructor(
     }
 
   override fun close() {
-    val previous: ModelState = state.getAndSet(ModelState.Empty)
-    when (previous) {
-      is ModelState.Ready -> previous.loaded.close()
-      is ModelState.Acquiring,
-      ModelState.Empty,
-      -> Unit
-    }
+    modelHolder.close()
   }
 
-  private fun evictLoadedModel(loaded: LoadedModel) {
-    val current = state.get()
-    if (current is ModelState.Ready && current.loaded === loaded) {
-      if (state.compareAndSet(current, ModelState.Empty)) {
-        loaded.close()
-      }
+  private fun isPermanentInCauseChain(error: Throwable): Boolean =
+    generateSequence<Throwable>(error) { it.cause }.any {
+      it is GenAiException && isPermanentErrorCode(it.errorCode)
     }
-  }
 
   private class ModelClosedDuringCheckException : RuntimeException()
 
-  private suspend fun isLoadedModelDeprecated(loaded: LoadedModel): Boolean {
+  private suspend fun isLoadedModelDeprecated(handle: ManagedClientHolder.Handle<LoadedModel>): Boolean {
+    val loaded = handle.value
     val nowNanos = System.nanoTime()
     val previousNanos = loaded.lastDeprecationCheckNanos.get()
     if (nowNanos - previousNanos < deprecationCheckInterval.inWholeNanoseconds) {
@@ -229,8 +217,12 @@ class MlKitGenAiEmbedder internal constructor(
       return false
     }
     return try {
-      loaded.lease.withLease(onClosed = { throw ModelClosedDuringCheckException() }) { handle ->
-        handle.model.isDeprecated()
+      modelHolder.use(
+        handle = handle,
+        onClosed = { throw ModelClosedDuringCheckException() },
+        shouldEvict = { it is RemoteException },
+      ) { current ->
+        current.model.isDeprecated()
       }
     } catch (_: ModelClosedDuringCheckException) {
       true
@@ -239,7 +231,6 @@ class MlKitGenAiEmbedder internal constructor(
       throw ce
     } catch (e: RemoteException) {
       logcat(LogPriority.WARN) { "ML Kit deprecation check RemoteException: ${e.asLog()}" }
-      evictLoadedModel(loaded)
       true
     } catch (e: GenAiException) {
       logcat(LogPriority.WARN) { "ML Kit deprecation check failed: ${e.asLog()}" }
@@ -247,130 +238,49 @@ class MlKitGenAiEmbedder internal constructor(
     }
   }
 
-  private class CloseableEmbeddingModel(val model: EmbeddingModel) : AutoCloseable {
+  private class LoadedModel(
+    val model: EmbeddingModel,
+    val descriptor: EmbedderDescriptor,
+    val requestedOutputDimension: Int?,
+  ) : AutoCloseable {
+    val lastDeprecationCheckNanos = AtomicLong(System.nanoTime())
+
     override fun close() {
       model.close()
     }
   }
 
-  private class LoadedModel(
-    val model: EmbeddingModel,
-    val descriptor: EmbedderDescriptor,
-    val requestedOutputDimension: Int?,
-  ) {
-    val lastDeprecationCheckNanos = AtomicLong(System.nanoTime())
-    val lease = LeasedResource(
-      resource = CloseableEmbeddingModel(model),
-      closedMessage = "ML Kit GenAI EmbeddingModel was closed.",
-    )
-
-    fun close() {
-      lease.close()
-    }
+  private sealed interface AcquireFailure {
+    data object Unavailable : AcquireFailure
+    data object DownloadDeferred : AcquireFailure
+    data class TransientError(val cause: Throwable? = null) : AcquireFailure
+    data class QuotaExceeded(val exception: EmbeddingQuotaExceededException) : AcquireFailure
+    data object Retry : AcquireFailure
   }
 
-  private sealed interface AcquireOutcome {
-    data class Ready(val loaded: LoadedModel) : AcquireOutcome
-    data object Unavailable : AcquireOutcome
-    data object DownloadDeferred : AcquireOutcome
-    data class TransientError(val cause: Throwable? = null) : AcquireOutcome
-    data class QuotaExceeded(val exception: EmbeddingQuotaExceededException) : AcquireOutcome
-    data object Retry : AcquireOutcome
-  }
-
-  private sealed interface ModelState {
-    data object Empty : ModelState
-    data class Acquiring(val allowDownload: Boolean, val deferred: CompletableDeferred<AcquireOutcome>) : ModelState
-    data class Ready(val loaded: LoadedModel) : ModelState
-  }
-
-  private suspend fun acquireModel(allowDownload: Boolean): AcquireOutcome {
-    while (true) {
-      val current: ModelState = state.get()
-      when (current) {
-        is ModelState.Ready -> {
-          if (!isLoadedModelDeprecated(current.loaded)) {
-            return AcquireOutcome.Ready(current.loaded)
-          }
-          if (state.compareAndSet(current, ModelState.Empty)) {
-            current.loaded.close()
-          }
-        }
-        is ModelState.Acquiring -> {
-          if (!allowDownload && current.allowDownload) {
-            return AcquireOutcome.DownloadDeferred
-          }
-          val outcome = current.deferred.await()
-          val shouldRetry =
-            outcome is AcquireOutcome.Retry || (outcome is AcquireOutcome.DownloadDeferred && allowDownload)
-          if (!shouldRetry) {
-            return outcome
-          }
-        }
-        ModelState.Empty -> {
-          val acquiring = ModelState.Acquiring(
-            allowDownload = allowDownload,
-            deferred = CompletableDeferred(),
-          )
-          if (state.compareAndSet(ModelState.Empty, acquiring)) {
-            return runAcquisition(acquiring, allowDownload)
-          }
-        }
-      }
-    }
-  }
-
-  private suspend fun runAcquisition(
-    acquiring: ModelState.Acquiring,
+  private suspend fun acquireModel(
     allowDownload: Boolean,
-  ): AcquireOutcome {
-    var published = false
-    try {
-      val outcome = acquireReadyModel(allowDownload = allowDownload)
-      if (outcome is AcquireOutcome.Ready) {
-        return if (state.compareAndSet(acquiring, ModelState.Ready(outcome.loaded))) {
-          published = true
-          acquiring.deferred.complete(outcome)
-          outcome
-        } else {
-          // close() raced while acquiring; release the handle immediately and report transient error.
-          outcome.loaded.close()
-          val raced = AcquireOutcome.TransientError()
-          published = true
-          acquiring.deferred.complete(raced)
-          raced
-        }
-      }
-      state.compareAndSet(acquiring, ModelState.Empty)
-      published = true
-      acquiring.deferred.complete(outcome)
-      return outcome
-    } catch (ce: CancellationException) {
-      state.compareAndSet(acquiring, ModelState.Empty)
-      published = true
-      acquiring.deferred.complete(AcquireOutcome.Retry)
-      throw ce
-    } finally {
-      if (!published) {
-        state.compareAndSet(acquiring, ModelState.Empty)
-        acquiring.deferred.complete(AcquireOutcome.Retry)
-      }
-    }
-  }
+  ): ManagedClientHolder.AcquireResult<LoadedModel, AcquireFailure> = modelHolder.acquire(
+    allowDownload = allowDownload,
+    isStale = ::isLoadedModelDeprecated,
+    factory = ::acquireReadyModel,
+  )
 
   @Suppress("TooGenericExceptionCaught")
-  private suspend fun acquireReadyModel(allowDownload: Boolean): AcquireOutcome {
+  private suspend fun acquireReadyModel(
+    allowDownload: Boolean,
+  ): ManagedClientHolder.FactoryResult<LoadedModel, AcquireFailure> {
     var models: List<EmbeddingModel> = emptyList()
     var selected: EmbeddingModel? = null
     var retained = false
     return try {
       models = modelsProvider()
       selected = selectPreferredModel(models)
-      val model = selected ?: return AcquireOutcome.Unavailable
+      val model = selected ?: return ManagedClientHolder.FactoryResult.Failed(AcquireFailure.Unavailable)
 
-      val statusOutcome = ensureModelStatusReady(model, allowDownload)
-      if (statusOutcome != null) {
-        return statusOutcome
+      val statusFailure = ensureModelStatusReady(model, allowDownload)
+      if (statusFailure != null) {
+        return ManagedClientHolder.FactoryResult.Failed(statusFailure)
       }
 
       val supportedDimensions = model.getMetadata()?.supportedOutputDimensions.orEmpty()
@@ -382,7 +292,7 @@ class MlKitGenAiEmbedder internal constructor(
           "ML Kit GenAI embedding dimension mismatch (expected=$targetDimension, actual=$actualDimension); " +
             "using keyword-only mode."
         }
-        return AcquireOutcome.Unavailable
+        return ManagedClientHolder.FactoryResult.Failed(AcquireFailure.Unavailable)
       }
       val modelSignature = model.getModelSignature()
       logcat(LogPriority.INFO) {
@@ -395,24 +305,26 @@ class MlKitGenAiEmbedder internal constructor(
         requestedOutputDimension = requestedDim,
       )
       retained = true
-      AcquireOutcome.Ready(loaded)
+      ManagedClientHolder.FactoryResult.Ready(loaded)
     } catch (ce: CancellationException) {
       throw ce
     } catch (qe: EmbeddingQuotaExceededException) {
-      AcquireOutcome.QuotaExceeded(qe)
+      ManagedClientHolder.FactoryResult.Failed(AcquireFailure.QuotaExceeded(qe))
     } catch (e: GenAiException) {
       logcat(LogPriority.WARN) {
         "ML Kit GenAI model acquisition failed (errorCode=${e.errorCode}): ${e.asLog()}"
       }
       val translated = translateGenAiException(e)
-      when {
-        translated is EmbeddingQuotaExceededException -> AcquireOutcome.QuotaExceeded(translated)
-        isPermanentErrorCode(e.errorCode) -> AcquireOutcome.Unavailable
-        else -> AcquireOutcome.TransientError(translated)
-      }
+      ManagedClientHolder.FactoryResult.Failed(
+        when {
+          translated is EmbeddingQuotaExceededException -> AcquireFailure.QuotaExceeded(translated)
+          isPermanentErrorCode(e.errorCode) -> AcquireFailure.Unavailable
+          else -> AcquireFailure.TransientError(translated)
+        },
+      )
     } catch (t: Throwable) {
       logcat(LogPriority.WARN) { "ML Kit GenAI embedding transiently unavailable: ${t.asLog()}" }
-      AcquireOutcome.TransientError(t)
+      ManagedClientHolder.FactoryResult.Failed(AcquireFailure.TransientError(t))
     } finally {
       for (candidate in models) {
         if (!retained || candidate !== selected) {
@@ -425,7 +337,7 @@ class MlKitGenAiEmbedder internal constructor(
   private suspend fun ensureModelStatusReady(
     model: EmbeddingModel,
     allowDownload: Boolean,
-  ): AcquireOutcome? {
+  ): AcquireFailure? {
     val initialStatus = model.checkStatus()
     return when (initialStatus) {
       FeatureStatus.AVAILABLE -> {
@@ -441,7 +353,7 @@ class MlKitGenAiEmbedder internal constructor(
             "Skipping ML Kit GenAI model download on non-blocking call (${model.getModelSignature()}), " +
               "status=$initialStatus"
           }
-          AcquireOutcome.DownloadDeferred
+          AcquireFailure.DownloadDeferred
         } else {
           logcat(LogPriority.INFO) {
             "Downloading ML Kit GenAI model (${model.getModelSignature()}), status=$initialStatus"
@@ -460,13 +372,13 @@ class MlKitGenAiEmbedder internal constructor(
         logcat(LogPriority.WARN) {
           "ML Kit GenAI model ${model.getModelSignature()} permanently unavailable: status=$initialStatus"
         }
-        AcquireOutcome.Unavailable
+        AcquireFailure.Unavailable
       }
       else -> {
         logcat(LogPriority.WARN) {
           "ML Kit GenAI model ${model.getModelSignature()} not ready: status=$initialStatus"
         }
-        AcquireOutcome.TransientError()
+        AcquireFailure.TransientError()
       }
     }
   }
