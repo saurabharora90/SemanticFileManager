@@ -160,15 +160,23 @@ class SettingsViewModel internal constructor(
       )
     }
     prepareLocalModelJob = viewModelScope.launch {
+      var updated = false
       val availability = try {
-        appScope.async {
+        val resolved = appScope.async {
           documentAskRepository.prepareModel()
         }.await()
+        _uiState.update {
+          it.copy(
+            isPreparingLocalModel = false,
+            localModel = formatLocalModelSummary(resolved),
+          )
+        }
+        updated = true
+        resolved
       } finally {
-        _uiState.update { it.copy(isPreparingLocalModel = false) }
-      }
-      _uiState.update {
-        it.copy(localModel = formatLocalModelSummary(availability))
+        if (!updated) {
+          _uiState.update { it.copy(isPreparingLocalModel = false) }
+        }
       }
       when (availability) {
         is LlmAvailability.Ready -> showMessage("Gemini Nano is ready")
