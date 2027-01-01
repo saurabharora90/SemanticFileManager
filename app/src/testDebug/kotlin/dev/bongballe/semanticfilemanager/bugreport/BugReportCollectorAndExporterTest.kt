@@ -2,8 +2,8 @@ package dev.bongballe.semanticfilemanager.bugreport
 
 import android.content.Intent
 import com.google.common.truth.Truth.assertThat
-import dev.bongballe.libs.base.AppConfig
 import dev.bongballe.libs.model.IndexProgress
+import dev.bongballe.libs.testing.fakes.FakeAppConfig
 import java.io.File
 import java.io.IOException
 import java.time.Instant
@@ -425,7 +425,6 @@ class BugReportCollectorAndExporterTest {
       files[fileName] = bytes
     }
   }
-
   @Test
   fun installOnAppStartup_registersLoggerWhenDebugToolsEnabledOnly(): Unit = runBlocking {
     val context = RuntimeEnvironment.getApplication()
@@ -487,13 +486,4 @@ class BugReportCollectorAndExporterTest {
       LogcatLogger.loggers.clear()
     }
   }
-
-  private data class FakeAppConfig(
-    override val isDebug: Boolean,
-    override val isDebugToolsEnabled: Boolean = isDebug,
-    override val applicationId: String,
-    override val buildType: String,
-    override val versionName: String,
-    override val versionCode: Int,
-  ) : AppConfig
 }

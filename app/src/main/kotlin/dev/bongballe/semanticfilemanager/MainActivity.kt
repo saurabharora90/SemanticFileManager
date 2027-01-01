@@ -130,7 +130,11 @@ class MainActivity(
   @OptIn(ExperimentalMaterial3Api::class)
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    pendingDeepLink = InsightDeepLinkCodec.fromIntent(intent)
+    pendingDeepLink = if (savedInstanceState == null) {
+      InsightDeepLinkCodec.fromIntent(intent)
+    } else {
+      null
+    }
     enableEdgeToEdge(
       statusBarStyle = SystemBarStyle.light(
         scrim = android.graphics.Color.TRANSPARENT,
@@ -148,7 +152,6 @@ class MainActivity(
       var hasAllFilesAccess by remember { mutableStateOf(Environment.isExternalStorageManager()) }
       var hasNotificationPermission by remember { mutableStateOf(hasNotificationRuntimePermission(context)) }
       var notificationsEnabled by remember { mutableStateOf(areNotificationsEnabled(context)) }
-      var resumeTick by remember { mutableIntStateOf(0) }
       val currentRouteRef = remember { AtomicReference<String?>(null) }
       val currentRouteProvider = remember(currentRouteRef) { { currentRouteRef.get() } }
       val userPreferences by userPreferencesRepository.preferences.collectAsStateWithLifecycle(initialValue = null)
@@ -191,12 +194,19 @@ class MainActivity(
         }
         hasNotificationPermission = hasNotificationRuntimePermission(context)
         notificationsEnabled = areNotificationsEnabled(context)
-        resumeTick++
         if (resumeSyncGate.shouldScheduleSyncOnResume(hasAllFilesAccess = granted)) {
           logcat(LogPriority.INFO) { "Scheduling immediate, periodic, and MediaStore observer sync" }
           workScheduler.enqueueImmediateSync()
           workScheduler.schedulePeriodicSync()
           workScheduler.ensureMediaStoreObserverScheduled()
+        }
+        if (granted) {
+          val currentProgress = documentIndexer.progress.value
+          if (currentProgress is IndexProgress.Idle || currentProgress is IndexProgress.Completed) {
+            lifecycleScope.launch {
+              dossierLabelEnricher.enrichAutoDossiers()
+            }
+          }
         }
       }
 
@@ -217,7 +227,7 @@ class MainActivity(
       }
 
       if (hasAllFilesAccess) {
-        LaunchedEffect(resumeTick) {
+        LaunchedEffect(Unit) {
           documentIndexer.progress.collectLatest { progress ->
             if (progress is IndexProgress.Idle || progress is IndexProgress.Completed) {
               dossierLabelEnricher.enrichAutoDossiers()
@@ -556,10 +566,19 @@ private fun hasNotificationRuntimePermission(context: Context): Boolean =
     ) == PackageManager.PERMISSION_GRANTED
 
 private fun openAllFilesAccessSettings(context: Context) {
-  val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+  val appIntent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
     data = "package:${context.packageName}".toUri()
   }
-  context.startActivity(intent)
+  try {
+    context.startActivity(appIntent)
+  } catch (_: ActivityNotFoundException) {
+    val allFilesIntent = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+    try {
+      context.startActivity(allFilesIntent)
+    } catch (_: ActivityNotFoundException) {
+      openAppDetailsSettings(context, source = "all_files_access")
+    }
+  }
 }
 
 private fun openNotificationSettings(context: Context) {
@@ -569,9 +588,17 @@ private fun openNotificationSettings(context: Context) {
   try {
     context.startActivity(notificationIntent)
   } catch (_: ActivityNotFoundException) {
-    val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-      data = "package:${context.packageName}".toUri()
-    }
+    openAppDetailsSettings(context, source = "notifications")
+  }
+}
+
+private fun openAppDetailsSettings(context: Context, source: String) {
+  val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+    data = "package:${context.packageName}".toUri()
+  }
+  try {
     context.startActivity(fallback)
+  } catch (e: ActivityNotFoundException) {
+    logcat("MainActivity", LogPriority.WARN) { "No settings screen available for $source: ${e.message}" }
   }
 }

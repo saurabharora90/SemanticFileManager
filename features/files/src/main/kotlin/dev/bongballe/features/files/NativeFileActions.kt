@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.core.content.FileProvider
+import dev.bongballe.libs.base.isInsideTrashDirectory
 import java.io.File
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.withContext
@@ -28,6 +29,10 @@ suspend fun shareFileNatively(
   ioContext: CoroutineContext,
 ): Boolean {
   val prepared = withContext(ioContext) {
+    if (isInsideTrashDirectory(file)) {
+      logcat(LOG_TAG, LogPriority.WARN) { "Refused to share trashed file natively: name=${file.name}" }
+      return@withContext null
+    }
     val uri = try {
       FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
     } catch (e: IllegalArgumentException) {
@@ -63,6 +68,10 @@ suspend fun shareFilesNatively(
     val uris = ArrayList<Uri>(files.size)
     val mimeTypes = HashSet<String>()
     for (file in files) {
+      if (isInsideTrashDirectory(file)) {
+        logcat(LOG_TAG, LogPriority.WARN) { "Refused to multi-share trashed file natively: name=${file.name}" }
+        return@withContext null
+      }
       val uri = try {
         FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
       } catch (e: IllegalArgumentException) {

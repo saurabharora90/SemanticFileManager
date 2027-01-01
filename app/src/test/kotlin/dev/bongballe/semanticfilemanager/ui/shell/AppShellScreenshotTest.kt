@@ -17,6 +17,8 @@ import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.github.takahirom.roborazzi.captureRoboImage
 import dev.bongballe.libs.design.SfmNestedScaffold
+import dev.bongballe.libs.design.SfmTopBar
+import dev.bongballe.libs.design.SfmTopBarDefaults
 import dev.bongballe.libs.screenshot.BongBalleRoborazziRule
 import dev.bongballe.libs.theme.SemanticFileManagerTheme
 import dev.bongballe.semanticfilemanager.navigation.TopLevelTab
@@ -54,7 +56,14 @@ class AppShellScreenshotTest {
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                   verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                  TopLevelHeader(title = "Now", onOpenSettings = onOpenSettings)
+                  SfmTopBar(
+                    title = { SfmTopBarDefaults.Title("Now") },
+                    actions = {
+                      SfmTopBarDefaults.ActionPill {
+                        SfmTopBarDefaults.SettingsButton(onClick = onOpenSettings)
+                      }
+                    },
+                  )
                   Surface(
                     shape = MaterialTheme.shapes.extraLarge,
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -175,7 +184,14 @@ class AppShellScreenshotTest {
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                   verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                  TopLevelHeader(title = "Now", onOpenSettings = onOpenSettings)
+                  SfmTopBar(
+                    title = { SfmTopBarDefaults.Title("Now") },
+                    actions = {
+                      SfmTopBarDefaults.ActionPill {
+                        SfmTopBarDefaults.SettingsButton(onClick = onOpenSettings)
+                      }
+                    },
+                  )
                   Surface(
                     shape = MaterialTheme.shapes.extraLarge,
                     color = MaterialTheme.colorScheme.surfaceContainerLow,

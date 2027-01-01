@@ -1,8 +1,7 @@
 package dev.bongballe.semanticfilemanager.navigation
 
+import androidx.compose.runtime.saveable.SaverScope
 import com.google.common.truth.Truth.assertThat
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import org.junit.Test
 
 class AppNavigationStateTest {
@@ -58,22 +57,23 @@ class AppNavigationStateTest {
   }
 
   @Test
-  fun snapshotRoundTrip_restoresSelectedTabAndStacks() {
+  fun saverRoundTrip_restoresSelectedTabAndStacksIncludingCleanupFocus() {
+    val saver = AppNavigationState.saver(TopLevelTab.Now)
     val original = AppNavigationState(startTab = TopLevelTab.Now)
+    original.openCleanup(focusInsightId = "dup:abc")
     original.selectTab(TopLevelTab.Files)
     original.navigate(AppRoute.Settings)
 
-    val encoded = Json.encodeToString(original.snapshot())
-    val decoded = Json.decodeFromString<AppNavigationSnapshot>(encoded)
-    val restored = AppNavigationState(
-      startTab = TopLevelTab.Now,
-      initialSelectedTab = decoded.selectedTab,
-      initialNowStack = decoded.nowStack,
-      initialFilesStack = decoded.filesStack,
-    )
+    val saved = with(saver) { SaverScope { true }.save(original) }
+    assertThat(saved).isNotNull()
+    val restored = saver.restore(checkNotNull(saved))
+    assertThat(restored).isNotNull()
+    requireNotNull(restored)
 
     assertThat(restored.selectedTab).isEqualTo(TopLevelTab.Files)
-    assertThat(restored.backStackFor(TopLevelTab.Now)).containsExactly(AppRoute.Now)
+    assertThat(restored.backStackFor(TopLevelTab.Now))
+      .containsExactly(AppRoute.Now, AppRoute.Cleanup(focusInsightId = "dup:abc"))
+      .inOrder()
     assertThat(restored.backStackFor(TopLevelTab.Files)).containsExactly(AppRoute.Files, AppRoute.Settings).inOrder()
   }
 

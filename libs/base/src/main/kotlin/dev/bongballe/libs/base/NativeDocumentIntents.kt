@@ -10,6 +10,7 @@ import android.provider.CalendarContract
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import java.io.File
+import java.io.IOException
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeParseException
@@ -22,6 +23,23 @@ import logcat.logcat
 
 private const val LOG_TAG = "NativeDocumentIntents"
 private const val GENERIC_BINARY_MIME = "application/octet-stream"
+private const val TRASH_DIRECTORY_NAME = ".semantic_file_manager_trash"
+
+fun isInsideTrashDirectory(file: File): Boolean {
+  val resolved = try {
+    file.canonicalFile
+  } catch (_: IOException) {
+    file.absoluteFile
+  }
+  var current: File? = resolved
+  while (current != null) {
+    if (current.name == TRASH_DIRECTORY_NAME) {
+      return true
+    }
+    current = current.parentFile
+  }
+  return false
+}
 
 suspend fun openFileNatively(
   context: Context,
@@ -29,6 +47,10 @@ suspend fun openFileNatively(
   ioContext: CoroutineContext,
 ): Boolean {
   val prepared = withContext(ioContext) {
+    if (isInsideTrashDirectory(file)) {
+      logcat(LOG_TAG, LogPriority.WARN) { "Refused to open trashed file natively: name=${file.name}" }
+      return@withContext null
+    }
     val uri = try {
       FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
     } catch (e: IllegalArgumentException) {

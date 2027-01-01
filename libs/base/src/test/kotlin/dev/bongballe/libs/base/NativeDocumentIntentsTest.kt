@@ -9,8 +9,11 @@ import android.provider.CalendarContract
 import androidx.core.net.toUri
 import com.google.common.truth.Truth.assertThat
 import java.io.File
+import java.nio.file.Files
 import java.time.LocalDate
 import java.time.ZoneOffset
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -86,5 +89,40 @@ class NativeDocumentIntentsTest {
 
     val invalid = buildAddToCalendarIntent(title = "Bad", dueDateIso = "not-a-date", zoneId = ZoneOffset.UTC)
     assertThat(invalid).isNull()
+  }
+
+  @Test
+  fun isInsideTrashDirectory_checksCanonicalSegmentsAndBlocksOpenFileNatively(): Unit = runBlocking {
+    val root = Files.createTempDirectory("sfm_intents_test").toFile()
+    try {
+      val trashDir = File(root, ".semantic_file_manager_trash").apply { mkdirs() }
+      val directTrashFile = File(trashDir, "secret.pdf").apply { writeText("trash") }
+      val nestedTrashFile = File(trashDir, "nested/sub/doc.txt").apply {
+        parentFile?.mkdirs()
+        writeText("nested")
+      }
+      val traversalTrashFile = File(root, "Download/../.semantic_file_manager_trash/secret.pdf")
+      val lookalikeDir = File(root, "notes_.semantic_file_manager_trash_backup").apply { mkdirs() }
+      val lookalikeFile = File(lookalikeDir, "ok.pdf").apply { writeText("safe") }
+      val normalFile = File(root, "Download/report.pdf").apply {
+        parentFile?.mkdirs()
+        writeText("safe")
+      }
+
+      assertThat(isInsideTrashDirectory(directTrashFile)).isTrue()
+      assertThat(isInsideTrashDirectory(nestedTrashFile)).isTrue()
+      assertThat(isInsideTrashDirectory(traversalTrashFile)).isTrue()
+      assertThat(isInsideTrashDirectory(lookalikeFile)).isFalse()
+      assertThat(isInsideTrashDirectory(normalFile)).isFalse()
+
+      val opened = openFileNatively(
+        context = RuntimeEnvironment.getApplication(),
+        file = directTrashFile,
+        ioContext = Dispatchers.Unconfined,
+      )
+      assertThat(opened).isFalse()
+    } finally {
+      root.deleteRecursively()
+    }
   }
 }

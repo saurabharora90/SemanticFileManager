@@ -48,6 +48,7 @@ class IndexWorker(
   private val permissionChecker: () -> Boolean = { Environment.isExternalStorageManager() },
   private val clockMillis: () -> Long = { System.currentTimeMillis() },
   private val isAppInForeground: () -> Boolean = { false },
+  private val onScheduleQuotaRetry: (suspend (IndexSyncMode, Long, Boolean, Boolean, Boolean) -> Unit)? = null,
 ) : CoroutineWorker(appContext, workerParams) {
 
   override suspend fun doWork(): Result {
@@ -131,6 +132,20 @@ class IndexWorker(
       logcat(LogPriority.INFO) { "IndexWorker cancelled: id=$id" }
       throw ce
     } catch (e: EmbeddingQuotaExceededException) {
+      val scheduler = onScheduleQuotaRetry
+      if (!isStopped && e.retryDelayMillis > 0L && scheduler != null) {
+        logcat(LogPriority.WARN) {
+          "IndexWorker scheduling delayed quota retry: retryDelayMs=${e.retryDelayMillis}"
+        }
+        scheduler(
+          syncMode,
+          e.retryDelayMillis,
+          shouldRescheduleObserver,
+          shouldEnsureObserver,
+          notifyOnComplete,
+        )
+        return Result.success()
+      }
       logcat(LogPriority.WARN) {
         "IndexWorker retrying after embedding quota exceeded: retryDelayMs=${e.retryDelayMillis}"
       }
@@ -192,6 +207,9 @@ class IndexWorker(
   } catch (e: IllegalStateException) {
     // Allowed when foreground service start is restricted by OS background launch rules.
     logcat(LogPriority.WARN) { "Foreground service promotion unavailable: ${e.asLog()}" }
+    false
+  } catch (e: SecurityException) {
+    logcat(LogPriority.WARN) { "Foreground service promotion denied: ${e.asLog()}" }
     false
   }
 

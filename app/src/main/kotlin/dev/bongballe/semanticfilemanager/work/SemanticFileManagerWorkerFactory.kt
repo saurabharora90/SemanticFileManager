@@ -45,6 +45,7 @@ class SemanticFileManagerWorkerFactory(
           onEnsureObserver = { workScheduler.ensureMediaStoreObserverScheduledNow() },
           notificationPublisher = notificationPublisher,
           isAppInForeground = { appLifecycleMonitor.state.value == AppLifecycleState.FOREGROUND },
+          onScheduleQuotaRetry = workScheduler::scheduleQuotaRetryNow,
         )
       }
       else -> {
