@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -36,6 +37,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -58,6 +60,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -66,6 +69,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -95,6 +99,7 @@ internal fun DossiersLensContent(
   sharedTransitionScope: SharedTransitionScope? = null,
   animatedVisibilityScope: AnimatedVisibilityScope? = null,
   returningDossierId: String? = null,
+  onMergeClick: () -> Unit = {},
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
@@ -184,6 +189,21 @@ internal fun DossiersLensContent(
         }
       }
     } else {
+      if (dossiers.size >= 2) {
+        item(key = "dossiers_header", contentType = "section_header") {
+          SectionHeaderRow(
+            title = "${dossiers.size} collections",
+            modifier = Modifier.animateItem(
+              fadeInSpec = fadeSpec,
+              placementSpec = placementSpec,
+              fadeOutSpec = fadeSpec,
+            ),
+            trailingContent = {
+              DossiersMergePillButton(onClick = onMergeClick)
+            },
+          )
+        }
+      }
       val featured = dossiers.first()
       item(key = "featured:${featured.id}", contentType = "featured_dossier") {
         FeaturedDossierCard(
@@ -256,6 +276,39 @@ internal fun DossiersLensContent(
           }
         }
       }
+    }
+  }
+}
+
+@Composable
+private fun DossiersMergePillButton(
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val colors = MaterialTheme.colorScheme
+  val typography = MaterialTheme.typography
+  Surface(
+    onClick = onClick,
+    modifier = modifier,
+    shape = CircleShape,
+    color = colors.surfaceContainerHigh,
+    contentColor = colors.onSurface,
+  ) {
+    Row(
+      modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+      Icon(
+        painter = painterResource(id = R.drawable.ic_files_merge),
+        contentDescription = null,
+        modifier = Modifier.size(14.dp),
+      )
+      Text(
+        text = "Merge",
+        style = typography.labelMediumEmphasized,
+        maxLines = 1,
+      )
     }
   }
 }
@@ -563,6 +616,8 @@ internal fun DossierDetailContent(
   modifier: Modifier = Modifier,
   onOpenFile: (FileEntryItem) -> Unit = {},
   onBadgeClick: (FileEntryItem) -> Unit = {},
+  canMerge: Boolean = false,
+  onMergeClick: () -> Unit = {},
   sharedTransitionScope: SharedTransitionScope? = null,
   animatedVisibilityScope: AnimatedVisibilityScope? = null,
 ) {
@@ -616,9 +671,11 @@ internal fun DossierDetailContent(
       } else {
         DossierDetailTopBar(
           isPinned = dossier.isPinned,
+          canMerge = canMerge,
           onBack = onBack,
           onTogglePin = onTogglePin,
           onRenameClick = onRenameClick,
+          onMergeClick = onMergeClick,
         )
       }
     }
@@ -727,9 +784,11 @@ internal fun DossierDetailContent(
 @Composable
 private fun DossierDetailTopBar(
   isPinned: Boolean,
+  canMerge: Boolean,
   onBack: () -> Unit,
   onTogglePin: () -> Unit,
   onRenameClick: () -> Unit,
+  onMergeClick: () -> Unit,
 ) {
   val colors = MaterialTheme.colorScheme
   val motion = MaterialTheme.motionScheme
@@ -782,6 +841,15 @@ private fun DossierDetailTopBar(
               onRenameClick()
             },
           )
+          if (canMerge) {
+            DropdownMenuItem(
+              text = { Text("Merge collections") },
+              onClick = {
+                menuExpanded = false
+                onMergeClick()
+              },
+            )
+          }
         }
       }
     },
@@ -1038,4 +1106,198 @@ internal fun RenameDossierDialog(
       TextButton(onClick = onDismiss) { Text("Cancel") }
     },
   )
+}
+
+@Composable
+internal fun MergeDossiersSheetContent(
+  dossiers: List<DossierCardUiModel>,
+  mergeState: MergeDossiersState,
+  onToggleDossier: (String) -> Unit,
+  onTargetNameChange: (String) -> Unit,
+  onConfirm: () -> Unit,
+  onDismiss: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val colors = MaterialTheme.colorScheme
+  val typography = MaterialTheme.typography
+  val orderedDossiers = remember(dossiers, mergeState.anchorDossierId) {
+    val anchorId = mergeState.anchorDossierId
+    if (anchorId == null) {
+      dossiers
+    } else {
+      val anchor = dossiers.firstOrNull { it.id == anchorId }
+      if (anchor == null) dossiers else listOf(anchor) + dossiers.filterNot { it.id == anchorId }
+    }
+  }
+  val selectedSet = remember(mergeState.selectedIds) { mergeState.selectedIds.toSet() }
+  val selectedDossiers = remember(orderedDossiers, selectedSet) {
+    orderedDossiers.filter { it.id in selectedSet }
+  }
+  val mergedFileCount = remember(selectedDossiers) {
+    computeMergedFileCount(selectedDossiers)
+  }
+  val fileLabel = if (mergedFileCount == 1) "1 file" else "$mergedFileCount files"
+  val subtitle = if (selectedDossiers.size < 2) {
+    "Select at least 2 collections. Files stay in their folders."
+  } else {
+    "Combining ${selectedDossiers.size} collections · $fileLabel"
+  }
+  val canConfirm = selectedDossiers.size >= 2 && mergeState.targetName.trim().isNotEmpty()
+
+  Column(
+    modifier = modifier
+      .fillMaxWidth()
+      .padding(horizontal = 20.dp)
+      .padding(bottom = 24.dp),
+    verticalArrangement = Arrangement.spacedBy(12.dp),
+  ) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+      Text(text = "Merge collections", style = typography.headlineSmallEmphasized)
+      Text(
+        text = subtitle,
+        style = typography.bodySmall,
+        color = colors.onSurfaceVariant,
+      )
+    }
+
+    LazyColumn(
+      modifier = Modifier
+        .fillMaxWidth()
+        .weight(1f, fill = false)
+        .heightIn(max = 260.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      items(
+        items = orderedDossiers,
+        key = { it.id },
+        contentType = { "merge_dossier_row" },
+      ) { dossier ->
+        MergeDossierSelectableRow(
+          dossier = dossier,
+          isSelected = dossier.id in selectedSet,
+          onToggle = { onToggleDossier(dossier.id) },
+        )
+      }
+    }
+
+    HorizontalDivider(color = colors.outlineVariant)
+
+    OutlinedTextField(
+      value = mergeState.targetName,
+      onValueChange = onTargetNameChange,
+      singleLine = true,
+      label = { Text("Merged collection name") },
+      modifier = Modifier.fillMaxWidth(),
+    )
+
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
+    ) {
+      TextButton(onClick = onDismiss) { Text("Cancel") }
+      SfmPrimaryButton(
+        onClick = onConfirm,
+        enabled = canConfirm,
+      ) {
+        Text(
+          text = if (selectedDossiers.size >= 2) "Merge (${selectedDossiers.size})" else "Merge",
+          style = typography.labelLargeEmphasized,
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun MergeDossierSelectableRow(
+  dossier: DossierCardUiModel,
+  isSelected: Boolean,
+  onToggle: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val colors = MaterialTheme.colorScheme
+  val typography = MaterialTheme.typography
+  val motion = MaterialTheme.motionScheme
+  val shape = MaterialTheme.shapes.large
+  val containerColor = rememberLazyAnimatedColor(
+    targetValue = if (isSelected) colors.primaryContainer else colors.surfaceContainerHigh,
+    animationSpec = motion.fastEffectsSpec(),
+  )
+  val contentColor = rememberLazyAnimatedColor(
+    targetValue = if (isSelected) colors.onPrimaryContainer else colors.onSurface,
+    animationSpec = motion.fastEffectsSpec(),
+  )
+  val subtitleColor = rememberLazyAnimatedColor(
+    targetValue = if (isSelected) colors.onPrimaryContainer.copy(alpha = 0.8f) else colors.onSurfaceVariant,
+    animationSpec = motion.fastEffectsSpec(),
+  )
+  val sourceText = remember(dossier.sourceLabels) { dossier.sourceLabels.take(2).joinToString(" · ") }
+  val countText = if (dossier.fileCount == 1) "1 file" else "${dossier.fileCount} files"
+
+  Surface(
+    modifier = modifier
+      .fillMaxWidth()
+      .clip(shape),
+    shape = shape,
+    border = if (isSelected) BorderStroke(1.dp, colors.primary) else null,
+    color = Color.Transparent,
+    contentColor = contentColor.value,
+  ) {
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .drawBehind { drawRect(color = containerColor.value) }
+        .toggleable(
+          value = isSelected,
+          role = Role.Checkbox,
+          onValueChange = { onToggle() },
+        )
+        .padding(horizontal = 14.dp, vertical = 12.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      SelectionCheckIndicator(
+        isSelected = isSelected,
+        contentDescription = null,
+      )
+      Column(
+        modifier = Modifier.weight(1f),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+      ) {
+        Text(
+          text = dossier.name,
+          style = typography.titleSmallEmphasized,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        if (sourceText.isNotEmpty()) {
+          Text(
+            text = sourceText,
+            style = typography.bodySmall,
+            color = subtitleColor.value,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+      }
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        if (dossier.isPinned) {
+          Icon(
+            painter = painterResource(id = R.drawable.ic_files_pin_filled),
+            contentDescription = "Pinned",
+            modifier = Modifier.size(16.dp),
+          )
+        }
+        Text(
+          text = countText,
+          style = typography.bodySmall,
+          color = subtitleColor.value,
+          maxLines = 1,
+        )
+      }
+    }
+  }
 }

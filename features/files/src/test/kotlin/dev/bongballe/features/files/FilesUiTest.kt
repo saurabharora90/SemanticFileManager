@@ -307,6 +307,95 @@ class FilesUiTest {
   }
 
   @Test
+  fun filesContent_mergePillOpensSheetTogglesSelectionValidatesNameAndConfirms() {
+    var confirmedIds: List<String>? = null
+    var confirmedName: String? = null
+    val fullState = sampleFilesUiState(activeLens = FilesLens.DOSSIERS)
+    val stateHolder = TestFilesStateHolder(fullState.copy(dossiers = fullState.dossiers.take(1)))
+
+    composeTestRule.setContentWithTheme {
+      TestFilesHost(
+        stateOverride = stateHolder,
+        onMergeConfirm = { ids, name ->
+          confirmedIds = ids
+          confirmedName = name
+        },
+      )
+    }
+
+    composeTestRule.onNodeWithText("Merge").assertDoesNotExist()
+
+    composeTestRule.runOnUiThread {
+      stateHolder.value = fullState
+      Snapshot.sendApplyNotifications()
+    }
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithText("4 collections").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Merge").assertIsDisplayed().performClick()
+    composeTestRule.waitForIdle()
+
+    val mergeButtonMatcher = hasText("Merge") and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button)
+    composeTestRule.onNodeWithText("Merge collections").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Select at least 2 collections. Files stay in their folders.").assertIsDisplayed()
+    composeTestRule.onNode(mergeButtonMatcher).assertIsNotEnabled()
+
+    composeTestRule.onNode(hasText("Apartment") and isToggleable()).performClick()
+    composeTestRule.onNode(hasText("2026 Taxes") and isToggleable()).performClick()
+    composeTestRule.onNodeWithText("Combining 2 collections · 11 files").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Merge (2)").assertIsEnabled()
+
+    // Deselecting drops back below 2 and disables confirm.
+    composeTestRule.onNode(hasText("2026 Taxes") and isToggleable()).performClick()
+    composeTestRule.onNode(mergeButtonMatcher).assertIsNotEnabled()
+    composeTestRule.onNode(hasText("2026 Taxes") and isToggleable()).performClick()
+
+    // Blank name disables confirm; non-blank name enables and submits.
+    composeTestRule.onNode(hasSetTextAction()).performTextClearance()
+    composeTestRule.onNodeWithText("Merge (2)").assertIsNotEnabled()
+    composeTestRule.onNode(hasSetTextAction()).performTextInput("Home & Taxes")
+    composeTestRule.onNodeWithText("Merge (2)").assertIsEnabled().performClick()
+    composeTestRule.waitForIdle()
+
+    assertThat(confirmedIds).containsExactly("dos-apt", "dos-tax").inOrder()
+    assertThat(confirmedName).isEqualTo("Home & Taxes")
+  }
+
+  @Test
+  fun filesContent_dossierDetailOverflowShowsMergeOnlyWhenMultipleDossiersAndAnchorsActive() {
+    val fullState = sampleFilesUiState(activeLens = FilesLens.DOSSIERS, activeDossierId = "dos-tax")
+    val singleDossier = fullState.dossiers.first { it.id == "dos-tax" }
+    val stateHolder = TestFilesStateHolder(fullState.copy(dossiers = listOf(singleDossier)))
+
+    composeTestRule.setContentWithTheme {
+      TestFilesHost(stateOverride = stateHolder)
+    }
+
+    composeTestRule.onNodeWithContentDescription("Collection options").performClick()
+    composeTestRule.onNodeWithText("Rename collection").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Merge collections").assertDoesNotExist()
+
+    // Dismiss dropdown before updating state.
+    composeTestRule.onNodeWithText("Rename collection").performClick()
+    composeTestRule.runOnUiThread {
+      stateHolder.value = fullState
+      Snapshot.sendApplyNotifications()
+    }
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithContentDescription("Collection options").performClick()
+    composeTestRule.onNodeWithText("Merge collections").assertIsDisplayed().performClick()
+    composeTestRule.waitForIdle()
+
+    val anchorRow = composeTestRule.onNode(hasText("2026 Taxes") and isToggleable())
+    val otherRow = composeTestRule.onNode(hasText("Apartment") and isToggleable())
+    anchorRow.assertIsOn()
+    otherRow.assertIsOff()
+    assertThat(anchorRow.getBoundsInRoot().top.value).isLessThan(otherRow.getBoundsInRoot().top.value)
+    composeTestRule.onNode(hasSetTextAction() and hasText("2026 Taxes")).assertIsDisplayed()
+  }
+
+  @Test
   fun filesContent_dossierDetailHidesFilterRowWhenOnlyOneTypeAndOneSource() {
     val singleTypeFiles = sampleFiles().filter { it.name.endsWith(".pdf") }
     val singleDossier = DossierCardUiModel(
@@ -1582,6 +1671,7 @@ class FilesUiTest {
     onBadgeClick: (FileEntryItem) -> Unit = {},
     onSheetInsightClick: (FileEntryItem) -> Unit = {},
     onReviewReclaimable: (String?) -> Unit = {},
+    onMergeConfirm: (List<String>, String) -> Unit = { _, _ -> },
   ) {
     val internalHolder = remember { TestFilesStateHolder(initialState) }
     var state by (stateOverride ?: internalHolder).backing
@@ -1696,6 +1786,45 @@ class FilesUiTest {
       onAddToDossierDismiss = {},
       onRenameDossierConfirm = { _, _ -> },
       onRenameDossierDismiss = {},
+      onOpenMergeDossiers = { anchorId ->
+        val anchor = anchorId?.let { id -> state.dossiers.firstOrNull { it.id == id } }
+        state = state.copy(
+          mergeDossiers = MergeDossiersState(
+            anchorDossierId = anchor?.id,
+            selectedIds = anchor?.let { listOf(it.id) }.orEmpty(),
+            targetName = anchor?.name.orEmpty(),
+          ),
+        )
+      },
+      onMergeDossierToggle = { dossierId ->
+        state.mergeDossiers?.let { merge ->
+          val nextSelected = if (dossierId in merge.selectedIds) {
+            merge.selectedIds - dossierId
+          } else {
+            merge.selectedIds + dossierId
+          }
+          val nextName = if (!merge.hasEditedName) {
+            nextSelected.firstOrNull()?.let { id -> state.dossiers.firstOrNull { it.id == id }?.name }.orEmpty()
+          } else {
+            merge.targetName
+          }
+          state = state.copy(
+            mergeDossiers = merge.copy(selectedIds = nextSelected, targetName = nextName),
+          )
+        }
+      },
+      onMergeDossiersNameChange = { name ->
+        state.mergeDossiers?.let { merge ->
+          state = state.copy(mergeDossiers = merge.copy(targetName = name, hasEditedName = true))
+        }
+      },
+      onMergeDossiersConfirm = {
+        state.mergeDossiers?.let { merge ->
+          onMergeConfirm(merge.selectedIds, merge.targetName)
+          state = state.copy(mergeDossiers = null)
+        }
+      },
+      onMergeDossiersDismiss = { state = state.copy(mergeDossiers = null) },
       onPickerNavigateUp = {},
       onPickerOpenFolder = {},
       onPickerConfirm = {},
