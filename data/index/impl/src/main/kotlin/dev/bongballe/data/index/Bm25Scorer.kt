@@ -114,7 +114,6 @@ internal object Bm25Scorer {
       val cp = text.codePointAt(i)
       when {
         isCjkCodePoint(cp) -> {
-          val runStart = i
           val offsets = mutableListOf<Int>()
           while (i < n) {
             val nextCp = text.codePointAt(i)
@@ -129,9 +128,6 @@ internal object Bm25Scorer {
             if (j + 1 < count) {
               consumer(text.substring(offsets[j], offsets[j + 2]))
             }
-          }
-          if (count == 0 && i > runStart) {
-            consumer(text.substring(runStart, i))
           }
         }
         Character.isLetterOrDigit(cp) -> {
@@ -166,21 +162,21 @@ internal object Bm25Scorer {
             if (text.codePointCount(segStart, i) < MIN_TOKEN_LENGTH) {
               hasShortSegment = true
             }
-            if (hasShortSegment && i - start >= MIN_TOKEN_LENGTH) {
+            if (hasShortSegment && text.codePointCount(start, i) >= MIN_TOKEN_LENGTH) {
               consumer(text.substring(start, i).lowercase(Locale.ROOT))
             }
             var s = start
             var p = start
             while (p <= i) {
               if (p == i || text[p] == '-') {
-                if (p - s >= MIN_TOKEN_LENGTH) {
+                if (text.codePointCount(s, p) >= MIN_TOKEN_LENGTH) {
                   consumer(text.substring(s, p).lowercase(Locale.ROOT))
                 }
                 s = p + 1
               }
               p++
             }
-          } else if (i - start >= MIN_TOKEN_LENGTH) {
+          } else if (text.codePointCount(start, i) >= MIN_TOKEN_LENGTH) {
             consumer(text.substring(start, i).lowercase(Locale.ROOT))
           }
         }

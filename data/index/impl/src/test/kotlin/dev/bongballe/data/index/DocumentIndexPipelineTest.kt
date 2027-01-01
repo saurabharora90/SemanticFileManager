@@ -1846,4 +1846,99 @@ class DocumentIndexPipelineTest {
     assertThat(store.getAllDocumentMetadata().map { it.id.relativePath })
       .containsExactly("Documents/important.txt")
   }
+
+  @Test
+  fun sync_preservesNewAndReplacesModifiedDeadlinesAcrossMidLoopQuotaInterruption(): Unit = runBlocking {
+    val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
+    val existingFile = File(docsDir, "a_existing_deadline.txt").apply {
+      writeText("Lease agreement. Payment due 2027-06-15.")
+      setLastModified(1_000L)
+    }
+    val unchangedFile = File(docsDir, "b_unchanged_deadline.txt").apply {
+      writeText("Renewal notice. Due date 2027-09-01.")
+      setLastModified(1_000L)
+    }
+    val baseNow = java.time.Instant.parse("2027-01-01T00:00:00Z").toEpochMilli()
+    indexer.sync(nowEpochMillis = baseNow)
+
+    val existingDeadline = store.getAllInsights()
+      .filterIsInstance<Insight.Deadline>()
+      .first { it.documentIds == listOf(DocumentId("Documents/a_existing_deadline.txt")) }
+    val unchangedDeadline = store.getAllInsights()
+      .filterIsInstance<Insight.Deadline>()
+      .first { it.documentIds == listOf(DocumentId("Documents/b_unchanged_deadline.txt")) }
+    assertThat(existingDeadline.dueDateIso).isEqualTo("2027-06-15")
+    assertThat(unchangedDeadline.dueDateIso).isEqualTo("2027-09-01")
+    store.updateInsightStatus(unchangedDeadline.id, dev.bongballe.libs.model.InsightStatus.SEEN)
+    store.markInsightNotified(unchangedDeadline.id, notifiedAtEpochMillis = 42_000L)
+
+    // Modify existingFile (replacing its deadline), update unchangedFile (keeping its deadline),
+    // add a new deadline doc, and add a trailing doc that triggers quota exceeded on first embed.
+    existingFile.writeText("Amended lease agreement. Payment due 2027-07-20. Extra clause.")
+    existingFile.setLastModified(2_000L)
+    unchangedFile.writeText("Updated renewal notice text. Due date 2027-09-01. Additional line.")
+    unchangedFile.setLastModified(2_000L)
+    File(docsDir, "c_new_deadline.txt").apply {
+      writeText("Insurance policy invoice. Payment due 2027-08-10.")
+      setLastModified(2_000L)
+    }
+    File(docsDir, "zzz_quota_trigger.txt").apply {
+      writeText("QUOTA_TRIGGER document that exhausts AICore quota mid-batch.")
+      setLastModified(2_000L)
+    }
+
+    var shouldThrowQuota = true
+    val baseEmbedder = DeterministicHashEmbedder()
+    val flakyEmbedder = object : dev.bongballe.data.embedding.TextEmbedder by baseEmbedder {
+      override suspend fun embed(
+        text: String,
+        task: dev.bongballe.data.embedding.EmbeddingTask,
+        title: String?,
+      ): FloatArray {
+        if (shouldThrowQuota && "QUOTA_TRIGGER" in text) {
+          shouldThrowQuota = false
+          throw dev.bongballe.data.embedding.EmbeddingQuotaExceededException(
+            "Quota hit",
+            retryDelayMillis = 60_000L,
+          )
+        }
+        return baseEmbedder.embed(text, task, title)
+      }
+    }
+    val quotaIndexer = DefaultDocumentIndexer(
+      fileStorage = fileStorage,
+      extractor = DefaultDocumentExtractor(Dispatchers.Unconfined),
+      chunker = TextChunker(),
+      embedder = flakyEmbedder,
+      store = store,
+      deadlineExtractor = DeadlineExtractor(),
+      duplicateDetector = DuplicateDetector(),
+      dossierClusterer = EmbeddingDossierClusterer(),
+      ioContext = Dispatchers.Unconfined,
+    )
+
+    var caughtQuota = false
+    try {
+      quotaIndexer.sync(nowEpochMillis = baseNow + 10_000L)
+    } catch (_: dev.bongballe.data.embedding.EmbeddingQuotaExceededException) {
+      caughtQuota = true
+    }
+    assertThat(caughtQuota).isTrue()
+    assertThat(store.readFingerprint()?.isComplete).isFalse()
+    assertThat(store.getDocument(DocumentId("Documents/a_existing_deadline.txt"))?.metadata?.extractionStatus)
+      .isEqualTo(dev.bongballe.libs.model.ExtractionStatus.INDEXED)
+    assertThat(store.getDocument(DocumentId("Documents/c_new_deadline.txt"))?.metadata?.extractionStatus)
+      .isEqualTo(dev.bongballe.libs.model.ExtractionStatus.INDEXED)
+
+    // Resume sync after quota window; previously indexed docs are skipped from toProcess,
+    // so deadlines must already have been persisted atomically with each document upsert.
+    quotaIndexer.sync(nowEpochMillis = baseNow + 70_000L)
+    assertThat(store.readFingerprint()?.isComplete).isTrue()
+
+    val finalDeadlines = store.getAllInsights().filterIsInstance<Insight.Deadline>()
+    assertThat(finalDeadlines.map { it.dueDateIso }).containsExactly("2027-07-20", "2027-08-10", "2027-09-01")
+    val preserved = finalDeadlines.first { it.dueDateIso == "2027-09-01" }
+    assertThat(preserved.status).isEqualTo(dev.bongballe.libs.model.InsightStatus.SEEN)
+    assertThat(preserved.notifiedAtEpochMillis).isEqualTo(42_000L)
+  }
 }

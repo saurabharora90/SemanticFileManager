@@ -21,11 +21,11 @@ import dev.zacsweers.metro.ContributesBinding
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import dev.zacsweers.metro.binding
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.CoroutineContext
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
-import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -218,13 +218,12 @@ class MlKitGenAiEmbedder internal constructor(
   }
 
   private fun shouldCheckDeprecation(loaded: LoadedModel): Boolean {
-    val now = TimeSource.Monotonic.markNow()
-    val previous = loaded.lastDeprecationCheck.get()
-    if (previous != null && previous.elapsedNow() < deprecationCheckInterval) {
+    val nowNanos = System.nanoTime()
+    val previousNanos = loaded.lastDeprecationCheckNanos.get()
+    if (nowNanos - previousNanos < deprecationCheckInterval.inWholeNanoseconds) {
       return false
     }
-    loaded.lastDeprecationCheck.set(now)
-    return true
+    return loaded.lastDeprecationCheckNanos.compareAndSet(previousNanos, nowNanos)
   }
 
   private class ModelClosedDuringCheckException : RuntimeException()
@@ -250,7 +249,7 @@ class MlKitGenAiEmbedder internal constructor(
     val descriptor: EmbedderDescriptor,
     val requestedOutputDimension: Int?,
   ) {
-    val lastDeprecationCheck = AtomicReference<TimeSource.Monotonic.ValueTimeMark?>(TimeSource.Monotonic.markNow())
+    val lastDeprecationCheckNanos = AtomicLong(System.nanoTime())
     val lease = LeasedResource(
       resource = CloseableEmbeddingModel(model),
       closedMessage = "ML Kit GenAI EmbeddingModel was closed.",

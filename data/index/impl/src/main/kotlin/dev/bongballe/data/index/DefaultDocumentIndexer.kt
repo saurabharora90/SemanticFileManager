@@ -381,7 +381,6 @@ internal constructor(
 
       var processed = 0
       var ocrUnavailableInPass = false
-      val newDeadlinesByDoc = mutableMapOf<DocumentId, List<Insight.Deadline>>()
       val isFullMediaPass = syncMode == IndexSyncMode.FULL
       if (toProcess.isNotEmpty()) {
         emitProgress(
@@ -395,7 +394,7 @@ internal constructor(
 
         for (candidate in toProcess) {
           coroutineContext.ensureActive()
-          val deadlines = indexSingleDocument(
+          indexSingleDocument(
             candidate = candidate,
             nowEpochMillis = nowEpochMillis,
             syncMode = syncMode,
@@ -405,9 +404,6 @@ internal constructor(
             skipImageOcr = ocrUnavailableInPass,
             onOcrUnavailable = { ocrUnavailableInPass = true },
           )
-          if (deadlines != null) {
-            newDeadlinesByDoc[candidate.id] = deadlines
-          }
           processed++
           emitProgress(
             IndexProgress.Indexing(
@@ -425,7 +421,6 @@ internal constructor(
       val counts = refreshInsightsAndDossiers(
         nowEpochMillis = nowEpochMillis,
         removedIds = removedIds.toSet(),
-        reindexedDeadlines = newDeadlinesByDoc,
       )
 
       coroutineContext.ensureActive()
@@ -581,7 +576,7 @@ internal constructor(
     hasSizeCollision: Boolean,
     skipImageOcr: Boolean,
     onOcrUnavailable: () -> Unit,
-  ): List<Insight.Deadline>? {
+  ) {
     if ((syncMode == IndexSyncMode.IMMEDIATE && isDeferredCameraImage(candidate)) ||
       (ocrEnabled && skipImageOcr && candidate.type == DocumentType.IMAGE)
     ) {
@@ -592,8 +587,9 @@ internal constructor(
           extractedNumbers = emptySet(),
         ),
         chunks = emptyList(),
+        deadlines = emptyList(),
       )
-      return emptyList()
+      return
     }
 
     val sha256 = if (shouldHashForDuplicateDetection(candidate, hasSizeCollision)) {
@@ -604,7 +600,7 @@ internal constructor(
 
     if (candidate.type == DocumentType.OTHER) {
       persistMetadataOnly(candidate, sha256, ExtractionStatus.METADATA_ONLY)
-      return emptyList()
+      return
     }
 
     val file = fileStorage.resolveFile(candidate.id)
@@ -616,7 +612,7 @@ internal constructor(
 
     if (!ocrEnabled && candidate.type == DocumentType.IMAGE) {
       persistMetadataOnly(candidate, sha256, ExtractionStatus.METADATA_ONLY, imageFingerprint)
-      return emptyList()
+      return
     }
 
     val pageCount = try {
@@ -633,14 +629,14 @@ internal constructor(
         "Persisting FAILED status after encrypted PDF SecurityException: ${candidate.id.relativePath}: ${e.asLog()}"
       }
       persistMetadataOnly(candidate, sha256, ExtractionStatus.FAILED, imageFingerprint)
-      return emptyList()
+      return
     } catch (e: IOException) {
       logcat(LogPriority.WARN) {
         "Persisting FAILED status after pageCount IOException (${candidate.type}): " +
           "${candidate.id.relativePath}: ${e.asLog()}"
       }
       persistMetadataOnly(candidate, sha256, ExtractionStatus.FAILED, imageFingerprint)
-      return emptyList()
+      return
     }
 
     val indexedChunks = mutableListOf<IndexedChunk>()
@@ -672,7 +668,7 @@ internal constructor(
             "Deferring doc as PENDING after OCR unavailable (script=${e.scriptName}): ${candidate.id.relativePath}"
           }
           persistMetadataOnly(candidate, sha256, ExtractionStatus.PENDING, imageFingerprint)
-          return emptyList()
+          return
         } catch (e: UnsupportedOperationException) {
           logcat(LogPriority.WARN) {
             "Unsupported type for extractPages (${candidate.type}): ${candidate.id.relativePath} " +
@@ -685,14 +681,14 @@ internal constructor(
               "${candidate.id.relativePath} pages=$batchStart..$batchEnd: ${e.asLog()}"
           }
           persistMetadataOnly(candidate, sha256, ExtractionStatus.FAILED, imageFingerprint)
-          return emptyList()
+          return
         } catch (e: IOException) {
           logcat(LogPriority.WARN) {
             "Persisting FAILED status after extractPages IOException (${candidate.type}): " +
               "${candidate.id.relativePath} pages=$batchStart..$batchEnd: ${e.asLog()}"
           }
           persistMetadataOnly(candidate, sha256, ExtractionStatus.FAILED, imageFingerprint)
-          return emptyList()
+          return
         }
 
         if (batchPages.isNotEmpty()) {
@@ -765,12 +761,12 @@ internal constructor(
         extractedNumbers = extractedNumbers,
       ),
       chunks = indexedChunks,
+      deadlines = deadlines.distinctBy { it.id },
     )
     logcat(LogPriority.DEBUG) {
       "Indexed doc: ${candidate.displayName}, type=${candidate.type}, " +
         "pages=$pageCount, chunks=${indexedChunks.size}, deadlines=${deadlines.size}"
     }
-    return deadlines.distinctBy { it.id }
   }
 
   private suspend fun computeSha256OrNull(id: DocumentId): String? =
@@ -808,6 +804,7 @@ internal constructor(
         extractedNumbers = emptySet(),
       ),
       chunks = emptyList(),
+      deadlines = emptyList(),
     )
   }
 
@@ -829,12 +826,10 @@ internal constructor(
   private fun refreshInsightsAndDossiers(
     nowEpochMillis: Long,
     removedIds: Set<DocumentId>,
-    reindexedDeadlines: Map<DocumentId, List<Insight.Deadline>>,
   ): Pair<Int, Int> {
     val today = Instant.ofEpochMilli(nowEpochMillis).atZone(zoneIdProvider()).toLocalDate()
     val allDocs = store.getAllDocuments()
     val activeDocIds = allDocs.map { it.metadata.id }.toSet()
-    val rawFreshDeadlines = reindexedDeadlines.values.flatten().distinctBy { it.id }
 
     // Compute CPU-heavy duplicate groups and stale docs outside the write transaction.
     val duplicateGroups = duplicateDetector.detect(allDocs)
@@ -854,18 +849,9 @@ internal constructor(
           docId != null &&
             docId in activeDocIds &&
             docId !in removedIds &&
-            docId !in reindexedDeadlines &&
             isFutureOrTodayDeadline(deadline.dueDateIso, today)
         }
       retainedDeadlineCount = retainedDeadlines.size
-      val freshDeadlines = rawFreshDeadlines.map { fresh ->
-        val prev = existingById[fresh.id]
-        if (prev != null) {
-          fresh.copy(status = prev.status, notifiedAtEpochMillis = prev.notifiedAtEpochMillis)
-        } else {
-          fresh
-        }
-      }
       val duplicateInsights = duplicateGroups.map { group ->
         val id = duplicateInsightId(group)
         val prev = existingById[id]
@@ -915,7 +901,6 @@ internal constructor(
       }
       buildList {
         addAll(retainedDeadlines)
-        addAll(freshDeadlines)
         addAll(duplicateInsights)
         if (savingsInsight != null) add(savingsInsight)
       }.distinctBy { it.id }
@@ -940,9 +925,8 @@ internal constructor(
     }
     logcat(LogPriority.INFO) {
       "Refreshed insights and dossiers: docs=${allDocs.size}, clusterable=${clusterableDocs.size}, " +
-        "retainedDeadlines=$retainedDeadlineCount, freshDeadlines=${rawFreshDeadlines.size}, " +
-        "duplicateGroups=${duplicateGroups.size}, reclaimableBytes=$totalReclaimable, " +
-        "dossiers=${finalDossiers.size}"
+        "retainedDeadlines=$retainedDeadlineCount, duplicateGroups=${duplicateGroups.size}, " +
+        "reclaimableBytes=$totalReclaimable, dossiers=${finalDossiers.size}"
     }
     return countDeferredDocuments(allDocs.map { it.metadata })
   }

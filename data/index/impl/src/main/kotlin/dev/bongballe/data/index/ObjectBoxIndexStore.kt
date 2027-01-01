@@ -130,7 +130,11 @@ internal class ObjectBoxIndexStore private constructor(
       query.findUnique()?.let(::toIndexedDocument)
     }
 
-  override fun upsertDocument(document: IndexedDocument, chunks: List<IndexedChunk>) {
+  override fun upsertDocument(
+    document: IndexedDocument,
+    chunks: List<IndexedChunk>,
+    deadlines: List<Insight.Deadline>?,
+  ) {
     chunks.forEach { indexed ->
       val vec = indexed.vector
       require(vec == null || vec.size == HNSW_VECTOR_DIMENSIONS) {
@@ -188,7 +192,46 @@ internal class ObjectBoxIndexStore private constructor(
           chunkVectorBox.put(vectorEntities)
         }
       }
+      if (deadlines != null) {
+        replaceDocumentDeadlinesInTx(document.metadata.id, deadlines)
+      }
     }
+  }
+
+  private fun replaceDocumentDeadlinesInTx(docId: DocumentId, deadlines: List<Insight.Deadline>) {
+    val allEntities = insightBox.all
+    if (deadlines.isEmpty() && allEntities.isEmpty()) return
+    val existingForDoc = mutableListOf<Pair<InsightEntity, Insight.Deadline>>()
+    val existingByInsightId = HashMap<String, Pair<InsightEntity, Insight>>(allEntities.size)
+    for (entity in allEntities) {
+      val decoded = json.decodeFromString(Insight.serializer(), entity.json)
+      existingByInsightId[entity.insightId] = entity to decoded
+      if (decoded is Insight.Deadline && decoded.documentIds.firstOrNull() == docId) {
+        existingForDoc.add(entity to decoded)
+      }
+    }
+    if (deadlines.isEmpty() && existingForDoc.isEmpty()) return
+
+    val nextById = deadlines.distinctBy { it.id }.associateBy { it.id }
+    val toRemove = existingForDoc.filter { (_, d) -> d.id !in nextById }.map { (e, _) -> e }
+    val toPut = mutableListOf<InsightEntity>()
+    for ((id, fresh) in nextById) {
+      val existingPair = existingByInsightId[id.value]
+      val merged = if (existingPair != null) {
+        fresh.copy(
+          status = existingPair.second.status,
+          notifiedAtEpochMillis = existingPair.second.notifiedAtEpochMillis,
+        )
+      } else {
+        fresh
+      }
+      val encoded = json.encodeToString(Insight.serializer(), merged)
+      if (existingPair == null || existingPair.first.json != encoded) {
+        toPut.add(InsightEntity(id = existingPair?.first?.id ?: 0L, insightId = id.value, json = encoded))
+      }
+    }
+    if (toRemove.isNotEmpty()) insightBox.remove(toRemove)
+    if (toPut.isNotEmpty()) insightBox.put(toPut)
   }
 
   override fun updateDocumentSha256(id: DocumentId, sha256: String) {
