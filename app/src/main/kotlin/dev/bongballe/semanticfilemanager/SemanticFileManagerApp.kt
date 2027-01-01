@@ -51,7 +51,7 @@ class SemanticFileManagerApp :
       }
       .components {
         add(FilePreviewKeyer())
-        add(FileThumbnailFetcher.Factory(ioDispatcher, diskWriteScope = appGraph.appScope()))
+        add(FileThumbnailFetcher.Factory(ioDispatcher))
       }
       .crossfade(true)
       .build()

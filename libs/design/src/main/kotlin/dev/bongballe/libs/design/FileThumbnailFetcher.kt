@@ -37,11 +37,7 @@ import kotlin.coroutines.coroutineContext
 import kotlin.math.roundToInt
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.channels.BufferOverflow
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import logcat.LogPriority
 import logcat.asLog
@@ -81,7 +77,6 @@ class FileThumbnailFetcher(
   internal val renderContext: CoroutineContext,
   private val diskIoContext: CoroutineContext,
   private val diskCache: DiskCache? = null,
-  private val enqueueDiskWrite: ((DiskCache, String, String, Bitmap) -> Unit)? = null,
   private val failedKeysCache: LruCache<String, Boolean>? = null,
 ) : Fetcher {
 
@@ -151,14 +146,10 @@ class FileThumbnailFetcher(
 
     var diskWriteMs = 0L
     if (useDiskCache && options.diskCachePolicy.writeEnabled) {
-      if (enqueueDiskWrite != null) {
-        enqueueDiskWrite.invoke(cache, diskKey, request.file.name, bitmap)
-      } else {
-        diskWriteMs = withContext(diskIoContext) {
-          val writeStart = TimeSource.Monotonic.markNow()
-          writeBitmapToDiskCache(cache, diskKey, request.file.name, bitmap)
-          writeStart.elapsedNow().inWholeMilliseconds
-        }
+      diskWriteMs = withContext(diskIoContext) {
+        val writeStart = TimeSource.Monotonic.markNow()
+        writeBitmapToDiskCache(cache, diskKey, request.file.name, bitmap)
+        writeStart.elapsedNow().inWholeMilliseconds
       }
     }
 
@@ -183,47 +174,14 @@ class FileThumbnailFetcher(
     null
   }
 
-  private data class PendingDiskWrite(
-    val cache: DiskCache,
-    val diskKey: String,
-    val fileName: String,
-    val bitmap: Bitmap,
-  )
-
-  class Factory(private val ioDispatcher: CoroutineDispatcher, private val diskWriteScope: CoroutineScope? = null) :
-    Fetcher.Factory<FilePreviewRequest> {
+  class Factory(private val ioDispatcher: CoroutineDispatcher) : Fetcher.Factory<FilePreviewRequest> {
     private val generalRenderContext: CoroutineContext =
       ioDispatcher.limitedParallelism(MAX_CONCURRENT_GENERAL_RENDERS)
     private val pdfRenderContext: CoroutineContext =
       ioDispatcher.limitedParallelism(MAX_CONCURRENT_PDF_RENDERS)
     private val videoRenderContext: CoroutineContext =
       ioDispatcher.limitedParallelism(MAX_CONCURRENT_VIDEO_RENDERS)
-    private val diskWriteContext: CoroutineContext =
-      ioDispatcher.limitedParallelism(MAX_CONCURRENT_DISK_WRITES)
     private val failedKeysCache = LruCache<String, Boolean>(NEGATIVE_CACHE_MAX_ENTRIES)
-    private val diskWriteQueue: Channel<PendingDiskWrite> by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
-      val scope = requireNotNull(diskWriteScope)
-      Channel<PendingDiskWrite>(
-        capacity = DISK_WRITE_QUEUE_CAPACITY,
-        onBufferOverflow = BufferOverflow.DROP_OLDEST,
-      ).also { channel ->
-        repeat(MAX_CONCURRENT_DISK_WRITES) {
-          scope.launch(diskWriteContext) {
-            for (item in channel) {
-              writeBitmapToDiskCache(item.cache, item.diskKey, item.fileName, item.bitmap)
-            }
-          }
-        }
-      }
-    }
-    private val enqueueDiskWrite: ((DiskCache, String, String, Bitmap) -> Unit)? =
-      if (diskWriteScope != null) {
-        { cache, diskKey, fileName, bitmap ->
-          diskWriteQueue.trySend(PendingDiskWrite(cache, diskKey, fileName, bitmap))
-        }
-      } else {
-        null
-      }
 
     override fun create(
       data: FilePreviewRequest,
@@ -241,7 +199,6 @@ class FileThumbnailFetcher(
         renderContext = renderCtx,
         diskIoContext = ioDispatcher,
         diskCache = imageLoader.diskCache,
-        enqueueDiskWrite = enqueueDiskWrite,
         failedKeysCache = failedKeysCache,
       )
     } else {
@@ -253,8 +210,6 @@ class FileThumbnailFetcher(
     internal const val COMPACT_THUMBNAIL_PX = 160
     internal const val DEFAULT_THUMBNAIL_PX = 256
     internal const val MAX_THUMBNAIL_PX = 512
-    internal const val MAX_CONCURRENT_DISK_WRITES = 2
-    internal const val DISK_WRITE_QUEUE_CAPACITY = 16
     private const val LOG_TAG = "FileThumbnailFetcher"
     private const val MAX_CONCURRENT_GENERAL_RENDERS = 4
     private const val MAX_CONCURRENT_PDF_RENDERS = 1
