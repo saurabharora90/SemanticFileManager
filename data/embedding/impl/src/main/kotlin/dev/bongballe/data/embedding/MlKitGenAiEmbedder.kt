@@ -23,6 +23,7 @@ import dev.zacsweers.metro.SingleIn
 import dev.zacsweers.metro.binding
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.CoroutineContext
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
@@ -57,6 +58,7 @@ class MlKitGenAiEmbedder internal constructor(
   private val targetDimension: Int = DEFAULT_TARGET_DIMENSION,
   private val ioContext: CoroutineContext = Dispatchers.IO,
   private val sleep: suspend (Long) -> Unit = { delay(it) },
+  private val deprecationCheckInterval: Duration = DEFAULT_DEPRECATION_CHECK_INTERVAL,
   private val modelsProvider: suspend () -> List<EmbeddingModel> = {
     EmbeddingGeneration.getEmbeddingModels()
   },
@@ -77,8 +79,11 @@ class MlKitGenAiEmbedder internal constructor(
     val current: ModelState = state.get()
     when (current) {
       is ModelState.Ready -> {
-        if (!shouldCheckDeprecation(current.loaded) || !isModelDeprecated(current.loaded.model)) {
+        if (!isLoadedModelDeprecated(current.loaded)) {
           return@withContext EmbedderStatus.Ready(current.loaded.descriptor)
+        }
+        if (state.compareAndSet(current, ModelState.Empty)) {
+          current.loaded.close()
         }
       }
       is ModelState.Acquiring -> {
@@ -176,6 +181,15 @@ class MlKitGenAiEmbedder internal constructor(
       } catch (e: RemoteException) {
         evictLoadedModel(loaded)
         throw EmbedderTransientException("Android AICore connection interrupted.", e)
+      } catch (e: IllegalStateException) {
+        val isPermanent =
+          generateSequence<Throwable>(e) { it.cause }.any {
+            it is GenAiException && isPermanentErrorCode(it.errorCode)
+          }
+        if (isPermanent) {
+          evictLoadedModel(loaded)
+        }
+        throw e
       }
       val normalized = VectorMath.l2Normalize(result.embedding.vector)
       if (normalized.all { it == 0f } && normalized.isNotEmpty()) {
@@ -206,12 +220,24 @@ class MlKitGenAiEmbedder internal constructor(
   private fun shouldCheckDeprecation(loaded: LoadedModel): Boolean {
     val now = TimeSource.Monotonic.markNow()
     val previous = loaded.lastDeprecationCheck.get()
-    if (previous != null && previous.elapsedNow() < DEPRECATION_CHECK_INTERVAL) {
+    if (previous != null && previous.elapsedNow() < deprecationCheckInterval) {
       return false
     }
     loaded.lastDeprecationCheck.set(now)
     return true
   }
+
+  private class ModelClosedDuringCheckException : RuntimeException()
+
+  private suspend fun isLoadedModelDeprecated(loaded: LoadedModel): Boolean =
+    shouldCheckDeprecation(loaded) &&
+      try {
+        loaded.lease.withLease(onClosed = { throw ModelClosedDuringCheckException() }) { handle ->
+          isModelDeprecated(handle.model)
+        }
+      } catch (_: ModelClosedDuringCheckException) {
+        true
+      }
 
   private class CloseableEmbeddingModel(val model: EmbeddingModel) : AutoCloseable {
     override fun close() {
@@ -255,7 +281,7 @@ class MlKitGenAiEmbedder internal constructor(
       val current: ModelState = state.get()
       when (current) {
         is ModelState.Ready -> {
-          if (!shouldCheckDeprecation(current.loaded) || !isModelDeprecated(current.loaded.model)) {
+          if (!isLoadedModelDeprecated(current.loaded)) {
             return AcquireOutcome.Ready(current.loaded)
           }
           if (state.compareAndSet(current, ModelState.Empty)) {
@@ -573,13 +599,19 @@ class MlKitGenAiEmbedder internal constructor(
 
   private fun translateInferenceGenAiException(exception: GenAiException): Throwable {
     val translated = translateGenAiException(exception)
-    return if (translated is EmbeddingQuotaExceededException) {
-      translated
-    } else {
-      EmbedderTransientException(
-        exception.message?.takeIf { it.isNotBlank() } ?: "ML Kit GenAI embedding failed.",
-        exception,
-      )
+    return when {
+      translated is EmbeddingQuotaExceededException -> translated
+      isPermanentErrorCode(exception.errorCode) ->
+        IllegalStateException(
+          exception.message?.takeIf { it.isNotBlank() }
+            ?: "ML Kit GenAI embedding permanently unavailable (errorCode=${exception.errorCode}).",
+          exception,
+        )
+      else ->
+        EmbedderTransientException(
+          exception.message?.takeIf { it.isNotBlank() } ?: "ML Kit GenAI embedding failed.",
+          exception,
+        )
     }
   }
 
@@ -651,7 +683,7 @@ class MlKitGenAiEmbedder internal constructor(
     private const val MAX_OVERFLOW_RETRIES = 4
     private const val BASE_BUSY_DELAY_MS = 500L
     private const val DEFAULT_QUOTA_RETRY_MS = 3_600_000L
-    private val DEPRECATION_CHECK_INTERVAL = 5.minutes
+    private val DEFAULT_DEPRECATION_CHECK_INTERVAL = 5.minutes
     private val PREFERRED_SIGNATURES = listOf("embedding_gemma_v2", "embedding_gemma_v1")
   }
 }

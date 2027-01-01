@@ -684,6 +684,92 @@ class MlKitGenAiEmbedderTest {
     assertThat(second.closed).isTrue()
   }
 
+  @Test
+  fun embed_throwsIllegalStateAndEvictsOnPermanentGenAiException(): Unit = runBlocking {
+    val first = FakeEmbeddingModel(
+      signature = "embedding_gemma_v2",
+      supportedOutputDimensions = listOf(256),
+      onGenerateWithRequest = {
+        throw GenAiException(
+          "Unsupported",
+          null,
+          GenAiException.ErrorCode.NOT_SUPPORTED,
+          Duration.ZERO,
+        )
+      },
+    )
+    val second = FakeEmbeddingModel(
+      signature = "embedding_gemma_v2",
+      supportedOutputDimensions = listOf(256),
+    )
+    var calls = 0
+    val embedder = MlKitGenAiEmbedder(
+      targetDimension = 256,
+      modelsProvider = {
+        calls += 1
+        listOf(if (calls == 1) first else second)
+      },
+    )
+
+    val thrown = assertThrows(IllegalStateException::class.java) {
+      runBlocking { embedder.embed("first", EmbeddingTask.RETRIEVAL_QUERY) }
+    }
+    assertThat(thrown).isNotInstanceOf(EmbedderTransientException::class.java)
+    assertThat(generateSequence<Throwable>(thrown) { it.cause }.any { it is GenAiException }).isTrue()
+    assertThat(first.closed).isTrue()
+
+    assertThat(embedder.embed("second", EmbeddingTask.RETRIEVAL_QUERY)).hasLength(256)
+    assertThat(calls).isEqualTo(2)
+    embedder.close()
+    assertThat(second.closed).isTrue()
+  }
+
+  @Test
+  fun close_waitsForInFlightDeprecationCheckBeforeClosingModel(): Unit = runBlocking {
+    val deprecatedCheckStarted = CompletableDeferred<Unit>()
+    val deprecatedCheckGate = CompletableDeferred<Unit>()
+    val deprecationCalls = AtomicInteger(0)
+    val model = FakeEmbeddingModel(
+      signature = "embedding_gemma_v2",
+      supportedOutputDimensions = listOf(256),
+      onIsDeprecated = {
+        // First call happens during selectPreferredModel() inside acquireReadyModel().
+        if (deprecationCalls.incrementAndGet() == 2) {
+          deprecatedCheckStarted.complete(Unit)
+          withContext(NonCancellable) { deprecatedCheckGate.await() }
+        }
+      },
+    )
+    val probeModel = FakeEmbeddingModel(
+      signature = "embedding_gemma_v2",
+      supportedOutputDimensions = listOf(256),
+    )
+    val providerCalls = AtomicInteger(0)
+    val embedder = MlKitGenAiEmbedder(
+      targetDimension = 256,
+      deprecationCheckInterval = kotlin.time.Duration.ZERO,
+      modelsProvider = { listOf(if (providerCalls.incrementAndGet() == 1) model else probeModel) },
+    )
+    withTimeout(5_000L) {
+      supervisorScope {
+        assertThat(embedder.resolveDescriptor(allowDownload = true))
+          .isEqualTo(EmbedderResolution.Ready(EmbedderDescriptor("embedding_gemma_v2", 256)))
+
+        val checkJob = async { embedder.checkStatus() }
+        deprecatedCheckStarted.await()
+
+        embedder.close()
+        assertThat(model.closed).isFalse()
+
+        deprecatedCheckGate.complete(Unit)
+        checkJob.await()
+      }
+    }
+    assertThat(model.closed).isTrue()
+    assertThat(model.closeCount.get()).isEqualTo(1)
+    assertThat(probeModel.closed).isTrue()
+  }
+
   private class FakeEmbeddingModel(
     private val signature: String,
     private val supportedOutputDimensions: List<Int>,
@@ -694,7 +780,7 @@ class MlKitGenAiEmbedderTest {
     private val downloadFlow: Flow<DownloadStatus> = emptyFlow(),
     private val onGenerateEmbedding: suspend () -> Unit = {},
     private val onGenerateWithRequest: (suspend (EmbeddingRequest) -> EmbeddingResult)? = null,
-    private val onIsDeprecated: () -> Unit = {},
+    private val onIsDeprecated: suspend () -> Unit = {},
   ) : EmbeddingModel {
     var warmupCount: Int = 0
       private set

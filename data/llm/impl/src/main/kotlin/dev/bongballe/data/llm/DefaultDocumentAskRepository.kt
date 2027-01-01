@@ -326,9 +326,6 @@ class DefaultDocumentAskRepository(
         candidate?.takeIf { it.isNotBlank() && !DossierNamingRules.isGenericDossierLabel(it) }
       } catch (ce: CancellationException) {
         throw ce
-      } catch (e: LlmTransientException) {
-        logcat(LogPriority.WARN, tag = LOG_TAG) { "Dossier label suggestion transiently unavailable: ${e.asLog()}" }
-        null
       } catch (e: IllegalStateException) {
         logcat(LogPriority.WARN, tag = LOG_TAG) { "Dossier label suggestion failed: ${e.asLog()}" }
         null
