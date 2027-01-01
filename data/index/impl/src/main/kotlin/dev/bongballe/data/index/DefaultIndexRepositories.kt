@@ -601,14 +601,16 @@ internal constructor(
   }
 
   override suspend fun mergeDossiers(sourceIds: List<String>, targetName: String): Dossier {
-    require(sourceIds.distinct().size >= 2) { "mergeDossiers requires at least 2 distinct sourceIds." }
+    val orderedIds = sourceIds.distinct()
+    require(orderedIds.size >= 2) { "mergeDossiers requires at least 2 distinct sourceIds." }
     require(targetName.isNotBlank()) { "targetName must not be blank." }
     return withContext(ioContext) {
-      val idSet = sourceIds.toSet()
+      val idSet = orderedIds.toSet()
       var mergedResult: Dossier? = null
       store.updateDossiers { existing ->
-        val sources = existing.filter { it.id in idSet }
-        require(sources.size >= 2) { "Could not find at least 2 dossiers to merge." }
+        val existingById = existing.associateBy { it.id }
+        val sources = orderedIds.mapNotNull { existingById[it] }
+        require(sources.size == orderedIds.size) { "Could not find all dossiers to merge." }
         val combinedDocs = sources.flatMap { it.documentIds }.distinctBy { it.relativePath }
         val merged = Dossier(
           id = sources.first().id,
@@ -622,7 +624,7 @@ internal constructor(
       }
       val result = requireNotNull(mergedResult)
       logcat(LogPriority.INFO) {
-        "Merged dossiers: sources=$sourceIds, targetId=${result.id}, docs=${result.documentIds.size}"
+        "Merged dossiers: sources=$orderedIds, targetId=${result.id}, docs=${result.documentIds.size}"
       }
       result
     }

@@ -365,6 +365,246 @@ class FilesViewModelTest {
   }
 
   @Test
+  fun mergeDossiers_fromLensTracksAutoNamePreservesEditDeduplicatesAndKeepsPinned() {
+    val docA = DocumentId("Download/a.pdf")
+    val docB = DocumentId("Documents/b.pdf")
+    val docC = DocumentId("Download/c.pdf")
+    fakeDossiers.dossiersFlow.value = listOf(
+      Dossier(id = "dos-1", name = "Taxes", documentIds = listOf(docA, docB), isPinned = false),
+      Dossier(id = "dos-2", name = "Receipts", documentIds = listOf(docB), isPinned = true),
+      Dossier(id = "dos-3", name = "Archive", documentIds = listOf(docC), isPinned = false),
+    )
+    val vm = createViewModel()
+    vm.selectLens(FilesLens.DOSSIERS)
+    settle()
+
+    vm.openMergeDossiersSheet()
+    assertThat(vm.uiState.value.mergeDossiers?.selectedIds).isEmpty()
+    assertThat(vm.uiState.value.mergeDossiers?.targetName).isEmpty()
+
+    // Auto-filled name follows the first selected collection until manually edited.
+    vm.toggleMergeDossierSelection("dos-1")
+    assertThat(vm.uiState.value.mergeDossiers?.targetName).isEqualTo("Taxes")
+    vm.toggleMergeDossierSelection("dos-2")
+    assertThat(vm.uiState.value.mergeDossiers?.targetName).isEqualTo("Taxes")
+    vm.toggleMergeDossierSelection("dos-1")
+    assertThat(vm.uiState.value.mergeDossiers?.targetName).isEqualTo("Receipts")
+
+    // Manual edit persists across subsequent toggles.
+    vm.toggleMergeDossierSelection("dos-1")
+    vm.updateMergeDossiersName("  Finance 2026  ")
+    vm.toggleMergeDossierSelection("dos-3")
+    assertThat(vm.uiState.value.mergeDossiers?.targetName).isEqualTo("  Finance 2026  ")
+    assertThat(vm.uiState.value.mergeDossiers?.hasEditedName).isTrue()
+
+    vm.confirmMergeDossiers()
+    settle()
+
+    assertThat(vm.uiState.value.mergeDossiers).isNull()
+    val merged = vm.uiState.value.dossiers.single()
+    assertThat(merged.name).isEqualTo("Finance 2026")
+    assertThat(merged.isPinned).isTrue()
+    assertThat(merged.fileCount).isEqualTo(3)
+    assertThat(merged.files.map { it.relativePath })
+      .containsExactly(docB.relativePath, docA.relativePath, docC.relativePath)
+    assertThat((vm.uiState.value.snackbarEvent as FilesSnackbarEvent.Message).text)
+      .isEqualTo("Merged 3 collections into Finance 2026")
+  }
+
+  @Test
+  fun mergeDossiers_fromActiveDetailPreservesActiveIdResetsFilterAndSelection() {
+    val docA = DocumentId("Download/Lease_2027.pdf")
+    val docB = DocumentId("Documents/Policy_Original.pdf")
+    val docC = DocumentId("Download/Notes.txt")
+    fakeDossiers.dossiersFlow.value = listOf(
+      Dossier(id = "dos-first", name = "First", documentIds = listOf(docA)),
+      Dossier(id = "dos-active", name = "Active", documentIds = listOf(docB, docC)),
+    )
+    val vm = createViewModel()
+    vm.selectLens(FilesLens.DOSSIERS)
+    settle()
+
+    vm.openDossier("dos-active")
+    vm.selectDossierFilter(DossierFilter.ByType(FileTypeCategory.PDFS))
+    val activePdf = vm.uiState.value.activeDossier!!.files.first { it.relativePath == docB.relativePath }
+    vm.startSelection(activePdf)
+
+    vm.openMergeDossiersSheet(initialDossierId = "dos-active")
+    val mergeState = vm.uiState.value.mergeDossiers!!
+    assertThat(mergeState.anchorDossierId).isEqualTo("dos-active")
+    assertThat(mergeState.selectedIds).containsExactly("dos-active")
+    assertThat(mergeState.targetName).isEqualTo("Active")
+
+    vm.toggleMergeDossierSelection("dos-first")
+    vm.updateMergeDossiersName("Combined Active")
+    vm.confirmMergeDossiers()
+    settle()
+
+    val state = vm.uiState.value
+    assertThat(state.activeDossierId).isEqualTo("dos-active")
+    assertThat(state.activeDossier?.name).isEqualTo("Combined Active")
+    assertThat(state.activeDossier?.fileCount).isEqualTo(3)
+    assertThat(state.activeDossierFilter).isEqualTo(DossierFilter.All)
+    assertThat(state.selectedPaths).isEmpty()
+    assertThat((state.snackbarEvent as FilesSnackbarEvent.Message).text)
+      .isEqualTo("Merged 2 collections into Combined Active")
+  }
+
+  @Test
+  fun mergeDossiers_guardsRejectInvalidRequestsAndHandleLiveRemovalAndRepoRejection() {
+    val docA = DocumentId("Download/a.pdf")
+    val docB = DocumentId("Download/b.pdf")
+    val docC = DocumentId("Download/c.pdf")
+
+    // Fewer than 2 collections prevents opening the sheet.
+    fakeDossiers.dossiersFlow.value = listOf(
+      Dossier(id = "dos-only", name = "Only", documentIds = listOf(docA)),
+    )
+    val vm = createViewModel()
+    vm.selectLens(FilesLens.DOSSIERS)
+    settle()
+    vm.openMergeDossiersSheet()
+    assertThat(vm.uiState.value.mergeDossiers).isNull()
+
+    // Fewer than 2 selected rejects cleanly.
+    fakeDossiers.dossiersFlow.value = listOf(
+      Dossier(id = "dos-1", name = "One", documentIds = listOf(docA)),
+      Dossier(id = "dos-2", name = "Two", documentIds = listOf(docB)),
+      Dossier(id = "dos-3", name = "Three", documentIds = listOf(docC)),
+    )
+    settle()
+    vm.openMergeDossiersSheet("dos-1")
+    vm.confirmMergeDossiers()
+    assertThat(vm.uiState.value.mergeDossiers).isNull()
+    assertThat((vm.uiState.value.snackbarEvent as FilesSnackbarEvent.Message).text)
+      .isEqualTo("Select at least 2 collections to merge")
+
+    // Blank name rejects cleanly.
+    vm.openMergeDossiersSheet("dos-1")
+    vm.toggleMergeDossierSelection("dos-2")
+    vm.updateMergeDossiersName("   ")
+    vm.confirmMergeDossiers()
+    assertThat(vm.uiState.value.mergeDossiers).isNull()
+    assertThat((vm.uiState.value.snackbarEvent as FilesSnackbarEvent.Message).text)
+      .isEqualTo("Collection name cannot be empty")
+
+    // Live removal of selected collection prunes it and updates default name; <2 remaining dismisses sheet.
+    vm.openMergeDossiersSheet("dos-1")
+    vm.toggleMergeDossierSelection("dos-2")
+    assertThat(vm.uiState.value.mergeDossiers?.targetName).isEqualTo("One")
+    fakeDossiers.dossiersFlow.value = listOf(
+      Dossier(id = "dos-2", name = "Two", documentIds = listOf(docB)),
+      Dossier(id = "dos-3", name = "Three", documentIds = listOf(docC)),
+    )
+    settle()
+    assertThat(vm.uiState.value.mergeDossiers?.anchorDossierId).isNull()
+    assertThat(vm.uiState.value.mergeDossiers?.selectedIds).containsExactly("dos-2")
+    assertThat(vm.uiState.value.mergeDossiers?.targetName).isEqualTo("Two")
+
+    fakeDossiers.dossiersFlow.value = listOf(
+      Dossier(id = "dos-2", name = "Two", documentIds = listOf(docB)),
+    )
+    settle()
+    assertThat(vm.uiState.value.mergeDossiers).isNull()
+
+    // Repository IllegalArgumentException maps to snackbar error without crashing.
+    fakeDossiers.dossiersFlow.value = listOf(
+      Dossier(id = "dos-2", name = "Two", documentIds = listOf(docB)),
+      Dossier(id = "dos-3", name = "Three", documentIds = listOf(docC)),
+    )
+    settle()
+    vm.openMergeDossiersSheet("dos-2")
+    vm.toggleMergeDossierSelection("dos-3")
+    fakeDossiers.onBeforeMerge = { _, _ -> throw IllegalArgumentException("Concurrent removal") }
+    vm.confirmMergeDossiers()
+    settle()
+    assertThat((vm.uiState.value.snackbarEvent as FilesSnackbarEvent.Message).text)
+      .isEqualTo("Could not merge selected collections")
+    fakeDossiers.onBeforeMerge = null
+
+    // Background rename refreshes unedited default name, but preserves manual edits.
+    fakeDossiers.dossiersFlow.value = listOf(
+      Dossier(id = "dos-1", name = "One", documentIds = listOf(docA)),
+      Dossier(id = "dos-2", name = "Two", documentIds = listOf(docB)),
+      Dossier(id = "dos-3", name = "Three", documentIds = listOf(docC)),
+    )
+    settle()
+    vm.openMergeDossiersSheet("dos-1")
+    vm.toggleMergeDossierSelection("dos-2")
+    fakeDossiers.dossiersFlow.value = fakeDossiers.dossiersFlow.value.map {
+      if (it.id == "dos-1") it.copy(name = "Renamed One") else it
+    }
+    settle()
+    assertThat(vm.uiState.value.mergeDossiers?.targetName).isEqualTo("Renamed One")
+
+    vm.updateMergeDossiersName("Custom Name")
+    fakeDossiers.dossiersFlow.value = fakeDossiers.dossiersFlow.value.map {
+      if (it.id == "dos-1") it.copy(name = "Renamed Again") else it
+    }
+    settle()
+    assertThat(vm.uiState.value.mergeDossiers?.targetName).isEqualTo("Custom Name")
+
+    // Stale 3-collection merge where 1 source vanishes concurrently fails atomically.
+    vm.toggleMergeDossierSelection("dos-3")
+    fakeDossiers.onBeforeMerge = { _, _ ->
+      fakeDossiers.dossiersFlow.value = fakeDossiers.dossiersFlow.value.filterNot { it.id == "dos-3" }
+    }
+    vm.confirmMergeDossiers()
+    settle()
+    assertThat((vm.uiState.value.snackbarEvent as FilesSnackbarEvent.Message).text)
+      .isEqualTo("Could not merge selected collections")
+    assertThat(fakeDossiers.dossiersFlow.value.map { it.id }).containsExactly("dos-1", "dos-2")
+    fakeDossiers.onBeforeMerge = null
+  }
+
+  @Test
+  fun mergeDossiers_continuesOnAppScopeWhenViewModelClearsMidWrite() {
+    fakeDossiers.dossiersFlow.value = listOf(
+      Dossier(id = "dos-1", name = "One", documentIds = listOf(DocumentId("Download/a.pdf"))),
+      Dossier(id = "dos-2", name = "Two", documentIds = listOf(DocumentId("Download/b.pdf"))),
+    )
+    val writeStarted = CountDownLatch(1)
+    val allowWriteToFinish = CountDownLatch(1)
+    val writeFinished = CountDownLatch(1)
+    fakeDossiers.onBeforeMerge = { _, _ ->
+      writeStarted.countDown()
+      check(allowWriteToFinish.await(5, TimeUnit.SECONDS)) { "Timed out waiting to finish dossier merge" }
+    }
+    fakeDossiers.onAfterMerge = { writeFinished.countDown() }
+
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val store = ViewModelStore()
+    try {
+      val created = createViewModel(fileStorage = fakeStorage, appScope = appScope)
+      val factory = object : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T = created as T
+      }
+      val vm = ViewModelProvider(store, factory)[FilesViewModel::class.java]
+      vm.selectLens(FilesLens.DOSSIERS)
+      settle()
+
+      vm.openMergeDossiersSheet("dos-1")
+      vm.toggleMergeDossierSelection("dos-2")
+      vm.updateMergeDossiersName("Merged")
+      vm.confirmMergeDossiers()
+
+      assertThat(writeStarted.await(5, TimeUnit.SECONDS)).isTrue()
+      store.clear()
+
+      allowWriteToFinish.countDown()
+      assertThat(writeFinished.await(5, TimeUnit.SECONDS)).isTrue()
+      assertThat(fakeDossiers.dossiersFlow.value).hasSize(1)
+      assertThat(fakeDossiers.dossiersFlow.value.single().name).isEqualTo("Merged")
+      assertThat(vm.uiState.value.snackbarEvent).isNull()
+    } finally {
+      allowWriteToFinish.countDown()
+      store.clear()
+      appScope.cancel()
+    }
+  }
+
+  @Test
   fun externalDossierNavigation_opensTargetDossierAndDossiersLens() {
     val leaseId = DocumentId("Download/Lease_2027.pdf")
     fakeDossiers.dossiersFlow.value = listOf(
@@ -1903,6 +2143,8 @@ class FilesViewModelTest {
     val dossiersFlow = MutableStateFlow<List<Dossier>>(emptyList())
     var onBeforeCreate: (() -> Unit)? = null
     var onAfterCreate: (() -> Unit)? = null
+    var onBeforeMerge: ((List<String>, String) -> Unit)? = null
+    var onAfterMerge: (() -> Unit)? = null
     override fun observeDossiers(): Flow<List<Dossier>> = dossiersFlow
     override suspend fun renameDossier(id: String, newName: String) {
       dossiersFlow.value = dossiersFlow.value.map {
@@ -1912,8 +2154,26 @@ class FilesViewModelTest {
     override suspend fun setPinned(id: String, pinned: Boolean) {
       dossiersFlow.value = dossiersFlow.value.map { if (it.id == id) it.copy(isPinned = pinned) else it }
     }
-    override suspend fun mergeDossiers(sourceIds: List<String>, targetName: String): Dossier =
-      error("Not used in test")
+    override suspend fun mergeDossiers(sourceIds: List<String>, targetName: String): Dossier {
+      val orderedIds = sourceIds.distinct()
+      require(orderedIds.size >= 2) { "mergeDossiers requires at least 2 distinct sourceIds." }
+      require(targetName.isNotBlank()) { "targetName must not be blank." }
+      onBeforeMerge?.invoke(orderedIds, targetName)
+      val existingById = dossiersFlow.value.associateBy { it.id }
+      val sources = orderedIds.mapNotNull { existingById[it] }
+      require(sources.size == orderedIds.size) { "Could not find all dossiers to merge." }
+      val idSet = orderedIds.toSet()
+      val merged = Dossier(
+        id = sources.first().id,
+        name = targetName.trim(),
+        documentIds = sources.flatMap { it.documentIds }.distinctBy { it.relativePath },
+        isPinned = sources.any { it.isPinned },
+        isUserRenamed = true,
+      )
+      dossiersFlow.value = dossiersFlow.value.filter { it.id !in idSet } + merged
+      onAfterMerge?.invoke()
+      return merged
+    }
     override suspend fun createDossier(name: String, documentIds: List<DocumentId>): Dossier {
       onBeforeCreate?.invoke()
       val created = Dossier(

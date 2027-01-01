@@ -213,6 +213,25 @@ class FilesViewModel internal constructor(
       }
       val nextActiveDossierId = if (hadActiveDossier && activeDossier == null) null else state.activeDossierId
       val nextActiveDossierFilter = normalizeDossierFilter(state.activeDossierFilter, activeDossier)
+      val nextMergeDossiers = state.mergeDossiers?.let { merge ->
+        if (projection.dossiers.size < 2) {
+          null
+        } else {
+          val liveById = projection.dossiers.associateBy { it.id }
+          val survivingSelected = merge.selectedIds.filter { it in liveById }
+          val nextAnchor = merge.anchorDossierId?.takeIf { it in liveById }
+          val nextName = if (!merge.hasEditedName) {
+            survivingSelected.firstOrNull()?.let { liveById[it]?.name }.orEmpty()
+          } else {
+            merge.targetName
+          }
+          merge.copy(
+            anchorDossierId = nextAnchor,
+            selectedIds = survivingSelected,
+            targetName = nextName,
+          )
+        }
+      }
       val typeMatches = state.selectedType == projection.selectedType
       val nextTypeFiles = if (typeMatches) projection.typeFiles else state.typeFiles
       val nextIsLoadingTypeFiles = if (typeMatches) projection.isLoadingTypeFiles else state.isLoadingTypeFiles
@@ -281,6 +300,7 @@ class FilesViewModel internal constructor(
         dossiers = projection.dossiers,
         activeDossierId = nextActiveDossierId,
         activeDossierFilter = nextActiveDossierFilter,
+        mergeDossiers = nextMergeDossiers,
       )
       val nextSelectedPaths = pruneSelectedPaths(
         candidate = candidate,
@@ -807,6 +827,119 @@ class FilesViewModel internal constructor(
         logcat(LogPriority.INFO) { "Dossier rename committed: id=$dossierId" }
       }.await()
       showMessage("Renamed to $trimmed")
+    }
+  }
+
+  fun openMergeDossiersSheet(initialDossierId: String? = null) {
+    val state = _uiState.value
+    if (state.dossiers.size < 2) return
+    val anchor = initialDossierId?.let { id -> state.dossiers.firstOrNull { it.id == id } }
+    _uiState.update {
+      it.copy(
+        mergeDossiers = MergeDossiersState(
+          anchorDossierId = anchor?.id,
+          selectedIds = anchor?.let { listOf(it.id) }.orEmpty(),
+          targetName = anchor?.name.orEmpty(),
+          hasEditedName = false,
+        ),
+      )
+    }
+  }
+
+  fun toggleMergeDossierSelection(dossierId: String) {
+    _uiState.update { state ->
+      val merge = state.mergeDossiers ?: return@update state
+      val liveById = state.dossiers.associateBy { it.id }
+      if (dossierId !in liveById) return@update state
+      val nextSelected = if (dossierId in merge.selectedIds) {
+        merge.selectedIds - dossierId
+      } else {
+        merge.selectedIds + dossierId
+      }
+      val nextName = if (!merge.hasEditedName) {
+        nextSelected.firstOrNull()?.let { liveById[it]?.name }.orEmpty()
+      } else {
+        merge.targetName
+      }
+      state.copy(
+        mergeDossiers = merge.copy(
+          selectedIds = nextSelected,
+          targetName = nextName,
+        ),
+      )
+    }
+  }
+
+  fun updateMergeDossiersName(name: String) {
+    _uiState.update { state ->
+      val merge = state.mergeDossiers ?: return@update state
+      state.copy(mergeDossiers = merge.copy(targetName = name, hasEditedName = true))
+    }
+  }
+
+  fun dismissMergeDossiersSheet() {
+    _uiState.update { it.copy(mergeDossiers = null) }
+  }
+
+  fun confirmMergeDossiers() {
+    val state = _uiState.value
+    val merge = state.mergeDossiers ?: return
+    val dossiersById = state.dossiers.associateBy { it.id }
+    val validIds = merge.selectedIds.distinct().filter { it in dossiersById }
+    val trimmedName = merge.targetName.trim()
+    if (validIds.size < 2) {
+      logcat(LogPriority.DEBUG) { "Rejected dossier merge: selected=${validIds.size}" }
+      _uiState.update { it.copy(mergeDossiers = null) }
+      showMessage("Select at least 2 collections to merge")
+      return
+    }
+    if (trimmedName.isEmpty()) {
+      logcat(LogPriority.DEBUG) { "Rejected blank dossier merge name" }
+      _uiState.update { it.copy(mergeDossiers = null) }
+      showMessage("Collection name cannot be empty")
+      return
+    }
+    val activeId = state.activeDossierId
+    val mergingActiveDossier = activeId != null && activeId in validIds
+    val orderedSourceIds = if (mergingActiveDossier) {
+      listOf(activeId) + validIds.filterNot { it == activeId }
+    } else {
+      validIds
+    }
+    _uiState.update { it.copy(mergeDossiers = null) }
+    viewModelScope.launch {
+      val merged = appScope.async {
+        try {
+          val result = dossierRepository.mergeDossiers(orderedSourceIds, trimmedName)
+          logcat(LogPriority.INFO) {
+            "Dossier merge committed: sources=$orderedSourceIds, targetId=${result.id}"
+          }
+          result
+        } catch (e: CancellationException) {
+          throw e
+        } catch (e: IllegalArgumentException) {
+          logcat(LogPriority.WARN) { "Dossier merge rejected for sources=$orderedSourceIds: ${e.asLog()}" }
+          null
+        }
+      }.await()
+      if (merged == null) {
+        showMessage("Could not merge selected collections")
+        return@launch
+      }
+      if (mergingActiveDossier) {
+        _uiState.update { current ->
+          if (current.activeDossierId == activeId || current.activeDossierId == merged.id) {
+            current.copy(
+              activeDossierId = merged.id,
+              activeDossierFilter = DossierFilter.All,
+              selectedPaths = emptySet(),
+            )
+          } else {
+            current
+          }
+        }
+      }
+      showMessage("Merged ${orderedSourceIds.size} collections into $trimmedName")
     }
   }
 

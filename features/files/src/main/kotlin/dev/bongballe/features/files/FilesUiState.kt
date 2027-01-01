@@ -207,6 +207,13 @@ data class FilesResolvedImageViewer(
   val formatSubtitlesLazily: Boolean = false,
 )
 
+data class MergeDossiersState(
+  val anchorDossierId: String? = null,
+  val selectedIds: List<String> = emptyList(),
+  val targetName: String = "",
+  val hasEditedName: Boolean = false,
+)
+
 data class FilesUiState(
   val activeLens: FilesLens = FilesLens.FOLDERS,
   val viewMode: FilesViewMode = FilesViewMode.GRID,
@@ -237,6 +244,7 @@ data class FilesUiState(
   val detailsTarget: FileEntryItem? = null,
   val addToDossierTarget: FileEntryItem? = null,
   val renameDossierTarget: DossierCardUiModel? = null,
+  val mergeDossiers: MergeDossiersState? = null,
   val folderPicker: FolderPickerState? = null,
   val showEmptyTrashDialog: Boolean = false,
   val snackbarEvent: FilesSnackbarEvent? = null,
@@ -250,6 +258,9 @@ data class FilesUiState(
 
   val activeDossier: DossierCardUiModel?
     get() = activeDossierId?.let { id -> dossiers.firstOrNull { it.id == id } }
+
+  val canMergeDossiers: Boolean
+    get() = dossiers.size >= 2
 
   val isSubfolderFocus: Boolean
     get() = activeLens == FilesLens.FOLDERS && !isAtStorageRoot && activeDossier == null
@@ -398,4 +409,11 @@ internal fun filterDossierFiles(
   DossierFilter.All -> files
   is DossierFilter.ByType -> files.filter { FileTypeCategory.resolve(it.name, it.documentType) == filter.category }
   is DossierFilter.BySource -> files.filter { it.parentLabel.trim().equals(filter.sourceLabel, ignoreCase = true) }
+}
+
+internal fun computeMergedFileCount(selected: List<DossierCardUiModel>): Int {
+  val distinctLoaded = selected.flatMap { it.files }.distinctBy { it.relativePath }.size
+  // FilesStateProjector always sets fileCount = entries.size; this only applies to abbreviated test fixtures.
+  val extraUnloaded = selected.sumOf { (it.fileCount - it.files.size).coerceAtLeast(0) }
+  return distinctLoaded + extraUnloaded
 }

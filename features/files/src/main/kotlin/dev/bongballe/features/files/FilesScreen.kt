@@ -330,6 +330,11 @@ fun FilesScreen(
     onAddToDossierDismiss = viewModel::dismissAddToDossierSheet,
     onRenameDossierConfirm = viewModel::confirmRenameDossier,
     onRenameDossierDismiss = viewModel::dismissRenameDossierDialog,
+    onOpenMergeDossiers = viewModel::openMergeDossiersSheet,
+    onMergeDossierToggle = viewModel::toggleMergeDossierSelection,
+    onMergeDossiersNameChange = viewModel::updateMergeDossiersName,
+    onMergeDossiersConfirm = viewModel::confirmMergeDossiers,
+    onMergeDossiersDismiss = viewModel::dismissMergeDossiersSheet,
     onPickerNavigateUp = viewModel::navigateFolderPickerUp,
     onPickerOpenFolder = viewModel::navigateFolderPicker,
     onPickerConfirm = viewModel::confirmFolderPicker,
@@ -408,6 +413,11 @@ internal fun FilesContent(
   onInsightTrashDuplicateSelection: () -> Unit = {},
   onDismissImageViewer: () -> Unit = {},
   onOpenExternalImage: (File) -> Unit = {},
+  onOpenMergeDossiers: (String?) -> Unit = {},
+  onMergeDossierToggle: (String) -> Unit = {},
+  onMergeDossiersNameChange: (String) -> Unit = {},
+  onMergeDossiersConfirm: () -> Unit = {},
+  onMergeDossiersDismiss: () -> Unit = {},
 ) {
   val activeDossier = state.activeDossier
   val allVisibleSelected = if (!state.isSelectionMode) {
@@ -476,6 +486,8 @@ internal fun FilesContent(
               onClearSelection = onClearSelection,
               onToggleSelectAll = onToggleSelectAll,
               onAskAboutDossier = onAskAboutDossier,
+              canMerge = state.canMergeDossiers,
+              onMergeClick = { onOpenMergeDossiers(dossier.id) },
               sharedTransitionScope = this@SharedTransitionLayout,
               animatedVisibilityScope = this@AnimatedContent,
             )
@@ -514,6 +526,7 @@ internal fun FilesContent(
             onTypeSelect = onTypeSelect,
             onReviewReclaimable = { onReviewReclaimable(null) },
             onDossierClick = onDossierClick,
+            onMergeDossiersClick = { onOpenMergeDossiers(null) },
             onEmptyTrashRequest = onEmptyTrashRequest,
             onRestoreTrash = onRestoreTrash,
             sharedTransitionScope = this@SharedTransitionLayout,
@@ -594,6 +607,10 @@ internal fun FilesContent(
     onAddToDossierDismiss = onAddToDossierDismiss,
     onRenameDossierConfirm = onRenameDossierConfirm,
     onRenameDossierDismiss = onRenameDossierDismiss,
+    onMergeDossierToggle = onMergeDossierToggle,
+    onMergeDossiersNameChange = onMergeDossiersNameChange,
+    onMergeDossiersConfirm = onMergeDossiersConfirm,
+    onMergeDossiersDismiss = onMergeDossiersDismiss,
     onPickerNavigateUp = onPickerNavigateUp,
     onPickerOpenFolder = onPickerOpenFolder,
     onPickerConfirm = onPickerConfirm,
@@ -710,6 +727,7 @@ private fun FilesMainColumn(
   onTypeSelect: (FileTypeCategory?) -> Unit,
   onReviewReclaimable: () -> Unit,
   onDossierClick: (DossierCardUiModel) -> Unit,
+  onMergeDossiersClick: () -> Unit,
   onEmptyTrashRequest: () -> Unit,
   onRestoreTrash: (TrashedEntryItem) -> Unit,
   onBadgeClick: (FileEntryItem) -> Unit = {},
@@ -965,6 +983,7 @@ private fun FilesMainColumn(
             bottomContentPadding = listBottomPadding,
             onReviewReclaimable = onReviewReclaimable,
             onDossierClick = onDossierClick,
+            onMergeClick = onMergeDossiersClick,
             listState = dossiersListState,
             indexProgress = state.indexProgress,
             sharedTransitionScope = sharedTransitionScope,
@@ -1057,6 +1076,10 @@ private fun FilesModalHosts(
   onAddToDossierDismiss: () -> Unit,
   onRenameDossierConfirm: (String, String) -> Unit,
   onRenameDossierDismiss: () -> Unit,
+  onMergeDossierToggle: (String) -> Unit,
+  onMergeDossiersNameChange: (String) -> Unit,
+  onMergeDossiersConfirm: () -> Unit,
+  onMergeDossiersDismiss: () -> Unit,
   onPickerNavigateUp: () -> Unit,
   onPickerOpenFolder: (File) -> Unit,
   onPickerConfirm: () -> Unit,
@@ -1150,6 +1173,21 @@ private fun FilesModalHosts(
         onAddToExisting = { dossierId -> dismissThen { onAddToExistingDossier(dossierId, target) } },
         onCreateNew = { name -> dismissThen { onCreateDossierWithItem(name, target) } },
         onDismiss = { dismissThen(onAddToDossierDismiss) },
+      )
+    }
+  }
+
+  state.mergeDossiers?.let { mergeState ->
+    val sheetState = rememberSfmBottomSheetState()
+    val dismissThen = rememberSheetDismissRunner(Unit, sheetState)
+    SfmModalBottomSheet(onDismissRequest = onMergeDossiersDismiss, sheetState = sheetState) {
+      MergeDossiersSheetContent(
+        dossiers = state.dossiers,
+        mergeState = mergeState,
+        onToggleDossier = onMergeDossierToggle,
+        onTargetNameChange = onMergeDossiersNameChange,
+        onConfirm = { dismissThen(onMergeDossiersConfirm) },
+        onDismiss = { dismissThen(onMergeDossiersDismiss) },
       )
     }
   }

@@ -150,6 +150,47 @@ class DocumentIndexPipelineTest {
   }
 
   @Test
+  fun dossierMerge_preservesFirstSourceIdOrderDeduplicatesDocsAndRetainsPinned(): Unit = runBlocking {
+    val docA = DocumentId("Documents/a.txt")
+    val docB = DocumentId("Documents/b.txt")
+    val docC = DocumentId("Documents/c.txt")
+    store.replaceDossiers(
+      listOf(
+        Dossier(id = "d1", name = "First", documentIds = listOf(docA, docB), isPinned = false),
+        Dossier(id = "d2", name = "Second", documentIds = listOf(docB), isPinned = false),
+        Dossier(id = "d3", name = "Third", documentIds = listOf(docC), isPinned = true),
+      ),
+    )
+
+    val merged = dossierRepo.mergeDossiers(listOf("d2", "d1", "d3"), "  Combined  ")
+    assertThat(merged.id).isEqualTo("d2")
+    assertThat(merged.name).isEqualTo("Combined")
+    assertThat(merged.isPinned).isTrue()
+    assertThat(merged.isUserRenamed).isTrue()
+    assertThat(merged.documentIds).containsExactly(docB, docA, docC).inOrder()
+
+    val persisted = dossierRepo.observeDossiers().first()
+    assertThat(persisted).containsExactly(merged)
+  }
+
+  @Test
+  fun dossierMerge_rejectsPartialMergeWhenAnySourceIsMissing(): Unit = runBlocking {
+    val d1 = Dossier(id = "d1", name = "First", documentIds = listOf(DocumentId("Documents/a.txt")))
+    val d2 = Dossier(id = "d2", name = "Second", documentIds = listOf(DocumentId("Documents/b.txt")))
+    store.replaceDossiers(listOf(d1, d2))
+
+    var threw = false
+    try {
+      dossierRepo.mergeDossiers(listOf("d1", "d2", "d-missing"), "Combined")
+    } catch (_: IllegalArgumentException) {
+      threw = true
+    }
+
+    assertThat(threw).isTrue()
+    assertThat(dossierRepo.observeDossiers().first()).containsExactly(d1, d2)
+  }
+
+  @Test
   fun dossierCrud_createAddAndRemoveDocumentDropsEmptyDossier(): Unit = runBlocking {
     val first = DocumentId("Documents/a.pdf")
     val second = DocumentId("Download/b.pdf")

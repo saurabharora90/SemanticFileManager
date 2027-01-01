@@ -888,11 +888,12 @@ private fun SortOrderDropdownMenu(
 }
 
 @Composable
-private fun SelectionCheckIndicator(
+internal fun SelectionCheckIndicator(
   isSelected: Boolean,
   unselectedFillColor: Color = Color.Transparent,
   unselectedBorderColor: Color = MaterialTheme.colorScheme.outline,
   selectedBorderColor: Color = MaterialTheme.colorScheme.primary,
+  contentDescription: String? = "Selected",
 ) {
   val colors = MaterialTheme.colorScheme
   val motion = MaterialTheme.motionScheme
@@ -932,7 +933,7 @@ private fun SelectionCheckIndicator(
     ) {
       Icon(
         painter = painterResource(id = R.drawable.ic_files_check),
-        contentDescription = "Selected",
+        contentDescription = contentDescription,
         tint = colors.onPrimary,
         modifier = Modifier.size(16.dp),
       )
