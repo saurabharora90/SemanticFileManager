@@ -1,9 +1,9 @@
 package dev.bongballe.semanticfilemanager
 
 import com.google.common.truth.Truth.assertThat
+import dev.bongballe.data.testing.fakes.FakeAppConfig
+import dev.bongballe.data.testing.fakes.FakeAppLifecycleMonitor
 import dev.bongballe.libs.base.AppLifecycleState
-import dev.bongballe.libs.testing.fakes.FakeAppConfig
-import dev.bongballe.libs.testing.fakes.FakeAppLifecycleMonitor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob

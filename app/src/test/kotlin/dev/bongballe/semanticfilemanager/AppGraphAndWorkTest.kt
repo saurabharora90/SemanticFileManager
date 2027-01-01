@@ -25,6 +25,8 @@ import dev.bongballe.data.index.DossierLabelContext
 import dev.bongballe.data.llm.LlmBackgroundBlockedException
 import dev.bongballe.data.llm.LlmQuotaExceededException
 import dev.bongballe.data.preferences.UserPreferencesRepository
+import dev.bongballe.data.testing.fakes.FakeAppLifecycleMonitor
+import dev.bongballe.data.testing.fakes.FakeUserPreferencesRepository
 import dev.bongballe.libs.base.AppLifecycleState
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.Dossier
@@ -33,8 +35,6 @@ import dev.bongballe.libs.model.IndexSyncMode
 import dev.bongballe.libs.model.InsightId
 import dev.bongballe.libs.model.LlmAvailability
 import dev.bongballe.libs.model.UserPreferences
-import dev.bongballe.libs.testing.fakes.FakeAppLifecycleMonitor
-import dev.bongballe.libs.testing.fakes.FakeUserPreferencesRepository
 import dev.bongballe.semanticfilemanager.notifications.InsightDismissReceiver
 import dev.bongballe.semanticfilemanager.notifications.InsightNotificationPublisher
 import dev.bongballe.semanticfilemanager.notifications.NoOpInsightNotificationPublisher
@@ -59,10 +59,10 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
-import dev.bongballe.libs.testing.fakes.FakeDocumentAskRepository as BaseFakeDocumentAskRepository
-import dev.bongballe.libs.testing.fakes.FakeDocumentIndexer as BaseFakeDocumentIndexer
-import dev.bongballe.libs.testing.fakes.FakeDossierRepository as BaseFakeDossierRepository
-import dev.bongballe.libs.testing.fakes.FakeFileStorageRepository as BaseFakeFileStorageRepository
+import dev.bongballe.data.testing.fakes.FakeDocumentAskRepository as BaseFakeDocumentAskRepository
+import dev.bongballe.data.testing.fakes.FakeDocumentIndexer as BaseFakeDocumentIndexer
+import dev.bongballe.data.testing.fakes.FakeDossierRepository as BaseFakeDossierRepository
+import dev.bongballe.data.testing.fakes.FakeFileStorageRepository as BaseFakeFileStorageRepository
 
 @RunWith(RobolectricTestRunner::class)
 @Config(application = SemanticFileManagerApp::class)

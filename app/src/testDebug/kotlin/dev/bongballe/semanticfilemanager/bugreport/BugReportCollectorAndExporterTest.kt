@@ -2,8 +2,8 @@ package dev.bongballe.semanticfilemanager.bugreport
 
 import android.content.Intent
 import com.google.common.truth.Truth.assertThat
+import dev.bongballe.data.testing.fakes.FakeAppConfig
 import dev.bongballe.libs.model.IndexProgress
-import dev.bongballe.libs.testing.fakes.FakeAppConfig
 import java.io.File
 import java.io.IOException
 import java.time.Instant

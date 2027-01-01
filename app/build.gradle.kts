@@ -237,7 +237,7 @@ dependencies {
   debugImplementation(libs.bundles.compose.debug)
   debugImplementation(libs.compose.ui.test.manifest)
 
-  testImplementation(project(":libs:testing:fakes"))
+  testImplementation(project(":data:testing:fakes"))
   testImplementation(project(":libs:testing:screenshot"))
   testImplementation(libs.androidx.work.testing)
   testImplementation(libs.bundles.common.test)

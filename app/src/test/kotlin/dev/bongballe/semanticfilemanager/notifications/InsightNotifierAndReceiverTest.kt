@@ -39,10 +39,10 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import dev.bongballe.libs.testing.fakes.FakeDossierRepository as BaseFakeDossierRepository
-import dev.bongballe.libs.testing.fakes.FakeInsightRepository as BaseFakeInsightRepository
-import dev.bongballe.libs.testing.fakes.FakeSearchRepository as BaseFakeSearchRepository
-import dev.bongballe.libs.testing.fakes.FakeUserPreferencesRepository as BaseFakeUserPreferencesRepository
+import dev.bongballe.data.testing.fakes.FakeDossierRepository as BaseFakeDossierRepository
+import dev.bongballe.data.testing.fakes.FakeInsightRepository as BaseFakeInsightRepository
+import dev.bongballe.data.testing.fakes.FakeSearchRepository as BaseFakeSearchRepository
+import dev.bongballe.data.testing.fakes.FakeUserPreferencesRepository as BaseFakeUserPreferencesRepository
 
 @RunWith(RobolectricTestRunner::class)
 @Config(application = SemanticFileManagerApp::class)
