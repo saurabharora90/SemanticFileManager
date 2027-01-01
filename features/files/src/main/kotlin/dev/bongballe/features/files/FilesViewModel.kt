@@ -1763,18 +1763,28 @@ class FilesViewModel internal constructor(
             "elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
         }
       } catch (ce: CancellationException) {
-        sources.update { src ->
-          if (src.scanned.scanRequestId == reqId && src.scanned.isScanInFlight) {
-            src.copy(scanned = src.scanned.copy(isScanInFlight = false))
-          } else {
-            src
-          }
-        }
+        clearScanInFlightIfCurrent(reqId)
         throw ce
+      } catch (e: java.io.IOException) {
+        logcat(LogPriority.WARN) { "Type bucket scan failed (${e.javaClass.simpleName})" }
+        clearScanInFlightIfCurrent(reqId)
+      } catch (e: SecurityException) {
+        logcat(LogPriority.WARN) { "Type bucket scan denied (${e.javaClass.simpleName})" }
+        clearScanInFlightIfCurrent(reqId)
       }
     }
     scannedBucketsJob = job
     return job
+  }
+
+  private fun clearScanInFlightIfCurrent(reqId: Long) {
+    sources.update { src ->
+      if (src.scanned.scanRequestId == reqId && src.scanned.isScanInFlight) {
+        src.copy(scanned = src.scanned.copy(isScanInFlight = false))
+      } else {
+        src
+      }
+    }
   }
 
   private fun beginTrashMutation() {

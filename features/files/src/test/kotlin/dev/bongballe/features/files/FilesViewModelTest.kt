@@ -10,6 +10,7 @@ import dev.bongballe.data.files.ImageFingerprint
 import dev.bongballe.data.files.StorageChangeObserver
 import dev.bongballe.data.files.StorageRootProvider
 import dev.bongballe.data.index.DocumentIndexer
+import dev.bongballe.data.testing.fakes.FakeIndexSyncTrigger
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.DocumentType
@@ -21,7 +22,6 @@ import dev.bongballe.libs.model.Insight
 import dev.bongballe.libs.model.InsightId
 import dev.bongballe.libs.model.InsightStatus
 import dev.bongballe.libs.model.TrashedDocument
-import dev.bongballe.libs.testing.fakes.FakeIndexSyncTrigger
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
@@ -57,9 +57,9 @@ import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
-import dev.bongballe.libs.testing.fakes.FakeDocumentIndexer as BaseFakeDocumentIndexer
-import dev.bongballe.libs.testing.fakes.FakeDossierRepository as BaseFakeDossierRepository
-import dev.bongballe.libs.testing.fakes.FakeInsightRepository as BaseFakeInsightRepository
+import dev.bongballe.data.testing.fakes.FakeDocumentIndexer as BaseFakeDocumentIndexer
+import dev.bongballe.data.testing.fakes.FakeDossierRepository as BaseFakeDossierRepository
+import dev.bongballe.data.testing.fakes.FakeInsightRepository as BaseFakeInsightRepository
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class FilesViewModelTest {
@@ -2850,6 +2850,25 @@ class FilesViewModelTest {
 
     assertThat(fakeStorage.scanCount).isEqualTo(1)
     assertThat(vm.uiState.value.typeSummaries).isNotEmpty()
+  }
+
+  @Test
+  fun refresh_whenScanThrowsAccessDeniedPreservesTypeFilesAndClearsLoading() {
+    val vm = createViewModel()
+    vm.selectLens(FilesLens.TYPES)
+    vm.selectType(FileTypeCategory.PDFS)
+    awaitUntil { !vm.uiState.value.isLoadingTypeFiles && vm.uiState.value.typeFiles.isNotEmpty() }
+    val initialNames = vm.uiState.value.typeFiles.map { it.name }
+    val scansBefore = fakeStorage.scanCount
+
+    fakeStorage.onBeforeScan = {
+      throw java.nio.file.AccessDeniedException("/storage/emulated/0")
+    }
+    vm.refresh()
+    settle()
+
+    awaitUntil { fakeStorage.scanCount > scansBefore && !vm.uiState.value.isLoadingTypeFiles }
+    assertThat(vm.uiState.value.typeFiles.map { it.name }).containsExactlyElementsIn(initialNames)
   }
 
   @Test
