@@ -36,14 +36,13 @@ import androidx.compose.ui.unit.dp
 fun SfmGroupedCard(
   modifier: Modifier = Modifier,
   containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
-  contentColor: Color = MaterialTheme.colorScheme.onSurface,
   content: @Composable ColumnScope.() -> Unit,
 ) {
   Surface(
     modifier = modifier.fillMaxWidth(),
     shape = MaterialTheme.shapes.extraLarge,
     color = containerColor,
-    contentColor = contentColor,
+    contentColor = MaterialTheme.colorScheme.onSurface,
   ) {
     Column(
       modifier = Modifier.fillMaxWidth(),
@@ -106,11 +105,10 @@ object SfmGroupedCardDefaults {
   fun Divider(
     modifier: Modifier = Modifier,
     color: Color = MaterialTheme.colorScheme.surface,
-    thickness: Dp = 2.dp,
   ) {
     HorizontalDivider(
       modifier = modifier,
-      thickness = thickness,
+      thickness = 2.dp,
       color = color,
     )
   }
@@ -125,13 +123,12 @@ fun SfmGroupedItem(
   headlineContent: @Composable () -> Unit,
   modifier: Modifier = Modifier,
   onClick: (() -> Unit)? = null,
-  enabled: Boolean = true,
   leadingContent: (@Composable () -> Unit)? = null,
   supportingContent: (@Composable () -> Unit)? = null,
   trailingContent: (@Composable () -> Unit)? = null,
 ) {
   val clickModifier = if (onClick != null) {
-    Modifier.clickable(enabled = enabled, onClick = onClick)
+    Modifier.clickable(onClick = onClick)
   } else {
     Modifier
   }
@@ -186,14 +183,12 @@ object SfmGroupedItemDefaults {
   fun SupportingText(
     text: String,
     modifier: Modifier = Modifier,
-    color: Color = MaterialTheme.colorScheme.onSurfaceVariant,
-    maxLines: Int = 3,
   ) {
     Text(
       text = text,
       style = MaterialTheme.typography.bodySmall,
-      color = color,
-      maxLines = maxLines,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+      maxLines = 3,
       overflow = TextOverflow.Ellipsis,
       modifier = modifier,
     )
@@ -203,26 +198,22 @@ object SfmGroupedItemDefaults {
   fun Icon(
     @DrawableRes iconRes: Int,
     modifier: Modifier = Modifier,
-    contentDescription: String? = null,
     tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
   ) {
     Icon(
       painter = painterResource(id = iconRes),
-      contentDescription = contentDescription,
+      contentDescription = null,
       tint = tint,
       modifier = modifier.size(22.dp),
     )
   }
 
   @Composable
-  fun Chevron(
-    modifier: Modifier = Modifier,
-    tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
-  ) {
+  fun Chevron(modifier: Modifier = Modifier) {
     Icon(
       painter = painterResource(id = R.drawable.ic_design_chevron_right),
       contentDescription = null,
-      tint = tint,
+      tint = MaterialTheme.colorScheme.onSurfaceVariant,
       modifier = modifier.size(20.dp),
     )
   }
@@ -232,14 +223,12 @@ object SfmGroupedItemDefaults {
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
-    enabled: Boolean = true,
   ) {
     val colors = MaterialTheme.colorScheme
     Switch(
       checked = checked,
       onCheckedChange = onCheckedChange,
       modifier = modifier,
-      enabled = enabled,
       colors = SwitchDefaults.colors(
         checkedThumbColor = colors.onPrimary,
         checkedTrackColor = colors.primary,

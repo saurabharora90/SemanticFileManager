@@ -467,6 +467,8 @@ internal fun CleanupScreenContent(
       items = viewer.items,
       initialKey = viewer.initialKey,
       onDismissRequest = onDismissImageViewer,
+      selectedLabel = "Selected for Trash",
+      unselectedLabel = "Keep",
       onToggleSelection = { item ->
         val docId = DocumentId(item.key)
         val duplicateInsightId = viewer.duplicateInsightId
@@ -478,7 +480,7 @@ internal fun CleanupScreenContent(
       },
       onOpenExternal = { item -> onOpenExternalDocument(DocumentId(item.key)) },
       selectionNotice = if (viewer.allSelectedForTrash) {
-        { SfmImageViewerDefaults.AllCopiesTrashNotice() }
+        { SfmImageViewerDefaults.NoticePill("All copies will move to Trash") }
       } else {
         null
       },

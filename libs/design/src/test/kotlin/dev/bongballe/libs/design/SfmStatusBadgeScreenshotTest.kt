@@ -22,7 +22,7 @@ import org.robolectric.annotation.GraphicsMode
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(qualifiers = "w412dp-h180dp-xhdpi")
-class SfmStatusBadgeTest {
+class SfmStatusBadgeScreenshotTest {
 
   @get:Rule
   val composeTestRule = createComposeRule()

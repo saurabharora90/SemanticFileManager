@@ -23,7 +23,7 @@ import org.robolectric.annotation.GraphicsMode
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(qualifiers = "w412dp-h620dp-xhdpi")
-class SfmDeadlineCardTest {
+class SfmDeadlineCardScreenshotTest {
 
   @get:Rule
   val composeTestRule = createComposeRule()

@@ -1,7 +1,5 @@
 package dev.bongballe.libs.design
 
-import androidx.compose.material3.Snackbar
-import androidx.compose.material3.SnackbarData
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -25,7 +23,6 @@ object SfmSnackbarHostDefaults {
 fun SfmSnackbarHost(
   hostState: SnackbarHostState,
   modifier: Modifier = Modifier,
-  snackbar: @Composable (SnackbarData) -> Unit = { Snackbar(it) },
 ) {
   val currentSnackbarData = hostState.currentSnackbarData
   val accessibilityManager = LocalAccessibilityManager.current
@@ -53,6 +50,5 @@ fun SfmSnackbarHost(
   SnackbarHost(
     hostState = hostState,
     modifier = modifier,
-    snackbar = snackbar,
   )
 }

@@ -802,13 +802,13 @@ class CleanupViewModelTest {
     assertThat(viewer.duplicateInsightId).isEqualTo(mixedImageGroup.id)
     assertThat(viewer.initialKey).isEqualTo(simB.id.relativePath)
     assertThat(viewer.items.map { it.key }).containsExactly(simA.id.relativePath, simB.id.relativePath).inOrder()
-    assertThat(viewer.items.map { it.isSelectedForTrash }).containsExactly(false, true).inOrder()
+    assertThat(viewer.items.map { it.isSelected }).containsExactly(false, true).inOrder()
     assertThat(viewer.allSelectedForTrash).isFalse()
 
     // Toggling selection syncs live between duplicateGroups and resolvedImageViewer.
     vm.toggleDuplicateMemberForTrash(mixedImageGroup.id, simA.id)
     val syncedAfterToggle = vm.uiState.value.resolvedImageViewer!!
-    assertThat(syncedAfterToggle.items.map { it.isSelectedForTrash }).containsExactly(true, true).inOrder()
+    assertThat(syncedAfterToggle.items.map { it.isSelected }).containsExactly(true, true).inOrder()
     // pdfMember stays selected (default non-keep) so allSelectedForTrash becomes true.
     assertThat(syncedAfterToggle.allSelectedForTrash).isTrue()
 
@@ -825,10 +825,10 @@ class CleanupViewModelTest {
     val largeViewer = vm.uiState.value.resolvedImageViewer!!
     assertThat(largeViewer.duplicateInsightId).isNull()
     assertThat(largeViewer.items.map { it.key }).containsExactly(largeImage.id.relativePath)
-    assertThat(largeViewer.items.single().isSelectedForTrash).isFalse()
+    assertThat(largeViewer.items.single().isSelected).isFalse()
 
     vm.toggleLargeFileForTrash(largeImage.id)
-    assertThat(vm.uiState.value.resolvedImageViewer!!.items.single().isSelectedForTrash).isTrue()
+    assertThat(vm.uiState.value.resolvedImageViewer!!.items.single().isSelected).isTrue()
 
     vm.dismissImageViewer()
     assertThat(vm.uiState.value.resolvedImageViewer).isNull()

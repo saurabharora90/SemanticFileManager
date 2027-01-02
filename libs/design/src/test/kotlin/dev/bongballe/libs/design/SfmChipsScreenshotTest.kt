@@ -1,9 +1,6 @@
 package dev.bongballe.libs.design
 
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.unit.dp
@@ -19,8 +16,8 @@ import org.robolectric.annotation.GraphicsMode
 
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(qualifiers = "w412dp-h180dp-xhdpi")
-class SfmSectionHeaderTest {
+@Config(qualifiers = "w412dp-h240dp-xhdpi")
+class SfmChipsScreenshotTest {
 
   @get:Rule
   val composeTestRule = createComposeRule()
@@ -29,17 +26,17 @@ class SfmSectionHeaderTest {
   val roborazziRule = BongBalleRoborazziRule()
 
   @Test
-  fun section_header_with_trailing_badge() {
+  fun chip_row_selected_and_unselected() {
+    val chips = listOf("Folders", "Collections", "Types", "Trash")
     composeTestRule.setContentWithTheme {
-      SfmSectionHeader(
-        title = { SfmSectionHeaderDefaults.Title("Badges & Rows") },
-        modifier = Modifier.padding(16.dp),
-        trailingContent = {
-          SfmStatusBadge(tone = SfmBadgeTone.Secondary) {
-            Text(text = "42.8 GB free", style = MaterialTheme.typography.labelMediumEmphasized)
+      SfmChipRow(contentPadding = PaddingValues(16.dp)) {
+        chips.forEach { label ->
+          val selected = label == "Folders"
+          SfmFilterChip(selected = selected, onClick = {}) {
+            SfmFilterChipDefaults.Label(text = label, selected = selected)
           }
-        },
-      )
+        }
+      }
     }
     composeTestRule.onRoot().captureRoboImage()
   }

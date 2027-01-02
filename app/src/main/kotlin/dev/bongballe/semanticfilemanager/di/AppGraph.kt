@@ -34,6 +34,9 @@ interface AppGraph :
   @WithDispatcherType(DispatcherType.IO)
   fun ioDispatcher(): CoroutineDispatcher
 
+  @WithScope(AppScope::class)
+  fun appScope(): CoroutineScope
+
   @Provides
   fun provideApplicationContext(application: Application): Context = application
 

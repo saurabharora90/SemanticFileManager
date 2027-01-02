@@ -19,7 +19,7 @@ import org.robolectric.annotation.GraphicsMode
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(qualifiers = "w412dp-h520dp-xhdpi")
-class SfmTimelineCardTest {
+class SfmComparisonTableCardScreenshotTest {
 
   @get:Rule
   val composeTestRule = createComposeRule()
@@ -28,36 +28,39 @@ class SfmTimelineCardTest {
   val roborazziRule = BongBalleRoborazziRule()
 
   @Test
-  fun timeline_card_milestones() {
+  fun comparison_table_card_differences() {
     composeTestRule.setContentWithTheme {
       Box(modifier = Modifier.padding(16.dp)) {
-        SfmTimelineCard(
-          title = { SfmTimelineCardDefaults.Title("Lease renewal timeline") },
+        SfmComparisonTableCard(
+          title = { SfmComparisonTableCardDefaults.Title("Lease version comparison") },
+          columnAHeader = { SfmComparisonTableCardDefaults.ColumnHeader("2025") },
+          columnBHeader = { SfmComparisonTableCardDefaults.ColumnHeader("2026", emphasized = true) },
           footerContent = {
             SfmActionChipRow {
               SfmActionChipRowDefaults.Chip(
-                label = "Add to calendar",
+                label = "Compare versions",
                 emphasized = true,
-                leadingIcon = { SfmActionChipRowDefaults.Icon(R.drawable.ic_design_calendar_add) },
+                leadingIcon = { SfmActionChipRowDefaults.Icon(R.drawable.ic_design_compare) },
                 onClick = {},
               )
             }
           },
         ) {
-          SfmTimelineCardDefaults.Entry(
-            dateLabel = "Nov 15, 2026",
-            title = "Sign renewal addendum",
-            detail = "Required to keep the current garage parking rate.",
+          SfmComparisonTableCardDefaults.Row(
+            label = "Rent",
+            valueA = "$2,250/mo",
+            valueB = "$2,400/mo",
           )
-          SfmTimelineCardDefaults.Entry(
-            dateLabel = "Dec 1, 2026",
-            title = "Notice deadline if vacating",
-            detail = "30 days written notice required by lease section 4.",
+          SfmComparisonTableCardDefaults.Row(
+            label = "Parking",
+            valueA = "Included",
+            valueB = "Included",
           )
-          SfmTimelineCardDefaults.Entry(
-            dateLabel = "Jan 1, 2027",
-            title = "New lease term begins",
-            isLast = true,
+          SfmComparisonTableCardDefaults.Row(
+            label = "Pet fee",
+            valueA = "$35/mo",
+            valueB = "$50/mo",
+            showDivider = false,
           )
         }
       }

@@ -609,7 +609,7 @@ class NowViewModelTest {
     assertThat(item.sizeBytes).isEqualTo(400_000L)
     assertThat(item.lastModifiedEpochMillis).isEqualTo(nowEpochMillis)
     assertThat(item.subtitle).isEqualTo("${formatByteSize(400_000L)} · DCIM")
-    assertThat(item.isSelectedForTrash).isNull()
+    assertThat(item.isSelected).isNull()
 
     // Background index progress tick must not dismiss open viewer.
     fakeIndexer.progressFlow.value = IndexProgress.Indexing(processedCount = 1, totalCount = 5)

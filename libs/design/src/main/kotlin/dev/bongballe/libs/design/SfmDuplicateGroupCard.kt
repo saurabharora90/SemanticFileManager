@@ -28,13 +28,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.contentColorFor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -49,7 +50,6 @@ fun SfmDuplicateGroupCard(
   title: @Composable () -> Unit,
   modifier: Modifier = Modifier,
   containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
-  contentColor: Color = contentColorFor(containerColor),
   border: BorderStroke? = null,
   rationale: (@Composable () -> Unit)? = null,
   headerAction: (@Composable () -> Unit)? = null,
@@ -58,20 +58,20 @@ fun SfmDuplicateGroupCard(
   membersContent: @Composable ColumnScope.() -> Unit,
 ) {
   val motion = MaterialTheme.motionScheme
-  val footerGate = remember { FooterNoticeGate(initialVisible = footerNotice != null) }
-  val cachedFooterNotice = remember { SlotCache<(@Composable () -> Unit)?>(null) }
-  if (footerNotice != null) {
-    cachedFooterNotice.value = footerNotice
-    if (footerGate.transitionState == null) {
-      footerGate.transitionState = MutableTransitionState(false)
+  val footerTransitionState = remember { MutableTransitionState(footerNotice != null) }
+  var retainedFooterNotice by remember { mutableStateOf(footerNotice) }
+  val latestFooterNotice by rememberUpdatedState(footerNotice)
+  SideEffect(footerNotice) {
+    if (footerNotice != null) {
+      retainedFooterNotice = footerNotice
     }
+    footerTransitionState.targetState = footerNotice != null
   }
 
   Surface(
     modifier = modifier.fillMaxWidth(),
     shape = MaterialTheme.shapes.extraLarge,
     color = containerColor,
-    contentColor = contentColor,
     border = border,
   ) {
     Column(
@@ -99,32 +99,22 @@ fun SfmDuplicateGroupCard(
           verticalArrangement = Arrangement.spacedBy(8.dp),
           content = membersContent,
         )
-        val footerTransitionState = footerGate.transitionState
-        if (footerTransitionState != null) {
-          val latestFooterNotice by rememberUpdatedState(footerNotice)
-          val targetVisible = footerNotice != null
-          SideEffect(footerTransitionState, targetVisible) {
-            if (footerTransitionState.targetState != targetVisible) {
-              footerTransitionState.targetState = targetVisible
+        AnimatedVisibility(
+          visibleState = footerTransitionState,
+          enter = expandVertically(motion.fastSpatialSpec()) + fadeIn(motion.fastEffectsSpec()),
+          exit = shrinkVertically(motion.fastSpatialSpec()) + fadeOut(motion.fastEffectsSpec()),
+          label = "duplicateCardFooterNotice",
+        ) {
+          val activeNotice = retainedFooterNotice
+          if (activeNotice != null) {
+            Box(modifier = Modifier.padding(top = 10.dp)) {
+              activeNotice()
             }
           }
-          AnimatedVisibility(
-            visibleState = footerTransitionState,
-            enter = expandVertically(motion.fastSpatialSpec()) + fadeIn(motion.fastEffectsSpec()),
-            exit = shrinkVertically(motion.fastSpatialSpec()) + fadeOut(motion.fastEffectsSpec()),
-            label = "duplicateCardFooterNotice",
-          ) {
-            val activeNotice = cachedFooterNotice.value
-            if (activeNotice != null) {
-              Box(modifier = Modifier.padding(top = 10.dp)) {
-                activeNotice()
-              }
-            }
-            DisposableEffect(Unit) {
-              onDispose {
-                if (latestFooterNotice == null) {
-                  cachedFooterNotice.value = null
-                }
+          DisposableEffect(Unit) {
+            onDispose {
+              if (latestFooterNotice == null) {
+                retainedFooterNotice = null
               }
             }
           }
@@ -135,19 +125,7 @@ fun SfmDuplicateGroupCard(
   }
 }
 
-private class SlotCache<T>(var value: T)
-
 private val MemberRowShape = RoundedCornerShape(16.dp)
-
-private class FooterNoticeGate(initialVisible: Boolean) {
-  var transitionState: MutableTransitionState<Boolean>? =
-    if (initialVisible) MutableTransitionState(true) else null
-}
-
-private class KeepToggleGate(val initialKept: Boolean) {
-  var everChanged: Boolean = false
-  var transitionState: MutableTransitionState<Boolean>? = null
-}
 
 @Composable
 private fun MemberActionControl(
@@ -211,14 +189,13 @@ object SfmDuplicateGroupCardDefaults {
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    label: String = "Ignore",
   ) {
     TextButton(
       onClick = onClick,
       enabled = enabled,
       modifier = modifier,
     ) {
-      Text(text = label, style = MaterialTheme.typography.labelLargeEmphasized)
+      Text(text = "Ignore", style = MaterialTheme.typography.labelLargeEmphasized)
     }
   }
 
@@ -230,7 +207,6 @@ object SfmDuplicateGroupCardDefaults {
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    keepBadgeLabel: String = "Keep",
     leadingContent: (@Composable () -> Unit)? = null,
   ) {
     val colors = MaterialTheme.colorScheme
@@ -239,9 +215,9 @@ object SfmDuplicateGroupCardDefaults {
     val containerColor = if (isKept) colors.secondaryContainer else colors.surfaceContainerHigh
     val contentColor = if (isKept) colors.onSecondaryContainer else colors.onSurface
     val border = if (isKept) BorderStroke(1.dp, colors.secondary.copy(alpha = 0.55f)) else null
-    val keepGate = remember { KeepToggleGate(initialKept = isKept) }
-    if (isKept != keepGate.initialKept) {
-      keepGate.everChanged = true
+    val transitionState = remember { MutableTransitionState(isKept) }
+    SideEffect(isKept) {
+      transitionState.targetState = isKept
     }
 
     SfmListItemCard(
@@ -261,41 +237,25 @@ object SfmDuplicateGroupCardDefaults {
         SfmFileRowDefaults.Subtitle(text = metaText)
       },
       trailingContent = {
-        if (!keepGate.everChanged) {
+        val transition = rememberTransition(transitionState, label = "duplicateMemberActionToggle")
+        transition.AnimatedContent(
+          contentAlignment = Alignment.Center,
+          transitionSpec = {
+            (
+              fadeIn(motion.fastEffectsSpec()) +
+                scaleIn(motion.fastSpatialSpec(), initialScale = 0.8f)
+              ) togetherWith (
+              fadeOut(motion.fastEffectsSpec()) +
+                scaleOut(motion.fastSpatialSpec(), targetScale = 0.8f)
+              )
+          },
+        ) { kept ->
           MemberActionControl(
-            kept = isKept,
-            keepBadgeLabel = keepBadgeLabel,
+            kept = kept,
+            keepBadgeLabel = "Keep",
             enabled = enabled,
             onToggle = onToggle,
           )
-        } else {
-          val transitionState = keepGate.transitionState
-            ?: MutableTransitionState(keepGate.initialKept).also { keepGate.transitionState = it }
-          SideEffect(transitionState, isKept) {
-            if (transitionState.targetState != isKept) {
-              transitionState.targetState = isKept
-            }
-          }
-          val transition = rememberTransition(transitionState, label = "duplicateMemberActionToggle")
-          transition.AnimatedContent(
-            contentAlignment = Alignment.Center,
-            transitionSpec = {
-              (
-                fadeIn(motion.fastEffectsSpec()) +
-                  scaleIn(motion.fastSpatialSpec(), initialScale = 0.8f)
-                ) togetherWith (
-                fadeOut(motion.fastEffectsSpec()) +
-                  scaleOut(motion.fastSpatialSpec(), targetScale = 0.8f)
-                )
-            },
-          ) { kept ->
-            MemberActionControl(
-              kept = kept,
-              keepBadgeLabel = keepBadgeLabel,
-              enabled = enabled,
-              onToggle = onToggle,
-            )
-          }
         }
       },
     )

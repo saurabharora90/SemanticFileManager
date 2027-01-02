@@ -2,7 +2,6 @@ package dev.bongballe.libs.design
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -23,7 +22,7 @@ import org.robolectric.annotation.GraphicsMode
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(qualifiers = "w412dp-h300dp-xhdpi")
-class SfmButtonsTest {
+class SfmListItemCardScreenshotTest {
 
   @get:Rule
   val composeTestRule = createComposeRule()
@@ -32,35 +31,42 @@ class SfmButtonsTest {
   val roborazziRule = BongBalleRoborazziRule()
 
   @Test
-  fun button_variants() {
+  fun default_and_selected_states() {
     composeTestRule.setContentWithTheme {
+      val colors = MaterialTheme.colorScheme
       val typography = MaterialTheme.typography
       Column(
         modifier = Modifier.padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          SfmPrimaryButton(onClick = {}) {
-            Text(text = "Primary", style = typography.labelLargeEmphasized)
-          }
-          SfmTonalButton(onClick = {}) {
-            Text(text = "Tonal", style = typography.labelLargeEmphasized)
-          }
-          SfmOutlinedButton(onClick = {}) {
-            Text(text = "Outlined", style = typography.labelLargeEmphasized)
-          }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          SfmPrimaryButton(onClick = {}, enabled = false) {
-            Text(text = "Primary", style = typography.labelLargeEmphasized)
-          }
-          SfmTonalButton(onClick = {}, enabled = false) {
-            Text(text = "Tonal", style = typography.labelLargeEmphasized)
-          }
-          SfmOutlinedButton(onClick = {}, enabled = false) {
-            Text(text = "Outlined", style = typography.labelLargeEmphasized)
-          }
-        }
+        SfmListItemCard(
+          headlineContent = {
+            Text(text = "Lease_2027_Final.pdf", style = typography.titleSmallEmphasized)
+          },
+          supportingContent = {
+            Text(
+              text = "2.4 MB · Today",
+              style = typography.bodySmall,
+              color = colors.onSurfaceVariant,
+            )
+          },
+          trailingContent = {
+            SfmStatusBadge(tone = SfmBadgeTone.Warning) {
+              Text(text = "Due in 12d", style = typography.labelSmallEmphasized)
+            }
+          },
+          onClick = {},
+        )
+        SfmListItemCard(
+          selected = true,
+          headlineContent = {
+            Text(text = "PayStub_Dec2026.pdf", style = typography.titleSmallEmphasized)
+          },
+          supportingContent = {
+            Text(text = "Selected state", style = typography.bodySmall)
+          },
+          onClick = {},
+        )
       }
     }
     composeTestRule.onRoot().captureRoboImage()

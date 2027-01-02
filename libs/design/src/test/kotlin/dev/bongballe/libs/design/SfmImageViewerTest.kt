@@ -152,35 +152,37 @@ class SfmImageViewerTest {
           file = null,
           displayName = "Original.jpg",
           subtitle = "1.2 MB · Documents",
-          isSelectedForTrash = false,
+          isSelected = false,
         ),
         SfmImageViewerItem(
           key = "copy.jpg",
           file = null,
           displayName = "IMG_Copy.jpg",
           subtitle = "1.2 MB · WhatsApp",
-          isSelectedForTrash = true,
+          isSelected = true,
         ),
       ),
     )
 
     composeTestRule.setContentWithTheme {
-      val allSelected = items.all { it.isSelectedForTrash == true }
+      val allSelected = items.all { it.isSelected == true }
       SfmImageViewerDialog(
         items = items,
         initialKey = "copy.jpg",
         onDismissRequest = {},
+        selectedLabel = "Selected for Trash",
+        unselectedLabel = "Keep",
         onToggleSelection = { toggled ->
           items = items.map { item ->
             if (item.key == toggled.key) {
-              item.copy(isSelectedForTrash = !(item.isSelectedForTrash ?: false))
+              item.copy(isSelected = !(item.isSelected ?: false))
             } else {
               item
             }
           }
         },
         selectionNotice = if (allSelected) {
-          { SfmImageViewerDefaults.AllCopiesTrashNotice() }
+          { SfmImageViewerDefaults.NoticePill("All copies will move to Trash") }
         } else {
           null
         },
@@ -424,14 +426,14 @@ class SfmImageViewerTest {
         file = null,
         displayName = "IMG-20250830-0001.jpg",
         subtitle = "1.0 MB · Documents",
-        isSelectedForTrash = false,
+        isSelected = false,
       ),
       SfmImageViewerItem(
         key = "copy",
         file = null,
         displayName = "IMG-20250830-WA0001.jpg",
         subtitle = "1.0 MB · WhatsApp",
-        isSelectedForTrash = true,
+        isSelected = true,
       ),
     )
     composeTestRule.setContentWithTheme {
@@ -466,14 +468,14 @@ class SfmImageViewerTest {
         file = null,
         displayName = "IMG-20250830-0001.jpg",
         subtitle = "1.0 MB · Documents",
-        isSelectedForTrash = true,
+        isSelected = true,
       ),
       SfmImageViewerItem(
         key = "copy",
         file = null,
         displayName = "IMG-20250830-WA0001.jpg",
         subtitle = "1.0 MB · WhatsApp",
-        isSelectedForTrash = true,
+        isSelected = true,
       ),
     )
     composeTestRule.setContentWithTheme {
@@ -491,8 +493,10 @@ class SfmImageViewerTest {
           SfmImageViewerDefaults.BottomOverlay(
             items = items,
             currentIndex = currentIndex,
+            selectedLabel = "Selected for Trash",
+            unselectedLabel = "Keep",
             onToggleSelection = {},
-            selectionNotice = { SfmImageViewerDefaults.AllCopiesTrashNotice() },
+            selectionNotice = { SfmImageViewerDefaults.NoticePill("All copies will move to Trash") },
           )
         },
         pageContent = { item, _, _ -> MockPhotoCanvas(label = item.displayName) },

@@ -1986,7 +1986,7 @@ class FilesViewModelTest {
       .containsExactly(alpha.name, beta.name, gamma.name)
       .inOrder()
     assertThat(folderViewer.items.all { it.subtitle.isEmpty() }).isTrue()
-    assertThat(folderViewer.items.all { it.isSelectedForTrash == null }).isTrue()
+    assertThat(folderViewer.items.all { it.isSelected == null }).isTrue()
     assertThat(formatFilesViewerSubtitle(folderViewer.items.first(), vm.uiState.value.nowEpochMillis))
       .contains(formatByteSize(alpha.length()))
     vm.dismissImageViewer()
@@ -2074,11 +2074,11 @@ class FilesViewModelTest {
     assertThat(viewer.isDuplicateSheet).isTrue()
     assertThat(viewer.initialKey).isEqualTo(idB.relativePath)
     assertThat(viewer.items.map { it.key }).containsExactly(idA.relativePath, idB.relativePath).inOrder()
-    assertThat(viewer.items.map { it.isSelectedForTrash }).containsExactly(false, true).inOrder()
+    assertThat(viewer.items.map { it.isSelected }).containsExactly(false, true).inOrder()
 
     vm.toggleDuplicateSheetMember(idA)
     val synced = vm.uiState.value.resolvedImageViewer!!
-    assertThat(synced.items.map { it.isSelectedForTrash }).containsExactly(true, true).inOrder()
+    assertThat(synced.items.map { it.isSelected }).containsExactly(true, true).inOrder()
     assertThat(synced.allSelectedForTrash).isTrue()
 
     // Dismissing the underlying duplicate sheet also clears its linked image viewer.

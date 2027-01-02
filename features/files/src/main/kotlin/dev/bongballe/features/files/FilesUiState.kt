@@ -349,7 +349,7 @@ data class FilesUiState(
                 subtitle = "${formatByteSize(member.sizeBytes)} · ${member.sourceLabel}",
                 lastModifiedEpochMillis = member.lastModifiedEpochMillis,
                 sizeBytes = member.sizeBytes,
-                isSelectedForTrash = member.isSelectedForTrash,
+                isSelected = member.isSelectedForTrash,
               )
             }
           if (imageItems.isEmpty()) {

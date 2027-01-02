@@ -1253,6 +1253,8 @@ private fun FilesModalHosts(
       initialKey = viewer.initialKey,
       onDismissRequest = onDismissImageViewer,
       subtitleFormatter = subtitleFormatter,
+      selectedLabel = "Selected for Trash",
+      unselectedLabel = "Keep",
       onToggleSelection = if (viewer.isDuplicateSheet) {
         { item -> onInsightToggleDuplicateMember(DocumentId(item.key)) }
       } else {
@@ -1260,7 +1262,7 @@ private fun FilesModalHosts(
       },
       onOpenExternal = { item -> item.file?.let(onOpenExternalImage) },
       selectionNotice = if (viewer.allSelectedForTrash) {
-        { SfmImageViewerDefaults.AllCopiesTrashNotice() }
+        { SfmImageViewerDefaults.NoticePill("All copies will move to Trash") }
       } else {
         null
       },

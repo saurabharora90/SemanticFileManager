@@ -19,7 +19,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /**
@@ -28,14 +27,12 @@ import androidx.compose.ui.unit.dp
 @Composable
 fun SfmActionChipRow(
   modifier: Modifier = Modifier,
-  horizontalSpacing: Dp = 8.dp,
-  verticalSpacing: Dp = 8.dp,
   content: @Composable FlowRowScope.() -> Unit,
 ) {
   FlowRow(
     modifier = modifier.fillMaxWidth(),
-    horizontalArrangement = Arrangement.spacedBy(horizontalSpacing),
-    verticalArrangement = Arrangement.spacedBy(verticalSpacing),
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
+    verticalArrangement = Arrangement.spacedBy(8.dp),
     content = content,
   )
 }

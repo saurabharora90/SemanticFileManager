@@ -382,7 +382,7 @@ class NowViewModel internal constructor(
       subtitle = subtitle,
       lastModifiedEpochMillis = deadline.sourceLastModifiedEpochMillis,
       sizeBytes = deadline.sourceSizeBytes,
-      isSelectedForTrash = null,
+      isSelected = null,
     )
     _uiState.update {
       it.copy(

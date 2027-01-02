@@ -24,7 +24,6 @@ import androidx.compose.material3.contentColorFor
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
@@ -38,8 +37,6 @@ import androidx.compose.ui.unit.dp
 fun SfmDeadlineCard(
   title: @Composable () -> Unit,
   modifier: Modifier = Modifier,
-  containerColor: Color = MaterialTheme.colorScheme.secondaryContainer,
-  contentColor: Color = contentColorFor(containerColor),
   border: BorderStroke? = null,
   eyebrow: (@Composable () -> Unit)? = null,
   headerAction: (@Composable () -> Unit)? = null,
@@ -48,11 +45,12 @@ fun SfmDeadlineCard(
   supportingContent: (@Composable () -> Unit)? = null,
   actionContent: (@Composable () -> Unit)? = null,
 ) {
+  val containerColor = MaterialTheme.colorScheme.secondaryContainer
   Surface(
     modifier = modifier.fillMaxWidth(),
     shape = MaterialTheme.shapes.extraLarge,
     color = containerColor,
-    contentColor = contentColor,
+    contentColor = contentColorFor(containerColor),
     border = border,
   ) {
     Column(
@@ -112,14 +110,12 @@ object SfmDeadlineCardDefaults {
   fun Title(
     text: String,
     modifier: Modifier = Modifier,
-    maxLines: Int = 2,
-    overflow: TextOverflow = TextOverflow.Ellipsis,
   ) {
     Text(
       text = text,
       style = MaterialTheme.typography.titleLargeEmphasized,
-      maxLines = maxLines,
-      overflow = overflow,
+      maxLines = 2,
+      overflow = TextOverflow.Ellipsis,
       modifier = modifier,
     )
   }
@@ -128,15 +124,13 @@ object SfmDeadlineCardDefaults {
   fun Subtitle(
     text: String,
     modifier: Modifier = Modifier,
-    maxLines: Int = 3,
-    overflow: TextOverflow = TextOverflow.Ellipsis,
   ) {
     Text(
       text = text,
       style = MaterialTheme.typography.bodyMedium,
       color = LocalContentColor.current.copy(alpha = 0.88f),
-      maxLines = maxLines,
-      overflow = overflow,
+      maxLines = 3,
+      overflow = TextOverflow.Ellipsis,
       modifier = modifier,
     )
   }
@@ -175,7 +169,6 @@ object SfmDeadlineCardDefaults {
   fun IgnoreAction(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    label: String = "Ignore",
   ) {
     TextButton(
       onClick = onClick,
@@ -183,7 +176,7 @@ object SfmDeadlineCardDefaults {
       colors = ButtonDefaults.textButtonColors(contentColor = LocalContentColor.current),
       contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
     ) {
-      Text(text = label, style = MaterialTheme.typography.labelLargeEmphasized)
+      Text(text = "Ignore", style = MaterialTheme.typography.labelLargeEmphasized)
     }
   }
 
@@ -233,7 +226,6 @@ object SfmDeadlineCardDefaults {
   fun AddToCalendarButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    label: String = "Add to calendar",
   ) {
     val colors = MaterialTheme.colorScheme
     SfmTonalButton(
@@ -248,7 +240,7 @@ object SfmDeadlineCardDefaults {
         modifier = Modifier.size(18.dp),
       )
       Text(
-        text = label,
+        text = "Add to calendar",
         style = MaterialTheme.typography.labelLargeEmphasized,
       )
     }
