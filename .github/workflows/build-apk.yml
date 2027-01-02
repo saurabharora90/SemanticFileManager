@@ -95,6 +95,24 @@ jobs:
             echo "branch=${branch}"
           } >> "$GITHUB_OUTPUT"
 
+      - name: Validate release signing secrets
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          missing=()
+          [[ -z "${RELEASE_KEYSTORE_BASE64:-}" ]] && missing+=("RELEASE_KEYSTORE_BASE64")
+          [[ -z "${RELEASE_STORE_PASSWORD:-}" ]] && missing+=("RELEASE_STORE_PASSWORD")
+          [[ -z "${RELEASE_KEY_ALIAS:-}" ]] && missing+=("RELEASE_KEY_ALIAS")
+          [[ -z "${RELEASE_KEY_PASSWORD:-}" ]] && missing+=("RELEASE_KEY_PASSWORD")
+          if [[ "${#missing[@]}" -gt 0 ]]; then
+            echo "::error::Missing required GitHub Secrets for signing: ${missing[*]}"
+            exit 1
+          fi
+
       - name: Bump version.properties
         env:
           BUMP_TYPE: ${{ inputs.bump }}
@@ -111,29 +129,63 @@ jobs:
         with:
           cache-read-only: true
 
-      - name: Assemble debug APK
-        run: ./gradlew :app:assembleDebug
+      - name: Decode release signing keystore
+        id: signing
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          keystore_path="${RUNNER_TEMP}/release.keystore"
+          (umask 077 && printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '\r\n' | base64 --decode > "$keystore_path")
+          echo "keystore_path=${keystore_path}" >> "$GITHUB_OUTPUT"
 
-      - name: Prepare versioned APK filename
+      - name: Assemble signed internal APK
+        env:
+          RELEASE_STORE_FILE: ${{ steps.signing.outputs.keystore_path }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: ./gradlew :app:assembleInternal
+
+      - name: Clean up release signing keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/release.keystore"
+
+      - name: Prepare versioned APK and mapping filenames
         id: apk
         env:
           TAG: ${{ steps.preflight.outputs.tag }}
           VERSION_CODE: ${{ steps.preflight.outputs.version_code }}
         run: |
           set -euo pipefail
-          filename="semantic-file-manager-${TAG}-code${VERSION_CODE}-debug.apk"
-          apk_path="app/build/outputs/apk/debug/${filename}"
-          cp app/build/outputs/apk/debug/app-debug.apk "$apk_path"
+          filename="semantic-file-manager-${TAG}-code${VERSION_CODE}-internal.apk"
+          apk_path="app/build/outputs/apk/internal/${filename}"
+          cp app/build/outputs/apk/internal/app-internal.apk "$apk_path"
+          mapping_artifact_name="semantic-file-manager-${TAG}-code${VERSION_CODE}-internal-mapping"
+          mapping_filename="${mapping_artifact_name}.txt"
+          mapping_path="app/build/outputs/mapping/internal/${mapping_filename}"
+          cp app/build/outputs/mapping/internal/mapping.txt "$mapping_path"
           {
             echo "path=${apk_path}"
             echo "filename=${filename}"
+            echo "mapping_path=${mapping_path}"
+            echo "mapping_filename=${mapping_filename}"
+            echo "mapping_artifact_name=${mapping_artifact_name}"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Upload debug APK
+      - name: Upload internal APK
         uses: actions/upload-artifact@v7
         with:
           path: ${{ steps.apk.outputs.path }}
           archive: false
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Upload internal R8 mapping
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.apk.outputs.mapping_artifact_name }}
+          path: ${{ steps.apk.outputs.mapping_path }}
           retention-days: 90
           if-no-files-found: error
 
@@ -148,6 +200,7 @@ jobs:
           TAG: ${{ steps.preflight.outputs.tag }}
           BRANCH: ${{ steps.preflight.outputs.branch }}
           APK_FILENAME: ${{ steps.apk.outputs.filename }}
+          MAPPING_FILENAME: ${{ steps.apk.outputs.mapping_filename }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
@@ -167,6 +220,7 @@ jobs:
           - Bump type: \`${BUMP_TYPE}\`
           - Tag: \`${TAG}\`
           - APK artifact: \`${APK_FILENAME}\`
+          - R8 mapping: \`${MAPPING_FILENAME}\`
           EOF
           )"
 
@@ -195,6 +249,7 @@ jobs:
           VERSION_CODE: ${{ steps.preflight.outputs.version_code }}
           TAG: ${{ steps.preflight.outputs.tag }}
           APK_FILENAME: ${{ steps.apk.outputs.filename }}
+          MAPPING_FILENAME: ${{ steps.apk.outputs.mapping_filename }}
           PR_URL: ${{ steps.publish.outputs.pr_url }}
           AUTO_MERGE_STATUS: ${{ steps.publish.outputs.auto_merge_status }}
         run: |
@@ -207,6 +262,7 @@ jobs:
             echo "| Version | \`${VERSION_NAME}\` (\`${VERSION_CODE}\`) |"
             echo "| Bump type | \`${BUMP_TYPE}\` |"
             echo "| APK artifact | \`${APK_FILENAME}\` |"
+            echo "| R8 mapping | \`${MAPPING_FILENAME}\` |"
             echo "| Git tag | \`${TAG}\` |"
             echo "| Bump PR | ${PR_URL} |"
             echo "| Auto-merge | ${AUTO_MERGE_STATUS} |"

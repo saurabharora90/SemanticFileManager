@@ -19,6 +19,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import logcat.LogPriority
+import logcat.LogcatLogger
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -425,8 +426,71 @@ class BugReportCollectorAndExporterTest {
     }
   }
 
+  @Test
+  fun installOnAppStartup_registersLoggerWhenDebugToolsEnabledOnly(): Unit = runBlocking {
+    val context = RuntimeEnvironment.getApplication()
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    LogcatLogger.uninstall()
+    LogcatLogger.loggers.clear()
+    try {
+      val internalHost = DebugBugReportHost(
+        context = context,
+        appConfig = FakeAppConfig(
+          isDebug = false,
+          isDebugToolsEnabled = true,
+          applicationId = "dev.bongballe.semanticfilemanager",
+          buildType = "internal",
+          versionName = "1.0",
+          versionCode = 1,
+        ),
+        ioContext = Dispatchers.IO,
+        appScope = appScope,
+        exporter = BugReportExporter(
+          context = context,
+          ioContext = Dispatchers.IO,
+          downloadsDestination = InMemoryDownloadsDestination(),
+        ),
+      )
+
+      internalHost.installOnAppStartup()
+      assertThat(LogcatLogger.isInstalled).isTrue()
+      assertThat(LogcatLogger.loggers.any { it is InMemoryLogcatLogger }).isTrue()
+
+      LogcatLogger.uninstall()
+      LogcatLogger.loggers.clear()
+
+      val releaseHost = DebugBugReportHost(
+        context = context,
+        appConfig = FakeAppConfig(
+          isDebug = false,
+          isDebugToolsEnabled = false,
+          applicationId = "dev.bongballe.semanticfilemanager",
+          buildType = "release",
+          versionName = "1.0",
+          versionCode = 1,
+        ),
+        ioContext = Dispatchers.IO,
+        appScope = appScope,
+        exporter = BugReportExporter(
+          context = context,
+          ioContext = Dispatchers.IO,
+          downloadsDestination = InMemoryDownloadsDestination(),
+        ),
+      )
+
+      releaseHost.installOnAppStartup()
+      assertThat(LogcatLogger.isInstalled).isFalse()
+      assertThat(LogcatLogger.loggers).isEmpty()
+    } finally {
+      appScope.cancel()
+      LogcatLogger.uninstall()
+      LogcatLogger.loggers.clear()
+    }
+  }
+
   private data class FakeAppConfig(
     override val isDebug: Boolean,
+    override val isDebugToolsEnabled: Boolean = isDebug,
     override val applicationId: String,
     override val buildType: String,
     override val versionName: String,

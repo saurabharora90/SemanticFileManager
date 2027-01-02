@@ -31,12 +31,12 @@ jobs:
         with:
           cache-read-only: true
 
-      - name: Run static checks and assemble debug APK
+      - name: Run static checks and assemble APKs
         run: |
           ./gradlew \
             -Dorg.gradle.jvmargs="-Xmx6g -Dfile.encoding=UTF-8" \
             -Pkotlin.daemon.jvmargs="-Xmx3g" \
-            spotlessCheck ciDetekt dependencyGuard assembleDebug
+            spotlessCheck ciDetekt dependencyGuard assembleDebug assembleInternal :app:compileReleaseKotlin
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v7

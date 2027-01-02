@@ -83,14 +83,14 @@ class DefaultDocumentAskRepository(
       }
 
       val startMark = TimeSource.Monotonic.markNow()
-      logcat(LogPriority.INFO) {
+      logcat(LogPriority.INFO, tag = LOG_TAG) {
         "Ask started: scopedToDossier=${dossierId != null}, maxContextChunks=$maxContextChunks"
       }
 
       val availability = llmEngine.checkAvailability()
       if (availability !is LlmAvailability.Ready) {
         val reason = availability.toReasonString()
-        logcat(LogPriority.WARN) { "Ask skipped because LLM unavailable: $reason" }
+        logcat(LogPriority.WARN, tag = LOG_TAG) { "Ask skipped because LLM unavailable: $reason" }
         return@withContext AskAnswer(
           answer = reason,
           citations = emptyList(),
@@ -101,7 +101,7 @@ class DefaultDocumentAskRepository(
 
       val hits = retrieveContextHits(trimmed, dossierId, maxContextChunks)
       if (hits.isEmpty()) {
-        logcat(LogPriority.INFO) { "Ask found 0 matching local documents" }
+        logcat(LogPriority.INFO, tag = LOG_TAG) { "Ask found 0 matching local documents" }
         return@withContext AskAnswer(
           answer = "No matching local documents were found for this question.",
           citations = emptyList(),
@@ -133,7 +133,9 @@ class DefaultDocumentAskRepository(
               maxOutputTokens = ASK_MAX_OUTPUT_TOKENS,
             )
             parseAskUiResponseOrNull(rawOutput) ?: run {
-              logcat(LogPriority.WARN) { "Ask JSON fallback returned unrecoverable JSON; retrying plain text" }
+              logcat(LogPriority.WARN, tag = LOG_TAG) {
+                "Ask JSON fallback returned unrecoverable JSON; retrying plain text"
+              }
               val plainOutput = llmEngine.generate(
                 prompt = buildPlainTextAskPrompt(trimmed, allCitations),
                 maxOutputTokens = DEFAULT_PLAIN_TEXT_MAX_TOKENS,
@@ -142,7 +144,7 @@ class DefaultDocumentAskRepository(
             }
           }
           StructuredAskResult.Failed -> {
-            logcat(LogPriority.WARN) { "Structured Ask failed; retrying once with plain text prompt" }
+            logcat(LogPriority.WARN, tag = LOG_TAG) { "Structured Ask failed; retrying once with plain text prompt" }
             val plainOutput = llmEngine.generate(
               prompt = buildPlainTextAskPrompt(trimmed, allCitations),
               maxOutputTokens = DEFAULT_PLAIN_TEXT_MAX_TOKENS,
@@ -159,8 +161,8 @@ class DefaultDocumentAskRepository(
           groundedCards.firstNotNullOfOrNull { it.title.takeIf(String::isNotBlank) }
             ?: UNREADABLE_ANSWER_FALLBACK
         }
-        logcat(LogPriority.INFO) {
-          "Ask completed: structured=${structured::class.simpleName}, citations=${usedCitations.size}, " +
+        logcat(LogPriority.INFO, tag = LOG_TAG) {
+          "Ask completed: structured=${structured.logName}, citations=${usedCitations.size}, " +
             "cards=${groundedCards.size}, grounded=$isGrounded, " +
             "elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
         }
@@ -173,16 +175,16 @@ class DefaultDocumentAskRepository(
       } catch (ce: CancellationException) {
         throw ce
       } catch (e: LlmQuotaExceededException) {
-        logcat(LogPriority.WARN) { "Ask hit LLM quota: ${e.message}" }
+        logcat(LogPriority.WARN, tag = LOG_TAG) { "Ask hit LLM quota: ${e.message}" }
         failedAskAnswer(allCitations, e.message ?: "On-device AI quota exceeded.")
       } catch (e: LlmBackgroundBlockedException) {
-        logcat(LogPriority.WARN) { "Ask blocked in background: ${e.message}" }
+        logcat(LogPriority.WARN, tag = LOG_TAG) { "Ask blocked in background: ${e.message}" }
         failedAskAnswer(allCitations, e.message ?: "Keep the app open to ask questions.")
       } catch (e: LlmTransientException) {
-        logcat(LogPriority.WARN) { "Ask hit transient LLM error: ${e.asLog()}" }
+        logcat(LogPriority.WARN, tag = LOG_TAG) { "Ask hit transient LLM error: ${e.asLog()}" }
         failedAskAnswer(allCitations, e.message ?: "On-device AI is temporarily unavailable.")
       } catch (e: IllegalStateException) {
-        logcat(LogPriority.ERROR) { "Ask generation failed: ${e.asLog()}" }
+        logcat(LogPriority.ERROR, tag = LOG_TAG) { "Ask generation failed: ${e.asLog()}" }
         failedAskAnswer(allCitations, e.message?.takeIf { it.isNotBlank() } ?: "On-device inference failed.")
       }
     }
@@ -193,11 +195,11 @@ class DefaultDocumentAskRepository(
   ): DocumentComparison =
     withContext(ioContext) {
       val startMark = TimeSource.Monotonic.markNow()
-      logcat(LogPriority.INFO) { "Version comparison started" }
+      logcat(LogPriority.INFO, tag = LOG_TAG) { "Version comparison started" }
       val availability = llmEngine.checkAvailability()
       if (availability !is LlmAvailability.Ready) {
         val reason = availability.toReasonString()
-        logcat(LogPriority.WARN) { "Version comparison skipped because LLM unavailable: $reason" }
+        logcat(LogPriority.WARN, tag = LOG_TAG) { "Version comparison skipped because LLM unavailable: $reason" }
         return@withContext DocumentComparison(
           previousDocumentId = previousId,
           latestDocumentId = latestId,
@@ -213,7 +215,7 @@ class DefaultDocumentAskRepository(
       } catch (ce: CancellationException) {
         throw ce
       } catch (e: IOException) {
-        logcat(LogPriority.WARN) { "Version comparison could not read files (${e::class.simpleName})" }
+        logcat(LogPriority.WARN, tag = LOG_TAG) { "Version comparison could not read files (${e::class.simpleName})" }
         return@withContext failedComparison(
           previousId,
           latestId,
@@ -221,7 +223,9 @@ class DefaultDocumentAskRepository(
           "Could not read one or both documents from storage.",
         )
       } catch (e: SecurityException) {
-        logcat(LogPriority.WARN) { "Version comparison denied storage/PDF access (${e::class.simpleName})" }
+        logcat(LogPriority.WARN, tag = LOG_TAG) {
+          "Version comparison denied storage/PDF access (${e::class.simpleName})"
+        }
         return@withContext failedComparison(
           previousId,
           latestId,
@@ -229,7 +233,7 @@ class DefaultDocumentAskRepository(
           "One of the documents is locked or inaccessible.",
         )
       } catch (e: OcrUnavailableException) {
-        logcat(LogPriority.WARN) { "Version comparison OCR unavailable (script=${e.scriptName})" }
+        logcat(LogPriority.WARN, tag = LOG_TAG) { "Version comparison OCR unavailable (script=${e.scriptName})" }
         return@withContext failedComparison(
           previousId,
           latestId,
@@ -255,7 +259,7 @@ class DefaultDocumentAskRepository(
           ),
         )
       if (prevText.isBlank() || latestText.isBlank()) {
-        logcat(LogPriority.INFO) { "Version comparison skipped because extracted text was blank" }
+        logcat(LogPriority.INFO, tag = LOG_TAG) { "Version comparison skipped because extracted text was blank" }
         return@withContext failedComparison(
           previousId,
           latestId,
@@ -275,7 +279,7 @@ class DefaultDocumentAskRepository(
             .filter { it.isNotEmpty() }
         val summary = lines.firstOrNull { !it.startsWith("-") && !it.startsWith("*") && !it.startsWith("•") }
           ?: raw.trim()
-        logcat(LogPriority.INFO) {
+        logcat(LogPriority.INFO, tag = LOG_TAG) {
           "Version comparison completed: keyChanges=${bulletLines.size}, " +
             "elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
         }
@@ -289,16 +293,16 @@ class DefaultDocumentAskRepository(
       } catch (ce: CancellationException) {
         throw ce
       } catch (e: LlmQuotaExceededException) {
-        logcat(LogPriority.WARN) { "Version comparison hit LLM quota: ${e.message}" }
+        logcat(LogPriority.WARN, tag = LOG_TAG) { "Version comparison hit LLM quota: ${e.message}" }
         failedComparison(previousId, latestId, citations, e.message ?: "On-device AI quota exceeded.")
       } catch (e: LlmBackgroundBlockedException) {
-        logcat(LogPriority.WARN) { "Version comparison blocked in background: ${e.message}" }
+        logcat(LogPriority.WARN, tag = LOG_TAG) { "Version comparison blocked in background: ${e.message}" }
         failedComparison(previousId, latestId, citations, e.message ?: "Keep the app open to compare documents.")
       } catch (e: LlmTransientException) {
-        logcat(LogPriority.WARN) { "Version comparison hit transient LLM error: ${e.asLog()}" }
+        logcat(LogPriority.WARN, tag = LOG_TAG) { "Version comparison hit transient LLM error: ${e.asLog()}" }
         failedComparison(previousId, latestId, citations, e.message ?: "On-device AI is temporarily unavailable.")
       } catch (e: IllegalStateException) {
-        logcat(LogPriority.ERROR) { "Version comparison failed: ${e.asLog()}" }
+        logcat(LogPriority.ERROR, tag = LOG_TAG) { "Version comparison failed: ${e.asLog()}" }
         failedComparison(
           previousId,
           latestId,
@@ -349,7 +353,7 @@ class DefaultDocumentAskRepository(
       } catch (ce: CancellationException) {
         throw ce
       } catch (e: IllegalStateException) {
-        logcat(LogPriority.WARN) { "Dossier label suggestion failed: ${e.asLog()}" }
+        logcat(LogPriority.WARN, tag = LOG_TAG) { "Dossier label suggestion failed: ${e.asLog()}" }
         null
       }
     }
@@ -505,9 +509,9 @@ class DefaultDocumentAskRepository(
       val candidate = unfenced.substring(jsonStart, jsonEnd + 1)
       val decoded = try {
         json.decodeFromString<FallbackAskResponseDto>(candidate)
-      } catch (e: SerializationException) {
-        logcat(LogPriority.WARN) {
-          "Ask JSON decode failed (${e::class.simpleName}, chars=${candidate.length}); attempting answer salvage"
+      } catch (_: SerializationException) {
+        logcat(LogPriority.WARN, tag = LOG_TAG) {
+          "Ask JSON decode failed (SerializationException, chars=${candidate.length}); attempting answer salvage"
         }
         null
       }
@@ -940,6 +944,7 @@ class DefaultDocumentAskRepository(
   private data class FallbackAskRowDto(val label: String = "", val valueA: String = "", val valueB: String = "")
 
   companion object {
+    private const val LOG_TAG = "DocumentAskRepository"
     const val MAX_PROMPT_CHARS = 8_000
     internal const val ASK_MAX_OUTPUT_TOKENS = 768
     private const val DEFAULT_PLAIN_TEXT_MAX_TOKENS = 256
@@ -961,3 +966,10 @@ class DefaultDocumentAskRepository(
     private val RAW_JSON_KEY_REGEX = Regex("\"(?:answer|cards|kind)\"\\s*:")
   }
 }
+
+internal val StructuredAskResult.logName: String
+  get() = when (this) {
+    is StructuredAskResult.Success -> "Success"
+    StructuredAskResult.Unsupported -> "Unsupported"
+    StructuredAskResult.Failed -> "Failed"
+  }

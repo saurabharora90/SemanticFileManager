@@ -60,6 +60,7 @@ internal data class BugReportDraft(
 }
 
 internal object BugReportCollector {
+  private const val LOG_TAG = "BugReportCollector"
   private const val MAX_SYSTEM_LOG_LINES = 2_000
   private const val MAX_SYSTEM_LOG_BYTES = 1_500_000
   private const val LOGCAT_TIMEOUT_MS = 5_000L
@@ -159,10 +160,10 @@ internal object BugReportCollector {
     } catch (ce: CancellationException) {
       throw ce
     } catch (e: IOException) {
-      logcat(LogPriority.WARN) { "System logcat capture failed: ${e.asLog()}" }
+      logcat(LogPriority.WARN, tag = LOG_TAG) { "System logcat capture failed: ${e.asLog()}" }
       SystemLogcatResult.Unavailable("System logcat unavailable: ${e.message ?: e::class.simpleName}")
     } catch (e: SecurityException) {
-      logcat(LogPriority.WARN) { "System logcat permission denied: ${e.asLog()}" }
+      logcat(LogPriority.WARN, tag = LOG_TAG) { "System logcat permission denied: ${e.asLog()}" }
       SystemLogcatResult.Unavailable("System logcat permission denied: ${e.message ?: e::class.simpleName}")
     } finally {
       process?.destroy()

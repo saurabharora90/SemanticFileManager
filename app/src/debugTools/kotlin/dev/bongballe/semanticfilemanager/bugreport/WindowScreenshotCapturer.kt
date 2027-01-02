@@ -25,6 +25,7 @@ internal class CapturedScreenshot(val pngBytes: ByteArray, val widthPx: Int, val
  * [PixelCopy] for hardware-accelerated Compose surfaces and falling back to [View.draw].
  */
 internal object WindowScreenshotCapturer {
+  private const val LOG_TAG = "WindowScreenshotCapturer"
   private const val PIXEL_COPY_TIMEOUT_MS = 2_000L
 
   @Suppress("TooGenericExceptionCaught")
@@ -33,28 +34,30 @@ internal object WindowScreenshotCapturer {
     ioContext: CoroutineContext,
   ): CapturedScreenshot? {
     val window = activity.window ?: run {
-      logcat(LogPriority.WARN) { "Cannot capture screenshot: activity window is null" }
+      logcat(LogPriority.WARN, tag = LOG_TAG) { "Cannot capture screenshot: activity window is null" }
       return null
     }
     val decorView = window.decorView
     val width = decorView.width
     val height = decorView.height
     if (width <= 0 || height <= 0) {
-      logcat(LogPriority.WARN) { "Cannot capture screenshot: invalid decorView size ${width}x$height" }
+      logcat(LogPriority.WARN, tag = LOG_TAG) {
+        "Cannot capture screenshot: invalid decorView size ${width}x$height"
+      }
       return null
     }
 
     val bitmap = try {
       createBitmap(width, height, Bitmap.Config.ARGB_8888)
     } catch (e: Exception) {
-      logcat(LogPriority.WARN) { "Failed to allocate screenshot bitmap: ${e.asLog()}" }
+      logcat(LogPriority.WARN, tag = LOG_TAG) { "Failed to allocate screenshot bitmap: ${e.asLog()}" }
       return null
     }
 
     return try {
       val pixelCopyResult = requestPixelCopy(window, bitmap)
       if (pixelCopyResult != PixelCopy.SUCCESS) {
-        logcat(LogPriority.DEBUG) {
+        logcat(LogPriority.DEBUG, tag = LOG_TAG) {
           "PixelCopy returned $pixelCopyResult; falling back to decorView.draw()"
         }
         decorView.draw(Canvas(bitmap))
@@ -66,13 +69,13 @@ internal object WindowScreenshotCapturer {
         if (!ok) null else output.toByteArray()
       }
       if (pngBytes == null) {
-        logcat(LogPriority.WARN) { "Failed to compress captured screenshot to PNG" }
+        logcat(LogPriority.WARN, tag = LOG_TAG) { "Failed to compress captured screenshot to PNG" }
         null
       } else {
         CapturedScreenshot(pngBytes = pngBytes, widthPx = width, heightPx = height)
       }
     } catch (e: Exception) {
-      logcat(LogPriority.WARN) { "Window screenshot capture failed: ${e.asLog()}" }
+      logcat(LogPriority.WARN, tag = LOG_TAG) { "Window screenshot capture failed: ${e.asLog()}" }
       null
     } finally {
       bitmap.recycle()
@@ -96,7 +99,7 @@ internal object WindowScreenshotCapturer {
           Handler(Looper.getMainLooper()),
         )
       } catch (e: IllegalArgumentException) {
-        logcat(LogPriority.DEBUG) { "PixelCopy threw IllegalArgumentException: ${e.asLog()}" }
+        logcat(LogPriority.DEBUG, tag = LOG_TAG) { "PixelCopy threw IllegalArgumentException: ${e.asLog()}" }
         if (continuation.isActive) {
           continuation.resume(null)
         }

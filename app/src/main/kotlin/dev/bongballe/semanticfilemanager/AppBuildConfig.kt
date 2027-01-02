@@ -11,6 +11,7 @@ import dev.zacsweers.metro.SingleIn
 @Inject
 class AppBuildConfig : AppConfig {
   override val isDebug: Boolean = BuildConfig.DEBUG
+  override val isDebugToolsEnabled: Boolean = BuildConfig.DEBUG_TOOLS_ENABLED
   override val applicationId: String = BuildConfig.APPLICATION_ID
   override val buildType: String = BuildConfig.BUILD_TYPE
   override val versionName: String = BuildConfig.VERSION_NAME

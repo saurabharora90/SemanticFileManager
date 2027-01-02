@@ -106,6 +106,6 @@ internal fun formatLocalModelSummary(availability: LlmAvailability): LocalModelS
 }
 
 internal fun formatDebugVersionLabel(appConfig: AppConfig): String? {
-  if (!appConfig.isDebug) return null
+  if (!appConfig.isDebugToolsEnabled) return null
   return "Version ${appConfig.versionName} (${appConfig.versionCode}) · ${appConfig.buildType}"
 }

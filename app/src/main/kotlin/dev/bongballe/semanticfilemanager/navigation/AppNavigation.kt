@@ -34,6 +34,14 @@ sealed interface AppRoute : NavKey {
   @Serializable data class Cleanup(val focusInsightId: String? = null) : AppRoute
 }
 
+val AppRoute.logName: String
+  get() = when (this) {
+    AppRoute.Now -> "Now"
+    AppRoute.Files -> "Files"
+    AppRoute.Settings -> "Settings"
+    is AppRoute.Cleanup -> "Cleanup"
+  }
+
 @Serializable
 enum class TopLevelTab(val rootRoute: AppRoute) {
   Now(AppRoute.Now),
@@ -84,10 +92,10 @@ class AppNavigationState(
       while (stack.size > 1) {
         stack.removeAt(stack.lastIndex)
       }
-      logcat(LogPriority.DEBUG) { "Navigation reselectTab: $tab" }
+      logcat(LogPriority.DEBUG, tag = LOG_TAG) { "Navigation reselectTab: $tab" }
       _reselectEvents.tryEmit(tab)
     } else {
-      logcat(LogPriority.DEBUG) { "Navigation selectTab: $selectedTab -> $tab" }
+      logcat(LogPriority.DEBUG, tag = LOG_TAG) { "Navigation selectTab: $selectedTab -> $tab" }
       selectedTab = tab
     }
   }
@@ -100,7 +108,7 @@ class AppNavigationState(
     }
     val stack = activeStack()
     if (stack.lastOrNull() != route) {
-      logcat(LogPriority.DEBUG) { "Navigation navigate: ${route::class.simpleName}" }
+      logcat(LogPriority.DEBUG, tag = LOG_TAG) { "Navigation navigate: ${route.logName}" }
       stack.add(route)
     }
   }
@@ -111,7 +119,7 @@ class AppNavigationState(
     while (filesStack.size > 1) {
       filesStack.removeAt(filesStack.lastIndex)
     }
-    logcat(LogPriority.DEBUG) { "Navigation openFilesRoot" }
+    logcat(LogPriority.DEBUG, tag = LOG_TAG) { "Navigation openFilesRoot" }
   }
 
   fun openNowRoot() {
@@ -120,7 +128,7 @@ class AppNavigationState(
     while (nowStack.size > 1) {
       nowStack.removeAt(nowStack.lastIndex)
     }
-    logcat(LogPriority.DEBUG) { "Navigation openNowRoot" }
+    logcat(LogPriority.DEBUG, tag = LOG_TAG) { "Navigation openNowRoot" }
   }
 
   fun openCleanup(focusInsightId: String? = null) {
@@ -130,20 +138,20 @@ class AppNavigationState(
       nowStack.removeAt(nowStack.lastIndex)
     }
     nowStack.add(AppRoute.Cleanup(focusInsightId = focusInsightId))
-    logcat(LogPriority.DEBUG) { "Navigation openCleanup: hasFocus=${focusInsightId != null}" }
+    logcat(LogPriority.DEBUG, tag = LOG_TAG) { "Navigation openCleanup: hasFocus=${focusInsightId != null}" }
   }
 
   fun goBack(): Boolean {
     val stack = activeStack()
     if (stack.size > 1) {
       val popped = stack.removeAt(stack.lastIndex)
-      logcat(LogPriority.DEBUG) {
-        "Navigation goBack: popped=${popped::class.simpleName}, current=${stack.last()::class.simpleName}"
+      logcat(LogPriority.DEBUG, tag = LOG_TAG) {
+        "Navigation goBack: popped=${popped.logName}, current=${stack.last().logName}"
       }
       return true
     }
     if (selectedTab != startTab) {
-      logcat(LogPriority.DEBUG) { "Navigation goBack: switching tab $selectedTab -> $startTab" }
+      logcat(LogPriority.DEBUG, tag = LOG_TAG) { "Navigation goBack: switching tab $selectedTab -> $startTab" }
       selectedTab = startTab
       return true
     }
@@ -179,6 +187,8 @@ class AppNavigationState(
     checkNotNull(backStacks[selectedTab]) { "Missing back stack for $selectedTab" }
 
   companion object {
+    private const val LOG_TAG = "AppNavigation"
+
     internal fun saver(startTab: TopLevelTab): Saver<AppNavigationState, String> = Saver(
       save = { state -> Json.encodeToString(state.snapshot()) },
       restore = { encoded ->

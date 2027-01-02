@@ -82,7 +82,9 @@ internal class ShakeSensorListener(
     val manager = sensorManager
     val sensor = accelerometer
     if (manager == null || sensor == null) {
-      logcat(LogPriority.DEBUG) { "Accelerometer unavailable; shake-to-report disabled on this device" }
+      logcat(LogPriority.DEBUG, tag = LOG_TAG) {
+        "Accelerometer unavailable; shake-to-report disabled on this device"
+      }
       return
     }
     registered = manager.registerListener(this, sensor, SensorManager.SENSOR_DELAY_UI)
@@ -100,10 +102,14 @@ internal class ShakeSensorListener(
     if (event.sensor.type != Sensor.TYPE_ACCELEROMETER || event.values.size < 3) return
     val nowMs = SystemClock.elapsedRealtime()
     if (algorithm.onAccelerationSample(event.values[0], event.values[1], event.values[2], nowMs)) {
-      logcat(LogPriority.INFO) { "Shake gesture detected; triggering debug bug report" }
+      logcat(LogPriority.INFO, tag = LOG_TAG) { "Shake gesture detected; triggering debug bug report" }
       onShake()
     }
   }
 
   override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+
+  private companion object {
+    const val LOG_TAG = "ShakeDetector"
+  }
 }

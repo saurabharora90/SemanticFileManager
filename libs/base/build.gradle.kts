@@ -5,16 +5,6 @@ plugins {
 }
 android {
   namespace = "dev.bongballe.libs.base"
-
-  buildTypes {
-    release {
-      isMinifyEnabled = false
-      proguardFiles(
-        getDefaultProguardFile("proguard-android-optimize.txt"),
-        "proguard-rules.pro",
-      )
-    }
-  }
 }
 
 foundry {

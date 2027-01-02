@@ -26,7 +26,7 @@ class LogcatInitializer(
   private val lifecycleLoggingStarted = AtomicBoolean(false)
 
   fun install() {
-    if (!appConfig.isDebug) return
+    if (!appConfig.isDebugToolsEnabled) return
     if (!LogcatLogger.isInstalled) {
       LogcatLogger.install()
     }

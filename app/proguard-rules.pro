@@ -1,21 +1,16 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# Preserve line numbers for retracing internal/release stack traces with mapping.txt
+# while stripping original source filenames.
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# firebase-components:16.1.0 only keeps ComponentRegistrar class names without <init>(),
+# so R8 full mode strips the no-arg constructors that ML Kit ComponentDiscovery calls reflectively.
+-keepclassmembers class * implements com.google.firebase.components.ComponentRegistrar {
+  <init>();
+}
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
-
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# room-runtime:2.6.1 (via work-runtime:2.10.1) only keeps RoomDatabase class names without <init>(),
+# so R8 full mode strips WorkDatabase_Impl.<init>() that Room calls reflectively on startup.
+-keepclassmembers class * extends androidx.room.RoomDatabase {
+  <init>();
+}

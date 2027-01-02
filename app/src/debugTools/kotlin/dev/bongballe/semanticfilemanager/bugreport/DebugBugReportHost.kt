@@ -72,13 +72,13 @@ internal constructor(
   private val loggerRegistered = AtomicBoolean(false)
 
   override fun installOnAppStartup() {
-    if (!appConfig.isDebug) return
+    if (!appConfig.isDebugToolsEnabled) return
     if (loggerRegistered.compareAndSet(false, true)) {
       if (!LogcatLogger.isInstalled) {
         LogcatLogger.install()
       }
       LogcatLogger.loggers += inMemoryLogger
-      logcat(LogPriority.INFO) { "Installed InMemoryLogcatLogger for debug shake-to-report" }
+      logcat(LogPriority.INFO, tag = LOG_TAG) { "Installed InMemoryLogcatLogger for debug shake-to-report" }
     }
   }
 
@@ -96,7 +96,7 @@ internal constructor(
         includeLogs = includeLogs,
       )
     } catch (e: IOException) {
-      logcat(LogPriority.ERROR) { "Failed to save bug report to Downloads: ${e.asLog()}" }
+      logcat(LogPriority.ERROR, tag = LOG_TAG) { "Failed to save bug report to Downloads: ${e.asLog()}" }
       throw e
     }
   }
@@ -250,10 +250,10 @@ internal constructor(
               activity.startActivity(shareIntent)
               ready.copy(isSaving = false, errorMessage = null)
             } catch (e: IOException) {
-              logcat(LogPriority.ERROR) { "Failed to prepare bug report for sharing: ${e.asLog()}" }
+              logcat(LogPriority.ERROR, tag = LOG_TAG) { "Failed to prepare bug report for sharing: ${e.asLog()}" }
               ready.copy(isSaving = false, errorMessage = "Failed to prepare files: ${e.message ?: "I/O error"}")
             } catch (e: ActivityNotFoundException) {
-              logcat(LogPriority.WARN) { "No app available to share bug report: ${e.asLog()}" }
+              logcat(LogPriority.WARN, tag = LOG_TAG) { "No app available to share bug report: ${e.asLog()}" }
               ready.copy(isSaving = false, errorMessage = "No share target available on this device.")
             }
             if (sheetState != null) {
@@ -264,5 +264,9 @@ internal constructor(
         onDismiss = { sheetState = null },
       )
     }
+  }
+
+  private companion object {
+    const val LOG_TAG = "DebugBugReportHost"
   }
 }
