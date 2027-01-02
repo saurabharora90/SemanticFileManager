@@ -215,6 +215,65 @@ class FilesViewModelTest {
   }
 
   @Test
+  fun refreshCurrentDate_emitsUpdatedNowEpochMillisAcrossMidnightEvenWhenNoOtherStateChanges() {
+    val zoneId = java.time.ZoneId.systemDefault()
+    var clock = java.time.LocalDateTime.of(2026, 12, 20, 23, 55, 0)
+      .atZone(zoneId)
+      .toInstant()
+      .toEpochMilli()
+    val vm = createViewModel(clockMillis = { clock })
+    settle()
+
+    val initialNow = vm.uiState.value.nowEpochMillis
+    clock = java.time.LocalDateTime.of(2026, 12, 20, 23, 59, 0)
+      .atZone(zoneId)
+      .toInstant()
+      .toEpochMilli()
+    vm.refreshCurrentDate()
+    settle()
+    assertThat(vm.uiState.value.nowEpochMillis).isEqualTo(initialNow)
+
+    val nextDayNow = java.time.LocalDateTime.of(2026, 12, 21, 0, 5, 0)
+      .atZone(zoneId)
+      .toInstant()
+      .toEpochMilli()
+    clock = nextDayNow
+    vm.refreshCurrentDate()
+    settle()
+    assertThat(vm.uiState.value.nowEpochMillis).isEqualTo(nextDayNow)
+  }
+
+  @Test
+  fun refresh_duringInFlightFolderNavigationDoesNotRevertToPreviousDirectory() {
+    val downloadDir = File(storageRoot, "Download").canonicalFile
+    val scanGate = CompletableDeferred<Unit>()
+    var blockedOnce = false
+    fakeStorage.onBeforeListDirectory = { dir ->
+      if (dir.canonicalFile == downloadDir && !blockedOnce) {
+        blockedOnce = true
+        scanGate.await()
+      }
+    }
+
+    val vm = createViewModel()
+    settle()
+    assertThat(vm.uiState.value.isAtStorageRoot).isTrue()
+
+    vm.navigateToDirectory(downloadDir)
+    settle()
+    assertThat(blockedOnce).isTrue()
+
+    vm.refresh()
+    settle()
+    scanGate.complete(Unit)
+    settle()
+
+    assertThat(vm.uiState.value.isAtStorageRoot).isFalse()
+    assertThat(vm.uiState.value.activeLens).isEqualTo(FilesLens.FOLDERS)
+    assertThat(vm.uiState.value.breadcrumbs.map { it.label }).containsExactly("Internal storage", "Download").inOrder()
+  }
+
+  @Test
   fun semanticDecorations_applyDeadlineDuplicateAndDossierBadges() {
     val leaseId = DocumentId("Download/Lease_2027.pdf")
     val policyOrigId = DocumentId("Documents/Policy_Original.pdf")

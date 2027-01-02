@@ -224,12 +224,17 @@ class FilesViewModel internal constructor(
       internalState.collect { internal ->
         val prev = _uiState.value
         val derived = deriveUiState(internal)
-        if (derived != prev && derived.copy(nowEpochMillis = prev.nowEpochMillis) != prev) {
+        val dayChanged = derived.nowEpochMillis != prev.nowEpochMillis &&
+          localDateOf(derived.nowEpochMillis) != localDateOf(prev.nowEpochMillis)
+        if (derived != prev && (dayChanged || derived.copy(nowEpochMillis = prev.nowEpochMillis) != prev)) {
           _uiState.value = derived
         }
       }
     }
   }
+
+  private fun localDateOf(epochMillis: Long) =
+    Instant.ofEpochMilli(epochMillis).atZone(ZoneId.systemDefault()).toLocalDate()
 
   private fun startProjectionLoop() {
     viewModelScope.launch {
@@ -950,11 +955,9 @@ class FilesViewModel internal constructor(
 
   fun refreshCurrentDate() {
     val now = clockMillis()
-    val zoneId = ZoneId.systemDefault()
-    val newDay = Instant.ofEpochMilli(now).atZone(zoneId).toLocalDate()
+    val newDay = localDateOf(now)
     updateDataState { data ->
-      val currentDay = Instant.ofEpochMilli(data.nowEpochMillis).atZone(zoneId).toLocalDate()
-      if (currentDay == newDay) data else data.copy(nowEpochMillis = now)
+      if (localDateOf(data.nowEpochMillis) == newDay) data else data.copy(nowEpochMillis = now)
     }
   }
 
@@ -1831,8 +1834,11 @@ class FilesViewModel internal constructor(
   }
 
   private fun loadCurrentDirectory(): Long {
-    val currentDir = internalState.value.data.directory.directory
-    return loadDirectory(targetDirectory = currentDir, updateNavigationState = false)
+    val pending = (directoryRequests.value as? DirectoryLoadCommand.Load)
+      ?.takeIf { it.gen > completedDirectoryGen.value }
+    val targetDir = pending?.targetDirectory ?: internalState.value.data.directory.directory
+    val preserveNavUpdate = pending?.updateNavigationState ?: false
+    return loadDirectory(targetDirectory = targetDir, updateNavigationState = preserveNavUpdate)
   }
 
   private fun loadDirectory(
