@@ -72,6 +72,7 @@ import dev.bongballe.libs.theme.SemanticFileManagerTheme
 import dev.bongballe.semanticfilemanager.bugreport.BugReportHost
 import dev.bongballe.semanticfilemanager.navigation.AppRoute
 import dev.bongballe.semanticfilemanager.navigation.TopLevelTab
+import dev.bongballe.semanticfilemanager.navigation.logName
 import dev.bongballe.semanticfilemanager.navigation.rememberAppNavigationState
 import dev.bongballe.semanticfilemanager.notifications.InsightDeepLink
 import dev.bongballe.semanticfilemanager.notifications.InsightDeepLinkCodec
@@ -289,7 +290,7 @@ class MainActivity(
 
                 LaunchedEffect(navigationState) {
                   launch {
-                    snapshotFlow { navigationState.currentRoute::class.simpleName }.collect { routeName ->
+                    snapshotFlow { navigationState.currentRoute.logName }.collect { routeName ->
                       currentRouteRef.set(routeName)
                     }
                   }

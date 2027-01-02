@@ -346,18 +346,27 @@ class SettingsViewModelTest {
   }
 
   @Test
-  fun debugVersionLabel_exposedOnlyInDebugBuilds() {
+  fun debugVersionLabel_exposedOnlyWhenDebugToolsEnabled() {
     val debugVm = createViewModel(
       appConfig = FakeAppConfig(isDebug = true, versionName = "0.2.3", versionCode = 7),
+    )
+    val internalVm = createViewModel(
+      appConfig = FakeAppConfig(
+        isDebug = false,
+        isDebugToolsEnabled = true,
+        buildType = "internal",
+        versionName = "0.2.3",
+        versionCode = 7,
+      ),
     )
     val releaseVm = createViewModel(
       appConfig = FakeAppConfig(isDebug = false, versionName = "0.2.3", versionCode = 7),
     )
 
-    val label = debugVm.uiState.value.debugVersionLabel
-    assertThat(label).isNotNull()
-    assertThat(label).contains("0.2.3")
-    assertThat(label).contains("7")
+    val debugLabel = debugVm.uiState.value.debugVersionLabel
+    assertThat(debugLabel).isEqualTo("Version 0.2.3 (7) · debug")
+    val internalLabel = internalVm.uiState.value.debugVersionLabel
+    assertThat(internalLabel).isEqualTo("Version 0.2.3 (7) · internal")
     assertThat(releaseVm.uiState.value.debugVersionLabel).isNull()
   }
 
@@ -391,6 +400,7 @@ class SettingsViewModelTest {
 
   private data class FakeAppConfig(
     override val isDebug: Boolean = true,
+    override val isDebugToolsEnabled: Boolean = isDebug,
     override val applicationId: String = "dev.bongballe.semanticfilemanager.dev",
     override val buildType: String = if (isDebug) "debug" else "release",
     override val versionName: String = "0.1.0",

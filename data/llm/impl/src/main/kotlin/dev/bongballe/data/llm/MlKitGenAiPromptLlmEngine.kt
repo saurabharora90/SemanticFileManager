@@ -39,6 +39,8 @@ import logcat.LogPriority
 import logcat.asLog
 import logcat.logcat
 
+private const val LOG_TAG = "MlKitPromptLlmEngine"
+
 /**
  * Abstraction over ML Kit's [GenerativeModel] so JVM tests can supply pure fakes without mocks.
  */
@@ -110,7 +112,7 @@ private class MlKitPromptModelClient(private val model: GenerativeModel) : Promp
     val candidate = model.generateContent(typedRequest).candidates.firstOrNull()
     val parsed = candidate?.response
     if (parsed == null) {
-      logcat(LogPriority.WARN) {
+      logcat(LogPriority.WARN, tag = LOG_TAG) {
         "Gemini Nano structured output returned null response (finishReason=${candidate?.finishReason})"
       }
     }
@@ -192,7 +194,7 @@ class MlKitGenAiPromptLlmEngine internal constructor(
     } catch (e: GenAiException) {
       mapProbeGenAiException(e)
     } catch (e: RemoteException) {
-      logcat(LogPriority.WARN) { "Gemini Nano availability probe failed: ${e.asLog()}" }
+      logcat(LogPriority.WARN, tag = LOG_TAG) { "Gemini Nano availability probe failed: ${e.asLog()}" }
       LlmAvailability.Error("Android AICore is temporarily unavailable.")
     } finally {
       probe.closeQuietly()
@@ -217,7 +219,7 @@ class MlKitGenAiPromptLlmEngine internal constructor(
     val loaded = requireReadyClient()
     val boundedMaxTokens = maxOutputTokens.coerceAtLeast(1)
     val startMark = TimeSource.Monotonic.markNow()
-    logcat(LogPriority.DEBUG) {
+    logcat(LogPriority.DEBUG, tag = LOG_TAG) {
       "Gemini Nano generate started: promptChars=${prompt.length}, maxOutputTokens=$boundedMaxTokens"
     }
     val result = loaded.withLease(
@@ -235,7 +237,7 @@ class MlKitGenAiPromptLlmEngine internal constructor(
       )
     }
     val output = (result as BudgetedExecutionResult.Success).value
-    logcat(LogPriority.INFO) {
+    logcat(LogPriority.INFO, tag = LOG_TAG) {
       "Gemini Nano generate completed: model=${loaded.modelName}, outputChars=${output.length}, " +
         "elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
     }
@@ -249,7 +251,7 @@ class MlKitGenAiPromptLlmEngine internal constructor(
     val loaded = requireReadyClient()
     val boundedMaxTokens = maxOutputTokens.coerceAtLeast(1)
     val startMark = TimeSource.Monotonic.markNow()
-    logcat(LogPriority.DEBUG) {
+    logcat(LogPriority.DEBUG, tag = LOG_TAG) {
       "Gemini Nano structured Ask started: promptChars=${prompt.length}, maxOutputTokens=$boundedMaxTokens"
     }
     val outcome = loaded.withLease(
@@ -258,7 +260,7 @@ class MlKitGenAiPromptLlmEngine internal constructor(
       },
     ) { client ->
       if (!isStructuredOutputAvailable(client)) {
-        logcat(LogPriority.DEBUG) {
+        logcat(LogPriority.DEBUG, tag = LOG_TAG) {
           "Structured output not available on ${loaded.modelName}; falling back to JSON prompt"
         }
         return@withLease StructuredAskResult.Unsupported
@@ -275,13 +277,13 @@ class MlKitGenAiPromptLlmEngine internal constructor(
         )
       ) {
         is BudgetedExecutionResult.FallbackBeforeInference -> {
-          logcat(LogPriority.WARN) {
+          logcat(LogPriority.WARN, tag = LOG_TAG) {
             "Structured output unsupported during token budgeting (errorCode=${execution.errorCode})"
           }
           StructuredAskResult.Unsupported
         }
         is BudgetedExecutionResult.FallbackDuringInference -> {
-          logcat(LogPriority.WARN) {
+          logcat(LogPriority.WARN, tag = LOG_TAG) {
             "Structured output failed during inference (errorCode=${execution.errorCode})"
           }
           StructuredAskResult.Failed
@@ -293,8 +295,8 @@ class MlKitGenAiPromptLlmEngine internal constructor(
       }
     }
     val cardCount = (outcome as? StructuredAskResult.Success)?.response?.cards?.size ?: 0
-    logcat(LogPriority.INFO) {
-      "Gemini Nano structured Ask completed: model=${loaded.modelName}, outcome=${outcome::class.simpleName}, " +
+    logcat(LogPriority.INFO, tag = LOG_TAG) {
+      "Gemini Nano structured Ask completed: model=${loaded.modelName}, outcome=${outcome.logName}, " +
         "cards=$cardCount, elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
     }
     outcome
@@ -467,7 +469,7 @@ class MlKitGenAiPromptLlmEngine internal constructor(
         return statusOutcome
       }
       val displayName = formatDisplayModelName(readBaseModelNameOrNull(client))
-      logcat(LogPriority.INFO) { "Acquired Gemini Nano client: model=$displayName" }
+      logcat(LogPriority.INFO, tag = LOG_TAG) { "Acquired Gemini Nano client: model=$displayName" }
       val loaded = LoadedClient(client = client, modelName = displayName)
       retained = true
       AcquireOutcome.Ready(loaded)
@@ -478,10 +480,12 @@ class MlKitGenAiPromptLlmEngine internal constructor(
     } catch (be: LlmBackgroundBlockedException) {
       AcquireOutcome.BackgroundBlocked(be)
     } catch (e: GenAiException) {
-      logcat(LogPriority.WARN) { "Gemini Nano acquisition failed (errorCode=${e.errorCode}): ${e.asLog()}" }
+      logcat(LogPriority.WARN, tag = LOG_TAG) {
+        "Gemini Nano acquisition failed (errorCode=${e.errorCode}): ${e.asLog()}"
+      }
       mapAcquireGenAiException(e)
     } catch (e: RemoteException) {
-      logcat(LogPriority.WARN) { "Gemini Nano acquisition RemoteException: ${e.asLog()}" }
+      logcat(LogPriority.WARN, tag = LOG_TAG) { "Gemini Nano acquisition RemoteException: ${e.asLog()}" }
       AcquireOutcome.TransientError(e)
     } finally {
       if (!retained) {
@@ -495,7 +499,7 @@ class MlKitGenAiPromptLlmEngine internal constructor(
     allowDownload: Boolean,
   ): AcquireOutcome? = when (val initialStatus = client.checkStatus()) {
     FeatureStatus.AVAILABLE -> {
-      logcat(LogPriority.INFO) { "Warming up Gemini Nano model" }
+      logcat(LogPriority.INFO, tag = LOG_TAG) { "Warming up Gemini Nano model" }
       client.warmup()
       null
     }
@@ -503,26 +507,28 @@ class MlKitGenAiPromptLlmEngine internal constructor(
     FeatureStatus.DOWNLOADING,
     -> {
       if (!allowDownload) {
-        logcat(LogPriority.DEBUG) { "Skipping Gemini Nano download on non-blocking call (status=$initialStatus)" }
+        logcat(LogPriority.DEBUG, tag = LOG_TAG) {
+          "Skipping Gemini Nano download on non-blocking call (status=$initialStatus)"
+        }
         if (initialStatus == FeatureStatus.DOWNLOADING) AcquireOutcome.Downloading else AcquireOutcome.Downloadable
       } else {
-        logcat(LogPriority.INFO) { "Preparing Gemini Nano via Android AICore (status=$initialStatus)" }
+        logcat(LogPriority.INFO, tag = LOG_TAG) { "Preparing Gemini Nano via Android AICore (status=$initialStatus)" }
         client.download().collect { downloadStatus ->
           if (downloadStatus is DownloadStatus.DownloadFailed) {
             throw downloadStatus.e
           }
         }
-        logcat(LogPriority.INFO) { "Gemini Nano download complete; warming up" }
+        logcat(LogPriority.INFO, tag = LOG_TAG) { "Gemini Nano download complete; warming up" }
         client.warmup()
         null
       }
     }
     FeatureStatus.UNAVAILABLE -> {
-      logcat(LogPriority.WARN) { "Gemini Nano unavailable on this device" }
+      logcat(LogPriority.WARN, tag = LOG_TAG) { "Gemini Nano unavailable on this device" }
       AcquireOutcome.Unavailable
     }
     else -> {
-      logcat(LogPriority.WARN) { "Gemini Nano returned unexpected status=$initialStatus" }
+      logcat(LogPriority.WARN, tag = LOG_TAG) { "Gemini Nano returned unexpected status=$initialStatus" }
       AcquireOutcome.TransientError()
     }
   }
@@ -534,7 +540,7 @@ class MlKitGenAiPromptLlmEngine internal constructor(
   } catch (e: GenAiException) {
     throw translateGenerationGenAiException(e)
   } catch (e: RemoteException) {
-    logcat(LogPriority.WARN) { "Gemini Nano structured output probe failed: ${e.asLog()}" }
+    logcat(LogPriority.WARN, tag = LOG_TAG) { "Gemini Nano structured output probe failed: ${e.asLog()}" }
     throw LlmTransientException("Android AICore connection interrupted.", e)
   }
 
@@ -586,7 +592,7 @@ class MlKitGenAiPromptLlmEngine internal constructor(
           e.errorCode == GenAiException.ErrorCode.BUSY && busyAttempts < MAX_BUSY_RETRIES -> {
             val retryMs = extractRetryDelayMillis(e) ?: (BASE_BUSY_DELAY_MS shl busyAttempts)
             busyAttempts += 1
-            logcat(LogPriority.WARN) {
+            logcat(LogPriority.WARN, tag = LOG_TAG) {
               "Gemini Nano BUSY ($operationLabel), retry attempt=$busyAttempts delayMs=$retryMs"
             }
             sleep(retryMs)
@@ -595,7 +601,7 @@ class MlKitGenAiPromptLlmEngine internal constructor(
             canShrinkAfterOverflow(budgetConfirmed, candidate.length, overflowAttempts) -> {
             overflowAttempts += 1
             val nextLength = (candidate.length * 3) / 4
-            logcat(LogPriority.WARN) {
+            logcat(LogPriority.WARN, tag = LOG_TAG) {
               "Gemini Nano REQUEST_TOO_LARGE ($operationLabel), shrink attempt=$overflowAttempts " +
                 "fromChars=${candidate.length} toChars=$nextLength"
             }
@@ -604,7 +610,7 @@ class MlKitGenAiPromptLlmEngine internal constructor(
           else -> throw translateGenerationGenAiException(e)
         }
       } catch (e: RemoteException) {
-        logcat(LogPriority.WARN) { "Gemini Nano $operationLabel RemoteException: ${e.asLog()}" }
+        logcat(LogPriority.WARN, tag = LOG_TAG) { "Gemini Nano $operationLabel RemoteException: ${e.asLog()}" }
         throw LlmTransientException("Android AICore connection interrupted.", e)
       }
     }
@@ -708,7 +714,7 @@ class MlKitGenAiPromptLlmEngine internal constructor(
     if (e.errorCode == GenAiException.ErrorCode.NOT_SUPPORTED) {
       null
     } else {
-      logcat(LogPriority.WARN) { "Could not read Gemini Nano base model name (code=${e.errorCode})" }
+      logcat(LogPriority.WARN, tag = LOG_TAG) { "Could not read Gemini Nano base model name (code=${e.errorCode})" }
       null
     }
   } catch (_: RemoteException) {
@@ -724,7 +730,9 @@ class MlKitGenAiPromptLlmEngine internal constructor(
     e.errorCode == GenAiException.ErrorCode.BACKGROUND_USE_BLOCKED ->
       LlmAvailability.Error("Keep the app open to check Gemini Nano status.")
     else -> {
-      logcat(LogPriority.WARN) { "Gemini Nano probe GenAiException (errorCode=${e.errorCode}): ${e.asLog()}" }
+      logcat(LogPriority.WARN, tag = LOG_TAG) {
+        "Gemini Nano probe GenAiException (errorCode=${e.errorCode}): ${e.asLog()}"
+      }
       LlmAvailability.Error(e.message?.takeIf { it.isNotBlank() } ?: "On-device AI status unavailable.")
     }
   }
@@ -746,7 +754,7 @@ class MlKitGenAiPromptLlmEngine internal constructor(
 
   private fun toQuotaException(e: GenAiException): LlmQuotaExceededException {
     val retryMs = extractRetryDelayMillis(e) ?: DEFAULT_QUOTA_RETRY_MS
-    logcat(LogPriority.WARN) {
+    logcat(LogPriority.WARN, tag = LOG_TAG) {
       "Gemini Nano quota exceeded (PER_APP_BATTERY_USE_QUOTA_EXCEEDED), retryMs=$retryMs"
     }
     return LlmQuotaExceededException(

@@ -57,6 +57,27 @@ class AppLoggingTest {
   }
 
   @Test
+  fun install_whenInternalWithDebugTools_installsAndroidLogcatLoggerAndSubscribesToLifecycle() {
+    val monitor = FakeAppLifecycleMonitor()
+    val initializer = LogcatInitializer(
+      appConfig = FakeAppConfig(
+        isDebug = false,
+        isDebugToolsEnabled = true,
+        buildType = "internal",
+      ),
+      appLifecycleMonitor = monitor,
+      appScope = testScope,
+    )
+
+    initializer.install()
+
+    assertThat(LogcatLogger.isInstalled).isTrue()
+    assertThat(LogcatLogger.loggers.any { it is AndroidLogcatLogger }).isTrue()
+    assertThat(monitor.stateSubscriptionCount).isEqualTo(1)
+    assertThat(monitor.eventSubscriptionCount).isEqualTo(1)
+  }
+
+  @Test
   fun install_whenRelease_doesNotInstallLoggerOrSubscribeToLifecycle() {
     val monitor = FakeAppLifecycleMonitor()
     val initializer = LogcatInitializer(
@@ -104,6 +125,7 @@ class AppLoggingTest {
 
   private data class FakeAppConfig(
     override val isDebug: Boolean,
+    override val isDebugToolsEnabled: Boolean = isDebug,
     override val applicationId: String = "dev.bongballe.semanticfilemanager.test",
     override val buildType: String = if (isDebug) "debug" else "release",
     override val versionName: String = "1.0",

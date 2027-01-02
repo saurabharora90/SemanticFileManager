@@ -103,7 +103,7 @@ internal class BugReportExporter(
       )
       saved.add(draft.logFileName)
     }
-    logcat(LogPriority.INFO) {
+    logcat(LogPriority.INFO, tag = LOG_TAG) {
       "Saved bug report to ${downloadsDestination.directoryLabel}: files=$saved"
     }
     ExportResult(
@@ -143,7 +143,7 @@ internal class BugReportExporter(
       pruneOldReports(rootDir, keepCount = MAX_CACHED_REPORTS)
       files
     } catch (e: IOException) {
-      logcat(LogPriority.ERROR) { "Failed to stage bug report share files: ${e.asLog()}" }
+      logcat(LogPriority.ERROR, tag = LOG_TAG) { "Failed to stage bug report share files: ${e.asLog()}" }
       reportDir.deleteRecursively()
       throw e
     }
@@ -196,6 +196,7 @@ internal class BugReportExporter(
   companion object {
     const val CACHE_SUBDIR = "bug_reports"
     const val MAX_CACHED_REPORTS = 5
+    private const val LOG_TAG = "BugReportExporter"
     private const val MIME_PNG = "image/png"
     private const val MIME_TEXT = "text/plain"
   }
