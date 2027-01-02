@@ -36,7 +36,7 @@ jobs:
           ./gradlew \
             -Dorg.gradle.jvmargs="-Xmx6g -Dfile.encoding=UTF-8" \
             -Pkotlin.daemon.jvmargs="-Xmx3g" \
-            spotlessCheck ciDetekt dependencyGuard assembleDebug assembleInternal :app:compileReleaseKotlin
+            spotlessCheck ciDetekt dependencyGuard :app:assembleDebug :app:assembleInternal :app:assembleRelease
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v7
