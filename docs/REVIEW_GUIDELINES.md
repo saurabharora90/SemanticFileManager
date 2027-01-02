@@ -2,9 +2,9 @@
 
 Principles for reviewing pull requests in this repository. Apply these as a Staff Engineer: focus on
 architectural fit, system design, concurrency, data safety, and real-world failure modes rather
-than surface-level style nits. For full-codebase audits, root-cause remediation workflows, and blind
-independent review loops, follow the
-[codebase-audit-and-hardening](../.agents/skills/codebase-audit-and-hardening/SKILL.md) skill.
+than surface-level style nits. For the mandatory pre-handoff blind review loop on features, bug
+fixes, and refactors, as well as full-codebase audits and root-cause remediation workflows, follow
+the [codebase-audit-and-hardening](../.agents/skills/codebase-audit-and-hardening/SKILL.md) skill.
 
 ---
 
@@ -38,9 +38,10 @@ independent review loops, follow the
   contract instead of fixing the underlying boundary). If a component repeatedly generates edge-case
   findings across two or more review rounds, stop patching symptoms and redesign ownership, state
   flow, or platform-primitive usage from first principles.
-- **Independent blind review.** For thorough audits or multi-PR remediation, run each review pass in
-  a fresh reviewer context with zero leaked prior findings, fix summaries, or design rationales;
-  triage findings against real Android reachability and repeat until `ALL CLEAR`.
+- **Independent blind review.** For every feature, bug fix, refactor, or codebase audit, run a
+  blind review loop before reporting the task complete: spawn a fresh zero-context reviewer per
+  pass, triage findings against real Android reachability, trigger a first-principles redesign when
+  a component repeatedly surfaces edge-case issues, and repeat until `ALL CLEAR`.
 
 ---
 

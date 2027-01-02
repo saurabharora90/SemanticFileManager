@@ -1,6 +1,6 @@
 ---
 name: codebase-audit-and-hardening
-description: Runs first-principles Android codebase audits, root-cause architectural fixes, bottom-up stacked PR remediation, and blind independent code reviews. Use when evaluating a codebase or module for correctness, concurrency, state management, performance, over-engineering, or redundant tests, or when repeated review rounds expose edge-case bugs that signal a deeper system design flaw.
+description: Runs first-principles Android codebase audits, root-cause architectural fixes, bottom-up stacked PR remediation, and the blind independent code review loop before completing work. Use before reporting any feature, bug fix, or refactor complete, when evaluating a codebase or module for correctness, concurrency, state management, performance, over-engineering, or redundant tests, or when repeated review rounds expose edge-case bugs that signal a deeper system design flaw.
 ---
 
 # Codebase Audit and Hardening
@@ -8,6 +8,13 @@ description: Runs first-principles Android codebase audits, root-cause architect
 ## Core Principle
 
 Fix defects at their architectural root using structured concurrency, single-owner state, and native platform primitives rather than layering edge-case patches. Apply strict Android runtime realism so engineering effort goes only to bugs that can actually happen on Android devices.
+
+## Entry Paths
+
+Select the path matching the task:
+
+- **Path A: Feature Work, Bug Fixes, and Refactors (Default Before Reporting Complete):** After implementing and verifying changes, before opening or finalizing a PR or reporting the task complete, run **Phase 4** (Blind Independent Code Review Loop) on `<base>..HEAD` plus any uncommitted edits. If a component hits two or more rounds of edge-case patches or clustered findings, run **Phase 2** (Root-Cause Redesign Circuit Breaker) before patching again. Repeat Phase 4 with a brand-new zero-context reviewer until `ALL CLEAR`, then run **Phase 5** when submitting a PR. Pure documentation or comment-only edits with no code or behavior changes may skip the code review loop unless requested.
+- **Path B: Codebase or Module Audit:** Run **Phase 1 -> Phase 2 -> Phase 3 -> Phase 4** (until `ALL CLEAR`) **-> Phase 5**.
 
 ## Phase 1: Parallel Read-Only Audit
 
@@ -55,21 +62,22 @@ Execution rules:
 
 ## Phase 4: Blind Independent Code Review Loop
 
-Run an independent review after remediation completes (and again after any architectural redesign):
+Run an independent review before opening or finalizing a PR and before reporting any feature, bug fix, refactor, or audit remediation complete (and again after any architectural redesign):
 
 1. Spawn a **brand-new read-only subagent** (zero reuse of prior reviewer conversations).
 2. **Do not leak prior context**: omit what you fixed, how many review rounds happened, design rationales, and known edge cases.
 3. Direct the reviewer only to:
    - Repository rules and docs (`docs/REVIEW_GUIDELINES.md`, `AGENTS.MD`, `AGENT_CODING_GUIDELINES.md`, and `docs/*.md`).
-   - The commit range (`main..HEAD`) via `git log`, `git diff --stat`, and full reads of changed files.
+   - The change scope (`<base>..HEAD` plus `git diff` for any uncommitted edits) via `git log`, `git diff --stat`, and full reads of changed files.
    - Explicit Android-focused scope: report only genuine, actionable Android runtime bugs, structured concurrency/cancellation defects, state-management or data-flow bugs, resource/native-handle leaks, data-corruption/security bugs, or clear guideline violations. Ignore non-Android edge cases, intentional constraints, and unbuilt future features.
    - Output contract: report severity, file path and line numbers, concrete Android failure scenario, and minimal root-cause fix direction for each real finding; end with `ALL CLEAR` when no genuine actionable Android issues remain.
 4. Triage findings against real Android reachability. If findings cluster on one component, trigger Phase 2 instead of patching individual branches. Re-run Phase 4 with a fresh reviewer after fixes until it returns `ALL CLEAR`.
 
-## Phase 5: Stack Submission, CI, and Mergeability Gate
+## Phase 5: PR Submission, CI, and Mergeability Gate
 
-1. Verify a clean working tree (never stage build outputs, `.kotlin/`, or generated `.bak` files) and inspect `gh stack view`.
-2. Submit non-draft linked PRs with `gh stack submit --auto --open`.
-3. Polish each PR title and concise summary via `gh pr edit`, preserving any `gh stack` navigation footer verbatim.
-4. Watch CI to green on the bottom PR targeting `main` (`gh pr checks <pr> --watch -i 20`), noting that `.github/workflows/ci.yml` runs on PRs targeting `main`.
-5. Confirm via `gh pr list --state open --json number,state,baseRefName,headRefName,mergeable,url` that every PR in the stack is `OPEN`, chained bottom-up, and none report `CONFLICTING`.
+1. Verify a clean working tree (never stage build outputs, `.kotlin/`, or generated `.bak` files).
+2. Submit the PR:
+   - **Single PR:** push the branch and open a non-draft PR targeting `main` with `gh pr create --base main --head <branch> --title "..." --body "..."`.
+   - **Stacked PRs:** inspect `gh stack view` and submit non-draft linked PRs with `gh stack submit --auto --open`. Polish each PR title and concise summary via `gh pr edit`, preserving any `gh stack` navigation footer verbatim.
+3. Watch CI to green on the PR targeting `main` (`gh pr checks <pr> --watch -i 20`), noting that `.github/workflows/ci.yml` runs on PRs targeting `main`.
+4. Confirm via `gh pr list --state open --json number,state,baseRefName,headRefName,mergeable,url` (or `gh pr view <pr>`) that every PR is `OPEN`, chained bottom-up if stacked, and none report `CONFLICTING`.

@@ -19,7 +19,7 @@ Prefer Google's `android` CLI for these; the `android-cli` skill covers installi
 
 ## Architecture and Module Layering
 
-Read [docs/README.md](docs/README.md) for full product, design, and technical context (`PRODUCT.md`, `DESIGN.md`, `TECH.md`, `RECIPES.md`), and [docs/REVIEW_GUIDELINES.md](docs/REVIEW_GUIDELINES.md) when reviewing pull requests. Use [codebase-audit-and-hardening](.agents/skills/codebase-audit-and-hardening/SKILL.md) for codebase audits, multi-module hardening, root-cause redesigns, and blind independent review loops.
+Read [docs/README.md](docs/README.md) for full product, design, and technical context (`PRODUCT.md`, `DESIGN.md`, `TECH.md`, `RECIPES.md`), and [docs/REVIEW_GUIDELINES.md](docs/REVIEW_GUIDELINES.md) when reviewing pull requests. Use [codebase-audit-and-hardening](.agents/skills/codebase-audit-and-hardening/SKILL.md) for codebase audits, root-cause redesigns, and the mandatory pre-handoff blind independent review loop on features, bug fixes, and refactors.
 
 ### Non-Negotiable Constraints
 
@@ -63,6 +63,10 @@ Module names will evolve as the project grows. Follow these layer responsibiliti
 ## Pull Requests
 
 Opening or pushing to a PR is not complete until CI is green and the PR has no merge conflicts. Never hand back to the user right after running `gh pr create` or `git push` while checks are still queued, running, failing, or unverified.
+
+### Pre-Handoff Independent Review Loop
+
+Before reporting any feature, bug fix, or refactor complete (and before handing back a PR), run the blind independent review loop from [codebase-audit-and-hardening](.agents/skills/codebase-audit-and-hardening/SKILL.md): spawn a brand-new read-only zero-context reviewer per round inspecting only repo docs/guidelines and the change diff (`<base>..HEAD` plus uncommitted edits), triage findings against real Android reachability, fix verified defects (redesigning from first principles if a component hits two or more rounds of edge-case patches), and repeat with a fresh reviewer until `ALL CLEAR`.
 
 ### CI Monitoring and Mergeability
 
