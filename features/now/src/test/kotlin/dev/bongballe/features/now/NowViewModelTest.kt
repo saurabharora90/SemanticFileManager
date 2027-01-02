@@ -5,16 +5,14 @@ import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.google.common.truth.Truth.assertThat
-import dev.bongballe.data.files.FileStorageRepository
-import dev.bongballe.data.files.ImageFingerprint
-import dev.bongballe.data.index.DocumentCatalogRepository
-import dev.bongballe.data.index.DocumentIndexer
-import dev.bongballe.data.index.DossierLabelContext
-import dev.bongballe.data.index.DossierRepository
-import dev.bongballe.data.index.IndexSyncTrigger
-import dev.bongballe.data.index.InsightRepository
-import dev.bongballe.data.index.SearchRepository
-import dev.bongballe.data.preferences.UserPreferencesRepository
+import dev.bongballe.data.testing.fakes.FakeDocumentCatalogRepository
+import dev.bongballe.data.testing.fakes.FakeDocumentIndexer
+import dev.bongballe.data.testing.fakes.FakeDossierRepository
+import dev.bongballe.data.testing.fakes.FakeFileStorageRepository
+import dev.bongballe.data.testing.fakes.FakeIndexSyncTrigger
+import dev.bongballe.data.testing.fakes.FakeInsightRepository
+import dev.bongballe.data.testing.fakes.FakeSearchRepository
+import dev.bongballe.data.testing.fakes.FakeUserPreferencesRepository
 import dev.bongballe.libs.base.formatByteSize
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
@@ -24,17 +22,13 @@ import dev.bongballe.libs.model.DuplicateGroup
 import dev.bongballe.libs.model.DuplicateKind
 import dev.bongballe.libs.model.ExtractionStatus
 import dev.bongballe.libs.model.IndexProgress
-import dev.bongballe.libs.model.IndexSyncMode
 import dev.bongballe.libs.model.Insight
 import dev.bongballe.libs.model.InsightId
 import dev.bongballe.libs.model.InsightStatus
 import dev.bongballe.libs.model.SearchDiscoverySnapshot
-import dev.bongballe.libs.model.SearchHit
 import dev.bongballe.libs.model.SearchSuggestion
 import dev.bongballe.libs.model.SearchSuggestionSource
-import dev.bongballe.libs.model.TrashedDocument
 import dev.bongballe.libs.model.UserPreferences
-import java.io.File
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.CompletableDeferred
@@ -43,9 +37,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -62,9 +53,9 @@ class NowViewModelTest {
   private val testDispatcher = UnconfinedTestDispatcher()
   private lateinit var appScope: CoroutineScope
   private lateinit var fakeIndexer: FakeDocumentIndexer
-  private lateinit var fakeInsights: FakeInsightRepository
+  private lateinit var fakeInsights: GatedInsightRepository
   private lateinit var fakeDossiers: FakeDossierRepository
-  private lateinit var fakeCatalog: FakeDocumentCatalogRepository
+  private lateinit var fakeCatalog: CountingCatalogRepository
   private lateinit var fakeSearch: FakeSearchRepository
   private lateinit var fakePrefs: FakeUserPreferencesRepository
   private lateinit var fakeTrigger: FakeIndexSyncTrigger
@@ -78,9 +69,9 @@ class NowViewModelTest {
     Dispatchers.setMain(testDispatcher)
     appScope = CoroutineScope(SupervisorJob() + testDispatcher)
     fakeIndexer = FakeDocumentIndexer()
-    fakeInsights = FakeInsightRepository()
+    fakeInsights = GatedInsightRepository()
     fakeDossiers = FakeDossierRepository()
-    fakeCatalog = FakeDocumentCatalogRepository()
+    fakeCatalog = CountingCatalogRepository()
     fakeSearch = FakeSearchRepository()
     fakePrefs = FakeUserPreferencesRepository()
     fakeTrigger = FakeIndexSyncTrigger()
@@ -131,7 +122,7 @@ class NowViewModelTest {
       dueDateIso = "2026-11-05",
       contextSnippet = "Due Nov 5",
     )
-    fakeInsights.insightsFlow.value = listOf(later, sooner)
+    fakeInsights.insights.value = listOf(later, sooner)
 
     val vm = createViewModel()
     val state = vm.uiState.value
@@ -146,13 +137,13 @@ class NowViewModelTest {
 
     val resolved = mutableListOf<InsightId>()
     vm.dismissDeadline(sooner.id) { resolved.addAll(it) }
-    assertThat(fakeInsights.statusUpdates).containsEntry(sooner.id, InsightStatus.DISMISSED)
+    assertThat(fakeInsights.statusUpdates).contains(sooner.id to InsightStatus.DISMISSED)
     assertThat(resolved).containsExactly(sooner.id)
     assertThat(vm.uiState.value.snackbarEvent).isNotNull()
 
     resolved.clear()
     vm.markDeadlineAddedToCalendar(later.id) { resolved.addAll(it) }
-    assertThat(fakeInsights.statusUpdates).containsEntry(later.id, InsightStatus.DONE)
+    assertThat(fakeInsights.statusUpdates).contains(later.id to InsightStatus.DONE)
     assertThat(resolved).containsExactly(later.id)
   }
 
@@ -161,11 +152,11 @@ class NowViewModelTest {
     val leaseId = DocumentId("Documents/Lease.pdf")
     val receiptId = DocumentId("Download/Receipt.pdf")
     val photoId = DocumentId("DCIM/Photo.jpg")
-    fakeDossiers.dossiersFlow.value = listOf(
+    fakeDossiers.dossiers.value = listOf(
       Dossier(id = "dos-unpinned", name = "Trips", documentIds = listOf(photoId, receiptId), isPinned = false),
       Dossier(id = "dos-pinned", name = "Apartment", documentIds = listOf(leaseId), isPinned = true),
     )
-    fakeInsights.insightsFlow.value = listOf(
+    fakeInsights.insights.value = listOf(
       Insight.Deadline(
         id = InsightId("deadline:lease"),
         status = InsightStatus.NEW,
@@ -189,7 +180,7 @@ class NowViewModelTest {
   fun storageSavings_fallsBackToActiveDuplicatesWhenNoGlobalSavingsInsightExists() {
     val keep = metadata("Documents/Policy.pdf", "Policy.pdf", 4_000_000L, DocumentType.PDF)
     val dup = metadata("Download/Policy_copy.pdf", "Policy_copy.pdf", 4_000_000L, DocumentType.PDF)
-    fakeInsights.insightsFlow.value = listOf(
+    fakeInsights.insights.value = listOf(
       Insight.Duplicate(
         id = InsightId("dup:policy"),
         status = InsightStatus.NEW,
@@ -219,7 +210,7 @@ class NowViewModelTest {
     val docB = metadata("Documents/2026/Lease.pdf", "Lease.pdf", 6_000_000L, DocumentType.PDF)
     val smallA = metadata("Download/Note.txt", "Note.txt", 1_000L, DocumentType.OTHER)
     val smallB = metadata("Documents/Note.txt", "Note.txt", 1_000L, DocumentType.OTHER)
-    fakeInsights.insightsFlow.value = listOf(
+    fakeInsights.insights.value = listOf(
       Insight.Duplicate(
         id = InsightId("dup:small"),
         status = InsightStatus.NEW,
@@ -247,19 +238,19 @@ class NowViewModelTest {
     assertThat(vm.uiState.value.showEmptyState).isTrue()
     assertThat(vm.uiState.value.showIndexStatusCard).isTrue()
 
-    fakeIndexer.progressFlow.value =
+    fakeIndexer.mutableProgress.value =
       IndexProgress.Indexing(processedCount = 1, totalCount = 5, currentDocumentName = "a.pdf")
     assertThat(vm.uiState.value.showEmptyState).isFalse()
     assertThat(vm.uiState.value.showIndexStatusCard).isTrue()
 
-    fakeDossiers.dossiersFlow.value = listOf(
+    fakeDossiers.dossiers.value = listOf(
       Dossier(id = "dos-1", name = "Documents", documentIds = listOf(DocumentId("Download/a.pdf"))),
     )
-    fakeIndexer.progressFlow.value = IndexProgress.Completed(indexedCount = 5, skippedCount = 0, removedCount = 0)
+    fakeIndexer.mutableProgress.value = IndexProgress.Completed(indexedCount = 5, skippedCount = 0, removedCount = 0)
     assertThat(vm.uiState.value.showEmptyState).isFalse()
     assertThat(vm.uiState.value.showIndexStatusCard).isFalse()
 
-    fakeIndexer.progressFlow.value = IndexProgress.Completed(
+    fakeIndexer.mutableProgress.value = IndexProgress.Completed(
       indexedCount = 5,
       skippedCount = 0,
       removedCount = 0,
@@ -268,7 +259,7 @@ class NowViewModelTest {
     assertThat(vm.uiState.value.showIndexStatusCard).isTrue()
 
     vm.scanPhotosNow()
-    assertThat(fakeTrigger.fullSyncCalls).isEqualTo(1)
+    assertThat(fakeTrigger.fullSyncRequests).isEqualTo(1)
   }
 
   @Test
@@ -277,27 +268,27 @@ class NowViewModelTest {
     val vm = createViewModel()
 
     // Scanning with no feed content shows the waiting card immediately.
-    fakeIndexer.progressFlow.value = IndexProgress.Scanning(discoveredCount = 5)
+    fakeIndexer.mutableProgress.value = IndexProgress.Scanning(discoveredCount = 5)
     assertThat(vm.uiState.value.showIndexingEmptyState).isTrue()
     assertThat(vm.uiState.value.showEmptyState).isFalse()
     assertThat(vm.uiState.value.showIndexStatusCard).isTrue()
 
     // Indexing keeps showing the waiting card while no insights or dossiers exist.
-    fakeIndexer.progressFlow.value =
+    fakeIndexer.mutableProgress.value =
       IndexProgress.Indexing(processedCount = 1, totalCount = 5, currentDocumentName = "a.pdf")
     assertThat(vm.uiState.value.showIndexingEmptyState).isTrue()
     assertThat(vm.uiState.value.showEmptyState).isFalse()
     assertThat(vm.uiState.value.showIndexStatusCard).isTrue()
 
     // Once Completed with no insights, fall back to the empty state card.
-    fakeIndexer.progressFlow.value = IndexProgress.Completed(indexedCount = 5, skippedCount = 0, removedCount = 0)
+    fakeIndexer.mutableProgress.value = IndexProgress.Completed(indexedCount = 5, skippedCount = 0, removedCount = 0)
     assertThat(vm.uiState.value.showIndexingEmptyState).isFalse()
     assertThat(vm.uiState.value.showEmptyState).isTrue()
 
     // When insights or dossiers exist during Indexing, keep feed visible and hide waiting card.
-    fakeIndexer.progressFlow.value =
+    fakeIndexer.mutableProgress.value =
       IndexProgress.Indexing(processedCount = 2, totalCount = 5, currentDocumentName = "b.pdf")
-    fakeInsights.insightsFlow.value = listOf(
+    fakeInsights.insights.value = listOf(
       Insight.Deadline(
         id = InsightId("deadline:lease"),
         status = InsightStatus.NEW,
@@ -311,7 +302,7 @@ class NowViewModelTest {
     assertThat(vm.uiState.value.showIndexingEmptyState).isFalse()
     assertThat(vm.uiState.value.showEmptyState).isFalse()
 
-    fakeInsights.insightsFlow.value = listOf(
+    fakeInsights.insights.value = listOf(
       Insight.StorageSavings(
         id = InsightId("savings:global"),
         status = InsightStatus.NEW,
@@ -325,8 +316,8 @@ class NowViewModelTest {
     assertThat(vm.uiState.value.showIndexingEmptyState).isFalse()
     assertThat(vm.uiState.value.showEmptyState).isFalse()
 
-    fakeInsights.insightsFlow.value = emptyList()
-    fakeDossiers.dossiersFlow.value = listOf(
+    fakeInsights.insights.value = emptyList()
+    fakeDossiers.dossiers.value = listOf(
       Dossier(id = "dos-1", name = "Apartment", documentIds = listOf(doc.id)),
     )
     assertThat(vm.uiState.value.showIndexingEmptyState).isFalse()
@@ -339,7 +330,7 @@ class NowViewModelTest {
       metadata("Documents/doc_$idx.pdf", "doc_$idx.pdf", 1_000L, DocumentType.PDF)
     }
     docs.forEach { fakeCatalog.metadataById[it.id] = it }
-    fakeInsights.insightsFlow.value = docs.mapIndexed { idx, doc ->
+    fakeInsights.insights.value = docs.mapIndexed { idx, doc ->
       Insight.Deadline(
         id = InsightId("deadline:$idx"),
         status = InsightStatus.NEW,
@@ -363,7 +354,7 @@ class NowViewModelTest {
   fun indexProgressTicks_doNotRequeryMissingDeadlineMetadata() {
     val externalDoc = metadata("Documents/External.pdf", "External.pdf", 2_000L, DocumentType.PDF)
     fakeCatalog.metadataById[externalDoc.id] = externalDoc
-    fakeInsights.insightsFlow.value = listOf(
+    fakeInsights.insights.value = listOf(
       Insight.Deadline(
         id = InsightId("deadline:ext"),
         status = InsightStatus.NEW,
@@ -378,9 +369,9 @@ class NowViewModelTest {
     val vm = createViewModel()
     assertThat(fakeCatalog.getMetadataByIdsCalls).isEqualTo(1)
 
-    fakeIndexer.progressFlow.value = IndexProgress.Indexing(1, 10, "a.pdf")
-    fakeIndexer.progressFlow.value = IndexProgress.Indexing(2, 10, "b.pdf")
-    fakeIndexer.progressFlow.value = IndexProgress.Completed(10, 0, 0)
+    fakeIndexer.mutableProgress.value = IndexProgress.Indexing(1, 10, "a.pdf")
+    fakeIndexer.mutableProgress.value = IndexProgress.Indexing(2, 10, "b.pdf")
+    fakeIndexer.mutableProgress.value = IndexProgress.Completed(10, 0, 0)
 
     assertThat(fakeCatalog.getMetadataByIdsCalls).isEqualTo(1)
     assertThat(vm.uiState.value.indexProgress).isEqualTo(IndexProgress.Completed(10, 0, 0))
@@ -397,12 +388,12 @@ class NowViewModelTest {
       duplicateGroupCount = 3,
       staleFileCount = 0,
     )
-    fakeInsights.insightsFlow.value = listOf(staleOnly)
+    fakeInsights.insights.value = listOf(staleOnly)
 
     val vm = createViewModel()
     assertThat(vm.uiState.value.storageSavings).isNull()
 
-    fakeInsights.insightsFlow.value = listOf(staleOnly.copy(staleFileCount = 2))
+    fakeInsights.insights.value = listOf(staleOnly.copy(staleFileCount = 2))
     val staleCard = vm.uiState.value.storageSavings
     assertThat(staleCard).isNotNull()
     assertThat(staleCard!!.reclaimableBytes).isEqualTo(0L)
@@ -428,8 +419,8 @@ class NowViewModelTest {
     store.clear()
     gate.complete(Unit)
 
-    assertThat(fakeInsights.statusUpdates).containsEntry(dismissId, InsightStatus.DISMISSED)
-    assertThat(fakeInsights.statusUpdates).containsEntry(calendarId, InsightStatus.DONE)
+    assertThat(fakeInsights.statusUpdates).contains(dismissId to InsightStatus.DISMISSED)
+    assertThat(fakeInsights.statusUpdates).contains(calendarId to InsightStatus.DONE)
     assertThat(resolved).containsExactly(dismissId, calendarId)
   }
 
@@ -441,7 +432,7 @@ class NowViewModelTest {
     val olderDifferentFolder = metadata("Download/policy.pdf", "policy.pdf", 2_000_000L, DocumentType.PDF)
       .copy(lastModifiedEpochMillis = nowEpochMillis - 5_000L)
 
-    fakeInsights.insightsFlow.value = listOf(
+    fakeInsights.insights.value = listOf(
       Insight.Duplicate(
         id = InsightId("dup:mixed-3"),
         status = InsightStatus.NEW,
@@ -458,7 +449,7 @@ class NowViewModelTest {
     assertThat(vm.uiState.value.storageSavings?.topDuplicateLocations).isEqualTo("Download & Documents")
 
     val thirdSameFolder = metadata("Documents/policy (2).pdf", "policy (2).pdf", 2_000_000L, DocumentType.PDF)
-    fakeInsights.insightsFlow.value = listOf(
+    fakeInsights.insights.value = listOf(
       Insight.Duplicate(
         id = InsightId("dup:same-3"),
         status = InsightStatus.NEW,
@@ -482,12 +473,12 @@ class NowViewModelTest {
     val edgeDoc = metadata("Documents/edge.pdf", "edge.pdf", 1_000L, DocumentType.PDF)
     val farDoc = metadata("Documents/far.pdf", "far.pdf", 1_000L, DocumentType.PDF)
     listOf(pastDoc, todayDoc, edgeDoc, farDoc).forEach { fakeCatalog.metadataById[it.id] = it }
-    fakeDossiers.dossiersFlow.value = listOf(
+    fakeDossiers.dossiers.value = listOf(
       Dossier(id = "dos-past", name = "Old Bills", documentIds = listOf(pastDoc.id), isPinned = false),
       Dossier(id = "dos-today", name = "Due Today", documentIds = listOf(todayDoc.id), isPinned = false),
       Dossier(id = "dos-far", name = "Next Year", documentIds = listOf(farDoc.id), isPinned = false),
     )
-    fakeInsights.insightsFlow.value = listOf(
+    fakeInsights.insights.value = listOf(
       Insight.Deadline(
         id = InsightId("deadline:old"),
         status = InsightStatus.NEW,
@@ -576,7 +567,7 @@ class NowViewModelTest {
     val deadlineImg = metadata("DCIM/notice.jpg", "notice.jpg", 400_000L, DocumentType.IMAGE)
     fakeCatalog.metadataById[pdf.id] = pdf
     fakeCatalog.metadataById[deadlineImg.id] = deadlineImg
-    fakeInsights.insightsFlow.value = listOf(
+    fakeInsights.insights.value = listOf(
       Insight.Deadline(
         id = InsightId("deadline:pdf"),
         status = InsightStatus.NEW,
@@ -612,7 +603,7 @@ class NowViewModelTest {
     assertThat(item.isSelected).isNull()
 
     // Background index progress tick must not dismiss open viewer.
-    fakeIndexer.progressFlow.value = IndexProgress.Indexing(processedCount = 1, totalCount = 5)
+    fakeIndexer.mutableProgress.value = IndexProgress.Indexing(processedCount = 1, totalCount = 5)
     assertThat(vm.uiState.value.imageViewer).isEqualTo(viewer)
 
     vm.dismissImageViewer()
@@ -621,7 +612,7 @@ class NowViewModelTest {
 
   @Test
   fun searchNudge_showsHeroWhenReadyWithSearchableDocsAndSuppressesIndexStatusCard() {
-    fakeSearch.discoveryFlow.value = SearchDiscoverySnapshot(
+    fakeSearch.discovery.value = SearchDiscoverySnapshot(
       searchableDocumentCount = 10,
       searchableImageCount = 2,
       suggestions = listOf(
@@ -629,7 +620,7 @@ class NowViewModelTest {
         SearchSuggestion("receipt", SearchSuggestionSource.OCR_IMAGE),
       ),
     )
-    fakeIndexer.progressFlow.value = IndexProgress.Completed(
+    fakeIndexer.mutableProgress.value = IndexProgress.Completed(
       indexedCount = 12,
       skippedCount = 0,
       removedCount = 0,
@@ -652,33 +643,33 @@ class NowViewModelTest {
 
   @Test
   fun searchNudge_usesCompactVariantWhenFeedHasContentAndHidesDuringIndexingOrFailure() {
-    fakeSearch.discoveryFlow.value = SearchDiscoverySnapshot(
+    fakeSearch.discovery.value = SearchDiscoverySnapshot(
       searchableDocumentCount = 8,
       searchableImageCount = 4,
       suggestions = listOf(SearchSuggestion("Lease", SearchSuggestionSource.DOCUMENT)),
     )
-    fakeDossiers.dossiersFlow.value = listOf(
+    fakeDossiers.dossiers.value = listOf(
       Dossier(id = "dos-apt", name = "Apartment", documentIds = listOf(DocumentId("Documents/lease.pdf"))),
     )
-    fakeIndexer.progressFlow.value = IndexProgress.Completed(indexedCount = 12, skippedCount = 0, removedCount = 0)
+    fakeIndexer.mutableProgress.value = IndexProgress.Completed(indexedCount = 12, skippedCount = 0, removedCount = 0)
 
     val vm = createViewModel()
     assertThat(vm.uiState.value.searchNudge?.isCompact).isTrue()
 
-    fakeIndexer.progressFlow.value = IndexProgress.Scanning(discoveredCount = 5)
+    fakeIndexer.mutableProgress.value = IndexProgress.Scanning(discoveredCount = 5)
     assertThat(vm.uiState.value.searchNudge).isNull()
 
-    fakeIndexer.progressFlow.value =
+    fakeIndexer.mutableProgress.value =
       IndexProgress.Indexing(processedCount = 2, totalCount = 5, currentDocumentName = "a.pdf")
     assertThat(vm.uiState.value.searchNudge).isNull()
 
-    fakeIndexer.progressFlow.value = IndexProgress.Failed(message = "Failed")
+    fakeIndexer.mutableProgress.value = IndexProgress.Failed(message = "Failed")
     assertThat(vm.uiState.value.searchNudge).isNull()
   }
 
   @Test
   fun searchNudge_hidesAfterDismissOrFirstSearchAndExposesUpToThreeEmptySuggestions() {
-    fakeSearch.discoveryFlow.value = SearchDiscoverySnapshot(
+    fakeSearch.discovery.value = SearchDiscoverySnapshot(
       searchableDocumentCount = 15,
       searchableImageCount = 5,
       suggestions = listOf(
@@ -688,23 +679,114 @@ class NowViewModelTest {
         SearchSuggestion("passport", SearchSuggestionSource.OCR_IMAGE),
       ),
     )
-    fakeIndexer.progressFlow.value = IndexProgress.Completed(indexedCount = 20, skippedCount = 0, removedCount = 0)
+    fakeIndexer.mutableProgress.value = IndexProgress.Completed(indexedCount = 20, skippedCount = 0, removedCount = 0)
 
     val vm = createViewModel()
     assertThat(vm.uiState.value.searchNudge).isNotNull()
 
     vm.dismissSearchNudge()
-    assertThat(fakePrefs.prefsFlow.value.searchNudgeDismissed).isTrue()
+    assertThat(fakePrefs.state.value.searchNudgeDismissed).isTrue()
     assertThat(vm.uiState.value.searchNudge).isNull()
     assertThat(vm.uiState.value.showEmptyState).isTrue()
     assertThat(vm.uiState.value.emptyStateSuggestions).hasSize(3)
 
-    fakePrefs.prefsFlow.value = UserPreferences(hasCompletedFirstSearch = true, searchNudgeDismissed = false)
+    fakePrefs.state.value = UserPreferences(hasCompletedFirstSearch = true, searchNudgeDismissed = false)
     assertThat(vm.uiState.value.searchNudge).isNull()
     assertThat(vm.uiState.value.showEmptyState).isTrue()
     assertThat(vm.uiState.value.emptyStateSuggestions.map { it.query })
       .containsExactly("Taxes", "receipt", "warranty")
       .inOrder()
+  }
+
+  @Test
+  fun markVisibleInsightsSeen_marksOnlyNewVisibleInsightsAndDeduplicatesInFlight() {
+    val doc = metadata("Documents/lease.pdf", "lease.pdf", 1_000L, DocumentType.PDF)
+    val visibleNewDeadlines = (0 until 4).map { idx ->
+      Insight.Deadline(
+        id = InsightId("deadline:new:$idx"),
+        status = InsightStatus.NEW,
+        documentIds = listOf(doc.id),
+        createdAtEpochMillis = idx.toLong(),
+        title = "Renew lease $idx",
+        dueDateIso = "2026-11-${(10 + idx).toString().padStart(2, '0')}",
+        contextSnippet = "Due Nov ${10 + idx}",
+      )
+    }
+    val visibleAlreadySeen = Insight.Deadline(
+      id = InsightId("deadline:seen"),
+      status = InsightStatus.SEEN,
+      documentIds = listOf(doc.id),
+      createdAtEpochMillis = 5L,
+      title = "Already seen",
+      dueDateIso = "2026-11-14",
+      contextSnippet = "Due Nov 14",
+    )
+    val overflowNewDeadline = Insight.Deadline(
+      id = InsightId("deadline:overflow"),
+      status = InsightStatus.NEW,
+      documentIds = listOf(doc.id),
+      createdAtEpochMillis = 6L,
+      title = "Overflow task",
+      dueDateIso = "2026-11-20",
+      contextSnippet = "Due Nov 20",
+    )
+    val savings = Insight.StorageSavings(
+      id = InsightId("savings:global"),
+      status = InsightStatus.NEW,
+      documentIds = listOf(doc.id),
+      createdAtEpochMillis = 1_000L,
+      reclaimableBytes = 0L,
+      duplicateGroupCount = 0,
+      staleFileCount = 2,
+    )
+    fakeInsights.insights.value = visibleNewDeadlines + listOf(visibleAlreadySeen, overflowNewDeadline, savings)
+
+    val vm = createViewModel()
+    val state = vm.uiState.value
+    assertThat(state.deadlines).hasSize(5)
+    val expectedIds = visibleNewDeadlines.map { it.id } + savings.id
+    assertThat(state.unseenInsightIds).containsExactlyElementsIn(expectedIds)
+
+    val gate = CompletableDeferred<Unit>()
+    fakeInsights.seenGate = gate
+    vm.markVisibleInsightsSeen()
+    // Repeated call while in-flight must not emit duplicate status updates.
+    vm.markVisibleInsightsSeen()
+    gate.complete(Unit)
+
+    assertThat(fakeInsights.statusUpdates).containsExactlyElementsIn(expectedIds.map { it to InsightStatus.SEEN })
+    assertThat(vm.uiState.value.unseenInsightIds).isEmpty()
+  }
+
+  @Test
+  fun markVisibleInsightsSeen_doesNotRegressConcurrentDismissOrDoneBackToSeen() {
+    val doc = metadata("Documents/lease.pdf", "lease.pdf", 1_000L, DocumentType.PDF)
+    val deadlineA = Insight.Deadline(
+      id = InsightId("deadline:a"),
+      status = InsightStatus.NEW,
+      documentIds = listOf(doc.id),
+      createdAtEpochMillis = 1L,
+      title = "Renew lease",
+      dueDateIso = "2026-11-10",
+      contextSnippet = "Due Nov 10",
+    )
+    val deadlineB = deadlineA.copy(id = InsightId("deadline:b"), title = "Pay bill")
+    fakeInsights.insights.value = listOf(deadlineA, deadlineB)
+
+    val vm = createViewModel()
+    val seenGate = CompletableDeferred<Unit>()
+    fakeInsights.seenGate = seenGate
+
+    vm.markVisibleInsightsSeen()
+    vm.dismissDeadline(deadlineA.id)
+    vm.markDeadlineAddedToCalendar(deadlineB.id)
+    seenGate.complete(Unit)
+
+    val byId = fakeInsights.insights.value.associateBy { it.id }
+    assertThat(byId.getValue(deadlineA.id).status).isEqualTo(InsightStatus.DISMISSED)
+    assertThat(byId.getValue(deadlineB.id).status).isEqualTo(InsightStatus.DONE)
+    assertThat(fakeInsights.statusUpdates).doesNotContain(deadlineA.id to InsightStatus.SEEN)
+    assertThat(fakeInsights.statusUpdates).doesNotContain(deadlineB.id to InsightStatus.SEEN)
   }
 
   private fun metadata(
@@ -723,56 +805,22 @@ class NowViewModelTest {
     trashedAtEpochMillis = null,
   )
 
-  private class FakeDocumentIndexer : DocumentIndexer {
-    val progressFlow = MutableStateFlow<IndexProgress>(IndexProgress.Idle)
-    override val progress: StateFlow<IndexProgress> = progressFlow
-    override suspend fun sync(
-      excludedRelativeDirs: Set<String>,
-      nowEpochMillis: Long,
-      syncMode: IndexSyncMode,
-      ocrEnabled: Boolean,
-      preferencesProvider: (suspend () -> UserPreferences)?,
-      clockMillis: (() -> Long)?,
-      onProgress: (IndexProgress) -> Unit,
-    ): IndexProgress.Completed = IndexProgress.Completed(0, 0, 0)
-    override suspend fun wipeIndex() = Unit
-  }
-
-  private class FakeInsightRepository : InsightRepository {
-    val insightsFlow = MutableStateFlow<List<Insight>>(emptyList())
-    val statusUpdates = mutableMapOf<InsightId, InsightStatus>()
+  private class GatedInsightRepository : FakeInsightRepository() {
     var updateGate: CompletableDeferred<Unit>? = null
-
-    override fun observeInsights(includeDismissed: Boolean): Flow<List<Insight>> = insightsFlow
+    var seenGate: CompletableDeferred<Unit>? = null
 
     override suspend fun updateStatus(id: InsightId, status: InsightStatus) {
       updateGate?.await()
-      statusUpdates[id] = status
-      insightsFlow.value = insightsFlow.value.filterNot { it.id == id && status != InsightStatus.SEEN }
+      super.updateStatus(id, status)
     }
 
-    override suspend fun markNotified(id: InsightId, notifiedAtEpochMillis: Long) = Unit
+    override suspend fun markInsightsSeen(ids: Collection<InsightId>) {
+      seenGate?.await()
+      super.markInsightsSeen(ids)
+    }
   }
 
-  private class FakeDossierRepository : DossierRepository {
-    val dossiersFlow = MutableStateFlow<List<Dossier>>(emptyList())
-    override fun observeDossiers(): Flow<List<Dossier>> = dossiersFlow
-    override suspend fun renameDossier(id: String, newName: String) = Unit
-    override suspend fun setPinned(id: String, pinned: Boolean) = Unit
-    override suspend fun mergeDossiers(sourceIds: List<String>, targetName: String): Dossier = error("Unused")
-    override suspend fun createDossier(name: String, documentIds: List<DocumentId>): Dossier = error("Unused")
-    override suspend fun addDocumentToDossier(dossierId: String, documentId: DocumentId) = Unit
-    override suspend fun removeDocumentFromDossier(dossierId: String, documentId: DocumentId) = Unit
-    override suspend fun getLabelContext(
-      documentIds: List<DocumentId>,
-      maxDocs: Int,
-      maxCharsPerDoc: Int,
-    ): DossierLabelContext = DossierLabelContext(emptyList(), emptyList())
-    override suspend fun applyEnrichedLabel(id: String, suggestedName: String): Boolean = false
-    override suspend fun markEnrichmentAttempted(id: String) = Unit
-  }
-
-  private class FakeDocumentCatalogRepository : DocumentCatalogRepository {
+  private class CountingCatalogRepository : FakeDocumentCatalogRepository() {
     val metadataById = mutableMapOf<DocumentId, DocumentMetadata>()
     var getMetadataByIdsCalls = 0
 
@@ -780,65 +828,5 @@ class NowViewModelTest {
       getMetadataByIdsCalls++
       return metadataById.filterKeys { it in ids }
     }
-  }
-
-  private class FakeSearchRepository : SearchRepository {
-    val discoveryFlow = MutableStateFlow(SearchDiscoverySnapshot())
-    override suspend fun instantSearch(
-      query: String,
-      limit: Int,
-      dossierId: String?,
-    ): List<DocumentMetadata> = emptyList()
-    override suspend fun search(
-      query: String,
-      limit: Int,
-      minScore: Float,
-      dossierId: String?,
-    ): List<SearchHit> = emptyList()
-    override fun observeSearchDiscovery(maxSuggestions: Int): Flow<SearchDiscoverySnapshot> = discoveryFlow
-  }
-
-  private class FakeUserPreferencesRepository : UserPreferencesRepository {
-    val prefsFlow = MutableStateFlow(UserPreferences())
-    override val preferences: Flow<UserPreferences> = prefsFlow
-    override suspend fun getPreferences(): UserPreferences = prefsFlow.value
-    override suspend fun addExcludedDir(relativeDir: String) = Unit
-    override suspend fun removeExcludedDir(relativeDir: String) = Unit
-    override suspend fun setOcrEnabled(enabled: Boolean) = Unit
-    override suspend fun setSmartDossierLabelsEnabled(enabled: Boolean) = Unit
-    override suspend fun setDeadlineRemindersEnabled(enabled: Boolean) = Unit
-    override suspend fun setDuplicateAlertsEnabled(enabled: Boolean) = Unit
-    override suspend fun setWeeklyStorageDigestEnabled(enabled: Boolean) = Unit
-    override suspend fun setOnboardingCompleted(completed: Boolean) = Unit
-    override suspend fun setLastStorageDigestNotifiedEpochMillis(epochMillis: Long) = Unit
-    override suspend fun setHasCompletedFirstSearch(completed: Boolean) {
-      prefsFlow.value = prefsFlow.value.copy(hasCompletedFirstSearch = completed)
-    }
-    override suspend fun setSearchNudgeDismissed(dismissed: Boolean) {
-      prefsFlow.value = prefsFlow.value.copy(searchNudgeDismissed = dismissed)
-    }
-  }
-
-  private class FakeIndexSyncTrigger : IndexSyncTrigger {
-    var fullSyncCalls = 0
-    override fun requestImmediateSync() = Unit
-    override fun requestFullSync() {
-      fullSyncCalls++
-    }
-  }
-
-  private class FakeFileStorageRepository : FileStorageRepository {
-    override suspend fun scanDocuments(excludedRelativeDirs: Set<String>): List<DocumentMetadata> = emptyList()
-    override fun resolveFile(id: DocumentId): File = File("/tmp", id.relativePath)
-    override suspend fun computeSha256(id: DocumentId): String = "0"
-    override suspend fun computeImageFingerprint(id: DocumentId): ImageFingerprint? = null
-    override suspend fun trashDocument(id: DocumentId, nowEpochMillis: Long): TrashedDocument = error("Unused")
-    override suspend fun restoreDocument(id: DocumentId): Boolean = false
-    override suspend fun listTrashedDocuments(): List<TrashedDocument> = emptyList()
-    override suspend fun purgeExpiredTrash(nowEpochMillis: Long, retentionMillis: Long): Int = 0
-    override suspend fun listDirectory(directory: File): List<File> = emptyList()
-    override suspend fun renameFile(file: File, newName: String): File? = file
-    override suspend fun moveFile(file: File, targetDirectory: File): File? = file
-    override suspend fun copyFile(file: File, targetDirectory: File): File? = file
   }
 }

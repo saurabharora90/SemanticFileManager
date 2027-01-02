@@ -38,6 +38,7 @@ import java.io.File
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CoroutineDispatcher
@@ -104,6 +105,7 @@ class NowViewModel internal constructor(
     get() = ioDispatcher
 
   private val snackbarIds = AtomicLong(1L)
+  private val inFlightSeenIds = ConcurrentHashMap.newKeySet<InsightId>()
   private val focusInsightIdFlow = MutableStateFlow<String?>(null)
   private val currentDayFlow = MutableStateFlow(currentLocalDate())
   private val _uiState = MutableStateFlow(NowUiState())
@@ -172,6 +174,7 @@ class NowViewModel internal constructor(
           searchNudge = searchNudge,
           emptyStateSuggestions = discovery.suggestions.take(MAX_EMPTY_SUGGESTIONS),
           focusInsightId = projected.focusInsightId,
+          unseenInsightIds = projected.unseenInsightIds.filterNotTo(LinkedHashSet()) { it in inFlightSeenIds },
         )
       }.collect { state ->
         _uiState.update { current ->
@@ -207,8 +210,8 @@ class NowViewModel internal constructor(
       documentCatalogRepository.getMetadataByIds(deadlineDocIds)
     }
 
-    val deadlineModels = visibleDeadlines.map { deadline ->
-      val docId = deadline.documentIds.first()
+    val deadlineModels = visibleDeadlines.mapNotNull { deadline ->
+      val docId = deadline.documentIds.firstOrNull() ?: return@mapNotNull null
       val meta = metaById[docId]
       val monthDay = formatDueDateMonthDay(deadline.dueDateIso) ?: ("DUE" to "?")
       NowDeadlineCardUiModel(
@@ -229,6 +232,21 @@ class NowViewModel internal constructor(
     }
 
     val storageSavings = resolveStorageSavings(snapshot.insights)
+    val unseenInsightIds = buildSet {
+      for (deadline in visibleDeadlines) {
+        if (deadline.status == InsightStatus.NEW && deadline.documentIds.isNotEmpty()) {
+          add(deadline.id)
+        }
+      }
+      if (storageSavings != null) {
+        val savingsRow = snapshot.insights
+          .filterIsInstance<Insight.StorageSavings>()
+          .firstOrNull { it.id == storageSavings.insightId && it.status == InsightStatus.NEW }
+        if (savingsRow != null) {
+          add(savingsRow.id)
+        }
+      }
+    }
     val activeAlertDocIds = buildSet {
       activeDeadlines.forEach { addAll(it.documentIds) }
       snapshot.insights
@@ -259,6 +277,7 @@ class NowViewModel internal constructor(
       storageSavings = storageSavings,
       dossiers = dossierModels,
       focusInsightId = snapshot.focusId,
+      unseenInsightIds = unseenInsightIds,
     )
   }
 
@@ -289,31 +308,33 @@ class NowViewModel internal constructor(
 
     val topDuplicate = activeDuplicates.firstOrNull()
     val topDuplicateKeep = topDuplicate?.let { dup ->
-      dup.group.members.firstOrNull { it.id == dup.group.suggestedKeepId } ?: dup.group.members.first()
+      dup.group.members.firstOrNull { it.id == dup.group.suggestedKeepId } ?: dup.group.members.firstOrNull()
     }
-    val topDuplicateLocations = topDuplicate?.let { dup ->
-      val keep = topDuplicateKeep ?: dup.group.members.first()
-      val copies = dup.group.members
-        .filter { it.id != keep.id }
+    val topDuplicateLocations = if (topDuplicate != null && topDuplicateKeep != null) {
+      val copies = topDuplicate.group.members
+        .filter { it.id != topDuplicateKeep.id }
         .sortedWith(
           compareByDescending<DocumentMetadata> { it.lastModifiedEpochMillis }
             .thenBy { it.id.relativePath },
         )
-      val locationLabels = formatDuplicateLocationLabels(dup.group.members.map { it.id.relativePath })
-      val keepLoc = locationLabels[keep.id.relativePath] ?: deriveSourceLabel(keep.id.relativePath)
+      val locationLabels = formatDuplicateLocationLabels(topDuplicate.group.members.map { it.id.relativePath })
+      val keepLoc = locationLabels[topDuplicateKeep.id.relativePath]
+        ?: deriveSourceLabel(topDuplicateKeep.id.relativePath)
       val distinctCopyLoc = copies
         .map { locationLabels[it.id.relativePath] ?: deriveSourceLabel(it.id.relativePath) }
         .firstOrNull { it != keepLoc }
       val baseLoc = if (distinctCopyLoc != null) {
         "$distinctCopyLoc & $keepLoc"
       } else {
-        "${dup.group.members.size} copies in $keepLoc"
+        "${topDuplicate.group.members.size} copies in $keepLoc"
       }
       if (activeDuplicates.size > 1) {
         "$baseLoc · +${activeDuplicates.size - 1} more"
       } else {
         baseLoc
       }
+    } else {
+      null
     }
 
     return NowStorageSavingsUiModel(
@@ -331,6 +352,23 @@ class NowViewModel internal constructor(
     focusInsightIdFlow.value = insightId
   }
 
+  fun markVisibleInsightsSeen() {
+    val state = _uiState.value
+    if (!state.loaded) return
+    val ids = state.unseenInsightIds.filter { inFlightSeenIds.add(it) }
+    if (ids.isEmpty()) return
+    val idSet = ids.toSet()
+    _uiState.update { it.copy(unseenInsightIds = it.unseenInsightIds - idSet) }
+    appScope.launch {
+      try {
+        insightRepository.markInsightsSeen(ids)
+        logcat(LOG_TAG, LogPriority.DEBUG) { "Marked ${ids.size} visible insights as seen" }
+      } finally {
+        inFlightSeenIds.removeAll(idSet)
+      }
+    }
+  }
+
   fun dismissDeadline(insightId: InsightId, onResolved: (Collection<InsightId>) -> Unit = {}) {
     viewModelScope.launch {
       appScope.async {
@@ -343,12 +381,10 @@ class NowViewModel internal constructor(
   }
 
   fun markDeadlineAddedToCalendar(insightId: InsightId, onResolved: (Collection<InsightId>) -> Unit = {}) {
-    viewModelScope.launch {
-      appScope.async {
-        insightRepository.updateStatus(insightId, InsightStatus.DONE)
-        onResolved(listOf(insightId))
-        logcat(LOG_TAG, LogPriority.INFO) { "Marked deadline added to calendar: id=${insightId.value}" }
-      }.await()
+    appScope.launch {
+      insightRepository.updateStatus(insightId, InsightStatus.DONE)
+      onResolved(listOf(insightId))
+      logcat(LOG_TAG, LogPriority.INFO) { "Marked deadline added to calendar: id=${insightId.value}" }
     }
   }
 
@@ -427,6 +463,7 @@ class NowViewModel internal constructor(
     val storageSavings: NowStorageSavingsUiModel?,
     val dossiers: List<NowDossierCardUiModel>,
     val focusInsightId: String?,
+    val unseenInsightIds: Set<InsightId>,
   )
 
   private companion object {

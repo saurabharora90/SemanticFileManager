@@ -34,6 +34,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import dev.bongballe.data.embedding.EmbedderStatus
+import dev.bongballe.libs.base.formatByteSize
 import dev.bongballe.libs.design.SfmBadgeTone
 import dev.bongballe.libs.design.SfmFolderPickerContent
 import dev.bongballe.libs.design.SfmFolderPickerDefaults
@@ -179,7 +180,7 @@ internal fun IndexInspectorSheetContent(
   ) {
     Text(text = "Index inspector", style = typography.headlineSmallEmphasized)
     Text(
-      text = "${formatFileCount(stats.totalDocumentCount)} · ${formatSettingsByteSize(stats.indexSizeBytes)}",
+      text = "${formatFileCount(stats.totalDocumentCount)} · ${formatByteSize(stats.indexSizeBytes)}",
       style = typography.bodyMedium,
       color = colors.onSurfaceVariant,
     )

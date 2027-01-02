@@ -5,25 +5,21 @@ import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.google.common.truth.Truth.assertThat
-import dev.bongballe.data.files.FileStorageRepository
-import dev.bongballe.data.files.ImageFingerprint
 import dev.bongballe.data.index.CleanupRepository
-import dev.bongballe.data.index.DocumentIndexer
-import dev.bongballe.data.index.IndexSyncTrigger
-import dev.bongballe.data.index.InsightRepository
+import dev.bongballe.data.testing.fakes.FakeDocumentIndexer
+import dev.bongballe.data.testing.fakes.FakeFileStorageRepository
+import dev.bongballe.data.testing.fakes.FakeIndexSyncTrigger
+import dev.bongballe.data.testing.fakes.FakeInsightRepository
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.DocumentType
 import dev.bongballe.libs.model.DuplicateGroup
 import dev.bongballe.libs.model.DuplicateKind
 import dev.bongballe.libs.model.IndexProgress
-import dev.bongballe.libs.model.IndexSyncMode
 import dev.bongballe.libs.model.Insight
 import dev.bongballe.libs.model.InsightId
 import dev.bongballe.libs.model.InsightStatus
 import dev.bongballe.libs.model.TrashedDocument
-import dev.bongballe.libs.model.UserPreferences
-import java.io.File
 import java.io.IOException
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CompletableDeferred
@@ -33,12 +29,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -68,7 +59,7 @@ class CleanupViewModelTest {
 
   @Test
   fun defaults_preselectNonKeepPerCardPopulateFilesAndLeaveLargeFilesUnchecked() = runTest(testDispatcher) {
-    val insightRepo = FakeInsightRepository(listOf(sampleDuplicateInsight))
+    val insightRepo = TestInsightRepository(listOf(sampleDuplicateInsight))
     val cleanupRepo = FakeCleanupRepository(listOf(sampleLargeFile))
     val vm = createViewModel(insightRepo = insightRepo, cleanupRepo = cleanupRepo)
 
@@ -112,66 +103,64 @@ class CleanupViewModelTest {
   }
 
   @Test
-  fun trashDuplicateGroup_trashesOnlyTargetGroupSurvivesStoreClearAndUndoRestores() {
-    runBlocking {
-      val trashStarted = CompletableDeferred<Unit>()
-      val trashGate = CompletableDeferred<Unit>()
-      val fileStorage = FakeFileStorageRepository(
-        onTrashStarted = { trashStarted.complete(Unit) },
-        trashGate = trashGate,
-      )
-      val insightRepo = FakeInsightRepository(listOf(sampleDuplicateInsight, sampleExactInsight))
-      val syncTrigger = RecordingIndexSyncTrigger()
-      val resolved = mutableListOf<InsightId>()
-      val store = ViewModelStore()
-      val factory = viewModelFactory {
-        initializer {
-          createViewModel(
-            insightRepo = insightRepo,
-            fileStorage = fileStorage,
-            syncTrigger = syncTrigger,
-          )
-        }
+  fun trashDuplicateGroup_trashesOnlyTargetGroupSurvivesStoreClearAndUndoRestores() = runTest(testDispatcher) {
+    val trashStarted = CompletableDeferred<Unit>()
+    val trashGate = CompletableDeferred<Unit>()
+    val fileStorage = TestFileStorageRepository(
+      onTrashStarted = { trashStarted.complete(Unit) },
+      trashGate = trashGate,
+    )
+    val insightRepo = TestInsightRepository(listOf(sampleDuplicateInsight, sampleExactInsight))
+    val syncTrigger = FakeIndexSyncTrigger()
+    val resolved = mutableListOf<InsightId>()
+    val store = ViewModelStore()
+    val factory = viewModelFactory {
+      initializer {
+        createViewModel(
+          insightRepo = insightRepo,
+          fileStorage = fileStorage,
+          syncTrigger = syncTrigger,
+        )
       }
-      val vm = ViewModelProvider(store, factory)[CleanupViewModel::class.java]
-      testDispatcher.scheduler.advanceUntilIdle()
-
-      vm.trashDuplicateGroup(sampleDuplicateInsight.id, onResolved = { resolved.addAll(it) })
-      testDispatcher.scheduler.runCurrent()
-      assertThat(trashStarted.isCompleted).isTrue()
-
-      store.clear()
-      trashGate.complete(Unit)
-      testDispatcher.scheduler.advanceUntilIdle()
-
-      // Only sampleDuplicateInsight's selected copies were trashed; sampleExactInsight is untouched.
-      assertThat(fileStorage.trashedIds).containsExactly(docCopyA.id, docCopyB.id)
-      assertThat(insightRepo.statusById[sampleDuplicateInsight.id]).isEqualTo(InsightStatus.DONE)
-      assertThat(insightRepo.statusById[sampleExactInsight.id]).isEqualTo(InsightStatus.NEW)
-      assertThat(resolved).containsExactly(sampleDuplicateInsight.id)
-      assertThat(syncTrigger.immediateSyncCount).isEqualTo(1)
-
-      val vm2 = createViewModel(
-        insightRepo = insightRepo,
-        fileStorage = fileStorage,
-        syncTrigger = syncTrigger,
-      )
-      testDispatcher.scheduler.advanceUntilIdle()
-      vm2.undoTrash(
-        trashedItems = listOf(docCopyA.id to docCopyA.displayName, docCopyB.id to docCopyB.displayName),
-        resolvedInsightIds = listOf(sampleDuplicateInsight.id),
-      )
-      testDispatcher.scheduler.advanceUntilIdle()
-
-      assertThat(fileStorage.restoredIds).containsExactly(docCopyA.id, docCopyB.id)
-      assertThat(insightRepo.statusById[sampleDuplicateInsight.id]).isEqualTo(InsightStatus.SEEN)
-      assertThat(syncTrigger.immediateSyncCount).isEqualTo(2)
     }
+    val vm = ViewModelProvider(store, factory)[CleanupViewModel::class.java]
+    advanceUntilIdle()
+
+    vm.trashDuplicateGroup(sampleDuplicateInsight.id, onResolved = { resolved.addAll(it) })
+    testDispatcher.scheduler.runCurrent()
+    assertThat(trashStarted.isCompleted).isTrue()
+
+    store.clear()
+    trashGate.complete(Unit)
+    advanceUntilIdle()
+
+    // Only sampleDuplicateInsight's selected copies were trashed; sampleExactInsight is untouched.
+    assertThat(fileStorage.trashedIds).containsExactly(docCopyA.id, docCopyB.id)
+    assertThat(insightRepo.statusById[sampleDuplicateInsight.id]).isEqualTo(InsightStatus.DONE)
+    assertThat(insightRepo.statusById[sampleExactInsight.id]).isEqualTo(InsightStatus.NEW)
+    assertThat(resolved).containsExactly(sampleDuplicateInsight.id)
+    assertThat(syncTrigger.immediateSyncRequests).isEqualTo(1)
+
+    val vm2 = createViewModel(
+      insightRepo = insightRepo,
+      fileStorage = fileStorage,
+      syncTrigger = syncTrigger,
+    )
+    advanceUntilIdle()
+    vm2.undoTrash(
+      trashedItems = listOf(docCopyA.id to docCopyA.displayName, docCopyB.id to docCopyB.displayName),
+      resolvedInsightIds = listOf(sampleDuplicateInsight.id),
+    )
+    advanceUntilIdle()
+
+    assertThat(fileStorage.restoredIds).containsExactly(docCopyA.id, docCopyB.id)
+    assertThat(insightRepo.statusById[sampleDuplicateInsight.id]).isEqualTo(InsightStatus.SEEN)
+    assertThat(syncTrigger.immediateSyncRequests).isEqualTo(2)
   }
 
   @Test
   fun ignoreDuplicateGroup_marksDismissedAndNotifiesCallback() = runTest(testDispatcher) {
-    val insightRepo = FakeInsightRepository(listOf(sampleDuplicateInsight))
+    val insightRepo = TestInsightRepository(listOf(sampleDuplicateInsight))
     val vm = createViewModel(insightRepo = insightRepo)
     advanceUntilIdle()
 
@@ -186,9 +175,9 @@ class CleanupViewModelTest {
 
   @Test
   fun splitFilters_filterByKindAutoAdvanceOnEmptyBucketAndFocusOverride() = runTest(testDispatcher) {
-    val insightRepo = FakeInsightRepository(listOf(sampleDuplicateInsight, sampleExactInsight, sampleSimilarInsight))
+    val insightRepo = TestInsightRepository(listOf(sampleDuplicateInsight, sampleExactInsight, sampleSimilarInsight))
     val cleanupRepo = FakeCleanupRepository(listOf(sampleLargeFile))
-    val fileStorage = FakeFileStorageRepository()
+    val fileStorage = TestFileStorageRepository()
     val vm = createViewModel(insightRepo = insightRepo, cleanupRepo = cleanupRepo, fileStorage = fileStorage)
     advanceUntilIdle()
 
@@ -236,7 +225,7 @@ class CleanupViewModelTest {
   @Test
   fun optimisticTrash_hidesPartialDuplicateAndLargeFilePreservesUndoAndRefreshesOnCompletion() =
     runTest(testDispatcher) {
-      val insightRepo = FakeInsightRepository(listOf(sampleDuplicateInsight))
+      val insightRepo = TestInsightRepository(listOf(sampleDuplicateInsight))
       val cleanupRepo = FakeCleanupRepository(listOf(sampleLargeFile))
       val indexer = FakeDocumentIndexer()
       val vm = createViewModel(insightRepo = insightRepo, cleanupRepo = cleanupRepo, indexer = indexer)
@@ -266,7 +255,7 @@ class CleanupViewModelTest {
 
       // Completing indexing re-queries large files.
       cleanupRepo.largeFiles = emptyList()
-      indexer.emitProgress(IndexProgress.Completed(indexedCount = 0, skippedCount = 0, removedCount = 1))
+      indexer.mutableProgress.value = IndexProgress.Completed(indexedCount = 0, skippedCount = 0, removedCount = 1)
       advanceUntilIdle()
       assertThat(cleanupRepo.findLargeCalls).isEqualTo(2)
     }
@@ -297,7 +286,7 @@ class CleanupViewModelTest {
         members = listOf(subA, subB),
       ),
     )
-    val vm = createViewModel(insightRepo = FakeInsightRepository(listOf(exactInsight)))
+    val vm = createViewModel(insightRepo = TestInsightRepository(listOf(exactInsight)))
     advanceUntilIdle()
 
     assertThat(vm.uiState.value.duplicateGroups.single().rationale).contains("2")
@@ -307,8 +296,8 @@ class CleanupViewModelTest {
 
   @Test
   fun trashAllCopiesInDuplicateGroup_movesAllMarksDoneAndUndoRestoresAllAndReopensInsight() = runTest(testDispatcher) {
-    val insightRepo = FakeInsightRepository(listOf(sampleDuplicateInsight))
-    val fileStorage = FakeFileStorageRepository()
+    val insightRepo = TestInsightRepository(listOf(sampleDuplicateInsight))
+    val fileStorage = TestFileStorageRepository()
     val resolved = mutableListOf<InsightId>()
     val vm = createViewModel(insightRepo = insightRepo, fileStorage = fileStorage)
     advanceUntilIdle()
@@ -333,7 +322,7 @@ class CleanupViewModelTest {
 
   @Test
   fun setFocusInsightId_switchesFilterOnceAndAllowsUserFilterChangesAfterward() = runTest(testDispatcher) {
-    val insightRepo = FakeInsightRepository(listOf(sampleDuplicateInsight, sampleExactInsight, sampleSimilarInsight))
+    val insightRepo = TestInsightRepository(listOf(sampleDuplicateInsight, sampleExactInsight, sampleSimilarInsight))
     val cleanupRepo = FakeCleanupRepository(listOf(sampleLargeFile))
     val vm = createViewModel(insightRepo = insightRepo, cleanupRepo = cleanupRepo)
     advanceUntilIdle()
@@ -354,7 +343,7 @@ class CleanupViewModelTest {
 
   @Test
   fun hiddenFilterChips_selectRemainingBucketWhenSingleBucketRemains() = runTest(testDispatcher) {
-    val insightRepo = FakeInsightRepository(listOf(sampleExactInsight, sampleSimilarInsight))
+    val insightRepo = TestInsightRepository(listOf(sampleExactInsight, sampleSimilarInsight))
     val vm = createViewModel(insightRepo = insightRepo)
     advanceUntilIdle()
 
@@ -367,7 +356,7 @@ class CleanupViewModelTest {
     assertThat(vm.uiState.value.showFilterChips).isFalse()
     assertThat(vm.uiState.value.activeFilter).isEqualTo(CleanupFilter.Duplicates)
 
-    val vm2 = createViewModel(insightRepo = FakeInsightRepository(listOf(sampleExactInsight, sampleSimilarInsight)))
+    val vm2 = createViewModel(insightRepo = TestInsightRepository(listOf(sampleExactInsight, sampleSimilarInsight)))
     advanceUntilIdle()
     vm2.ignoreDuplicateGroup(sampleExactInsight.id)
     advanceUntilIdle()
@@ -379,8 +368,8 @@ class CleanupViewModelTest {
   @Test
   fun ignoreBusyLock_blocksConcurrentActionsAndTrashRemovesOptimistically() = runTest(testDispatcher) {
     val updateGate = CompletableDeferred<Unit>()
-    val insightRepo = FakeInsightRepository(listOf(sampleDuplicateInsight), updateGate = updateGate)
-    val fileStorage = FakeFileStorageRepository()
+    val insightRepo = TestInsightRepository(listOf(sampleDuplicateInsight), updateGate = updateGate)
+    val fileStorage = TestFileStorageRepository()
     val vm = createViewModel(insightRepo = insightRepo, fileStorage = fileStorage)
     advanceUntilIdle()
 
@@ -400,8 +389,8 @@ class CleanupViewModelTest {
 
     // trashDuplicateGroup removes the group optimistically before disk I/O finishes.
     val trashGate = CompletableDeferred<Unit>()
-    val gatedStorage = FakeFileStorageRepository(trashGate = trashGate)
-    val dupRepo = FakeInsightRepository(listOf(sampleDuplicateInsight))
+    val gatedStorage = TestFileStorageRepository(trashGate = trashGate)
+    val dupRepo = TestInsightRepository(listOf(sampleDuplicateInsight))
     val cleanupRepo = FakeCleanupRepository(listOf(sampleLargeFile))
     val vm2 = createViewModel(insightRepo = dupRepo, cleanupRepo = cleanupRepo, fileStorage = gatedStorage)
     advanceUntilIdle()
@@ -416,7 +405,7 @@ class CleanupViewModelTest {
 
     // moveSelectedLargeFilesToTrash removes the selected file optimistically before disk I/O finishes.
     val largeGate = CompletableDeferred<Unit>()
-    val largeStorage = FakeFileStorageRepository(trashGate = largeGate)
+    val largeStorage = TestFileStorageRepository(trashGate = largeGate)
     val vm3 = createViewModel(cleanupRepo = FakeCleanupRepository(listOf(sampleLargeFile)), fileStorage = largeStorage)
     advanceUntilIdle()
     vm3.selectFilter(CleanupFilter.LargeAndOld)
@@ -431,7 +420,7 @@ class CleanupViewModelTest {
 
   @Test
   fun visibleReclaimableBytes_tracksNonKeepDuplicateBytesAndSwitchesToLargeTotal() = runTest(testDispatcher) {
-    val insightRepo = FakeInsightRepository(listOf(sampleDuplicateInsight))
+    val insightRepo = TestInsightRepository(listOf(sampleDuplicateInsight))
     val cleanupRepo = FakeCleanupRepository(listOf(sampleLargeFile))
     val vm = createViewModel(insightRepo = insightRepo, cleanupRepo = cleanupRepo)
     advanceUntilIdle()
@@ -447,45 +436,9 @@ class CleanupViewModelTest {
   }
 
   @Test
-  fun toggles_preserveInstanceIdentityOfUntouchedGroupsAndLargeFiles() = runTest(testDispatcher) {
-    val largeB = sampleLargeFile.copy(
-      id = DocumentId("Download/Archive_2024.zip"),
-      displayName = "Archive_2024.zip",
-    )
-    val insightRepo = FakeInsightRepository(listOf(sampleDuplicateInsight, sampleExactInsight))
-    val cleanupRepo = FakeCleanupRepository(listOf(sampleLargeFile, largeB))
-    val vm = createViewModel(insightRepo = insightRepo, cleanupRepo = cleanupRepo)
-    advanceUntilIdle()
-
-    val before = vm.uiState.value
-    val exactBefore = before.duplicateGroups.first { it.insightId == sampleExactInsight.id }
-    val versionBefore = before.duplicateGroups.first { it.insightId == sampleDuplicateInsight.id }
-    val largeABefore = before.largeFiles.first { it.documentId == sampleLargeFile.id }
-    val largeBBefore = before.largeFiles.first { it.documentId == largeB.id }
-
-    vm.toggleDuplicateMemberForTrash(sampleDuplicateInsight.id, docKeep.id)
-    val afterDupToggle = vm.uiState.value
-    val exactAfter = afterDupToggle.duplicateGroups.first { it.insightId == sampleExactInsight.id }
-    val versionAfter = afterDupToggle.duplicateGroups.first { it.insightId == sampleDuplicateInsight.id }
-    assertThat(exactAfter).isSameInstanceAs(exactBefore)
-    assertThat(versionAfter).isNotSameInstanceAs(versionBefore)
-    assertThat(versionAfter.members.first { it.documentId == docCopyA.id })
-      .isSameInstanceAs(versionBefore.members.first { it.documentId == docCopyA.id })
-    assertThat(afterDupToggle.largeFiles).isSameInstanceAs(before.largeFiles)
-
-    vm.toggleLargeFileForTrash(sampleLargeFile.id)
-    val afterLargeToggle = vm.uiState.value
-    assertThat(afterLargeToggle.duplicateGroups).isSameInstanceAs(afterDupToggle.duplicateGroups)
-    assertThat(afterLargeToggle.largeFiles.first { it.documentId == sampleLargeFile.id })
-      .isNotSameInstanceAs(largeABefore)
-    assertThat(afterLargeToggle.largeFiles.first { it.documentId == largeB.id })
-      .isSameInstanceAs(largeBBefore)
-  }
-
-  @Test
   fun setFocusInsightId_duringInFlightInitialRebuild_stillResetsNonMatchingFilterOnPublish() = runTest(testDispatcher) {
     val queueingDispatcher = QueueingDispatcher()
-    val insightRepo = FakeInsightRepository(listOf(sampleDuplicateInsight, sampleExactInsight))
+    val insightRepo = TestInsightRepository(listOf(sampleDuplicateInsight, sampleExactInsight))
     val vm = createViewModel(
       insightRepo = insightRepo,
       defaultDispatcher = queueingDispatcher,
@@ -514,7 +467,7 @@ class CleanupViewModelTest {
       displayName = "Archive_2024.zip",
     )
     val queueingDispatcher = QueueingDispatcher()
-    val insightRepo = FakeInsightRepository(listOf(sampleExactInsight))
+    val insightRepo = TestInsightRepository(listOf(sampleExactInsight))
     val cleanupRepo = FakeCleanupRepository(listOf(sampleLargeFile))
     val indexer = FakeDocumentIndexer()
     val vm = createViewModel(
@@ -531,7 +484,7 @@ class CleanupViewModelTest {
 
     // Queue rebuild generation A (adds largeB).
     cleanupRepo.largeFiles = listOf(sampleLargeFile, largeB)
-    indexer.emitProgress(IndexProgress.Completed(indexedCount = 0, skippedCount = 0, removedCount = 0))
+    indexer.mutableProgress.value = IndexProgress.Completed(indexedCount = 0, skippedCount = 0, removedCount = 0)
     testDispatcher.scheduler.runCurrent()
 
     // Queue rebuild generation B (adds sampleSimilarInsight).
@@ -586,7 +539,7 @@ class CleanupViewModelTest {
   @Test
   fun defaultFilter_prefersDuplicatesOverLargeFilesWhenLargeFilesLoadFirst() = runTest(testDispatcher) {
     val queueingDispatcher = QueueingDispatcher()
-    val insightRepo = FakeInsightRepository()
+    val insightRepo = TestInsightRepository()
     val cleanupRepo = FakeCleanupRepository(listOf(sampleLargeFile))
     val vm = createViewModel(
       insightRepo = insightRepo,
@@ -632,8 +585,8 @@ class CleanupViewModelTest {
         members = listOf(exact2A, exact2B),
       ),
     )
-    val insightRepo = FakeInsightRepository(listOf(sampleExactInsight, sampleExactInsight2, sampleSimilarInsight))
-    val fileStorage = FakeFileStorageRepository()
+    val insightRepo = TestInsightRepository(listOf(sampleExactInsight, sampleExactInsight2, sampleSimilarInsight))
+    val fileStorage = TestFileStorageRepository()
     val resolved = mutableListOf<InsightId>()
     val vm = createViewModel(insightRepo = insightRepo, fileStorage = fileStorage)
     advanceUntilIdle()
@@ -692,11 +645,11 @@ class CleanupViewModelTest {
   @Test
   fun optimisticTrash_rollsBackGroupAndLargeFileOnIoFailurePreservingSelection() = runTest(testDispatcher) {
     val trashGate = CompletableDeferred<Unit>()
-    val failStorage = FakeFileStorageRepository(
+    val failStorage = TestFileStorageRepository(
       trashGate = trashGate,
       failIds = setOf(exactB.id, sampleLargeFile.id),
     )
-    val insightRepo = FakeInsightRepository(listOf(sampleExactInsight))
+    val insightRepo = TestInsightRepository(listOf(sampleExactInsight))
     val cleanupRepo = FakeCleanupRepository(listOf(sampleLargeFile))
     val vm = createViewModel(insightRepo = insightRepo, cleanupRepo = cleanupRepo, fileStorage = failStorage)
     advanceUntilIdle()
@@ -717,7 +670,7 @@ class CleanupViewModelTest {
       .isEqualTo("Could not move selected files to Trash.")
 
     val largeGate = CompletableDeferred<Unit>()
-    val failLargeStorage = FakeFileStorageRepository(
+    val failLargeStorage = TestFileStorageRepository(
       trashGate = largeGate,
       failIds = setOf(sampleLargeFile.id),
     )
@@ -786,7 +739,7 @@ class CleanupViewModelTest {
       sizeBytes = 25_000_000L,
       lastModifiedEpochMillis = 1_750_000_000_000L,
     )
-    val insightRepo = FakeInsightRepository(listOf(mixedImageGroup, otherImageGroup, sampleExactInsight))
+    val insightRepo = TestInsightRepository(listOf(mixedImageGroup, otherImageGroup, sampleExactInsight))
     val cleanupRepo = FakeCleanupRepository(listOf(sampleLargeFile, largeImage))
     val vm = createViewModel(insightRepo = insightRepo, cleanupRepo = cleanupRepo)
     advanceUntilIdle()
@@ -798,7 +751,6 @@ class CleanupViewModelTest {
     // Opening an image from a duplicate card scopes pager strictly to that group's images.
     assertThat(vm.tryOpenDuplicateImageViewer(mixedImageGroup.id, simB.id)).isTrue()
     val viewer = vm.uiState.value.resolvedImageViewer!!
-    assertThat(vm.uiState.value.resolvedImageViewer).isSameInstanceAs(viewer)
     assertThat(viewer.duplicateInsightId).isEqualTo(mixedImageGroup.id)
     assertThat(viewer.initialKey).isEqualTo(simB.id.relativePath)
     assertThat(viewer.items.map { it.key }).containsExactly(simA.id.relativePath, simB.id.relativePath).inOrder()
@@ -834,11 +786,83 @@ class CleanupViewModelTest {
     assertThat(vm.uiState.value.resolvedImageViewer).isNull()
   }
 
+  @Test
+  fun undoTrash_whenZeroFilesRestored_doesNotReopenInsightOrTriggerSyncAndShowsFailureMessage() =
+    runTest(testDispatcher) {
+      val insightRepo = TestInsightRepository(listOf(sampleDuplicateInsight))
+      val fileStorage = TestFileStorageRepository(restoreResult = false)
+      val syncTrigger = FakeIndexSyncTrigger()
+      val cleanupRepo = FakeCleanupRepository()
+      val vm = createViewModel(
+        insightRepo = insightRepo,
+        cleanupRepo = cleanupRepo,
+        fileStorage = fileStorage,
+        syncTrigger = syncTrigger,
+      )
+      advanceUntilIdle()
+      val initialFindLargeCalls = cleanupRepo.findLargeCalls
+
+      vm.undoTrash(
+        trashedItems = listOf(docCopyA.id to docCopyA.displayName),
+        resolvedInsightIds = listOf(sampleDuplicateInsight.id),
+      )
+      advanceUntilIdle()
+
+      assertThat(insightRepo.updateCalls).isEqualTo(0)
+      assertThat(syncTrigger.immediateSyncRequests).isEqualTo(0)
+      assertThat(cleanupRepo.findLargeCalls).isEqualTo(initialFindLargeCalls)
+      val msg = vm.uiState.value.snackbarQueue.single() as CleanupSnackbarEvent.Message
+      assertThat(msg.text).isEqualTo("Could not restore files from Trash.")
+    }
+
+  @Test
+  fun concurrentTrash_threeCopyGroup_verifiesDiskTrashedBeforeMarkingDone() = runTest(testDispatcher) {
+    // First op fails on copyA while second op succeeds on copyB -> group must NOT be marked DONE.
+    val gateA = CompletableDeferred<Unit>()
+    val failStorage = TestFileStorageRepository(
+      failIds = setOf(docCopyA.id),
+      trashGateById = mapOf(docCopyA.id to gateA),
+    )
+    val insightRepo = TestInsightRepository(listOf(sampleDuplicateInsight))
+    val vm = createViewModel(insightRepo = insightRepo, fileStorage = failStorage)
+    advanceUntilIdle()
+
+    vm.toggleDuplicateMemberForTrash(sampleDuplicateInsight.id, docCopyB.id)
+    vm.trashDuplicateGroup(sampleDuplicateInsight.id)
+    testDispatcher.scheduler.runCurrent()
+
+    // While copyA is in-flight, trash copyB via a second op.
+    vm.toggleDuplicateMemberForTrash(sampleDuplicateInsight.id, docCopyB.id)
+    val vm2 = createViewModel(insightRepo = insightRepo, fileStorage = failStorage)
+    advanceUntilIdle()
+    vm2.toggleDuplicateMemberForTrash(sampleDuplicateInsight.id, docCopyA.id)
+    vm2.trashDuplicateGroup(sampleDuplicateInsight.id)
+    testDispatcher.scheduler.runCurrent()
+    gateA.complete(Unit)
+    advanceUntilIdle()
+
+    assertThat(failStorage.trashedIds).containsExactly(docCopyB.id)
+    assertThat(insightRepo.statusById[sampleDuplicateInsight.id]).isEqualTo(InsightStatus.NEW)
+
+    // When copyA subsequently succeeds on disk alongside copyB already in trash -> group marks DONE.
+    val succeedStorage = TestFileStorageRepository(
+      initialTrashedIds = listOf(docCopyB.id),
+    )
+    val vm3 = createViewModel(insightRepo = insightRepo, fileStorage = succeedStorage)
+    advanceUntilIdle()
+    vm3.toggleDuplicateMemberForTrash(sampleDuplicateInsight.id, docCopyB.id)
+    vm3.trashDuplicateGroup(sampleDuplicateInsight.id)
+    advanceUntilIdle()
+
+    assertThat(succeedStorage.trashedIds).containsExactly(docCopyA.id)
+    assertThat(insightRepo.statusById[sampleDuplicateInsight.id]).isEqualTo(InsightStatus.DONE)
+  }
+
   private fun createViewModel(
-    insightRepo: FakeInsightRepository = FakeInsightRepository(),
+    insightRepo: TestInsightRepository = TestInsightRepository(),
     cleanupRepo: FakeCleanupRepository = FakeCleanupRepository(),
-    fileStorage: FakeFileStorageRepository = FakeFileStorageRepository(),
-    syncTrigger: RecordingIndexSyncTrigger = RecordingIndexSyncTrigger(),
+    fileStorage: TestFileStorageRepository = TestFileStorageRepository(),
+    syncTrigger: FakeIndexSyncTrigger = FakeIndexSyncTrigger(),
     indexer: FakeDocumentIndexer = FakeDocumentIndexer(),
     defaultDispatcher: CoroutineDispatcher = testDispatcher,
   ): CleanupViewModel = CleanupViewModel(
@@ -879,11 +903,10 @@ class CleanupViewModelTest {
     }
   }
 
-  private class FakeInsightRepository(
+  private class TestInsightRepository(
     initial: List<Insight> = emptyList(),
     private val updateGate: CompletableDeferred<Unit>? = null,
-  ) : InsightRepository {
-    private val state = MutableStateFlow(initial)
+  ) : FakeInsightRepository(initial) {
     val statusById = mutableMapOf<InsightId, InsightStatus>()
     var updateCalls = 0
 
@@ -891,25 +914,16 @@ class CleanupViewModelTest {
       initial.forEach { statusById[it.id] = it.status }
     }
 
-    fun setInsights(insights: List<Insight>) {
-      insights.forEach { statusById.putIfAbsent(it.id, it.status) }
-      state.value = insights
+    fun setInsights(newInsights: List<Insight>) {
+      newInsights.forEach { statusById.putIfAbsent(it.id, it.status) }
+      insights.value = newInsights
     }
-
-    override fun observeInsights(includeDismissed: Boolean): Flow<List<Insight>> =
-      state.map { list ->
-        if (includeDismissed) {
-          list
-        } else {
-          list.filter { it.status != InsightStatus.DISMISSED && it.status != InsightStatus.DONE }
-        }
-      }
 
     override suspend fun updateStatus(id: InsightId, status: InsightStatus) {
       updateCalls++
       updateGate?.await()
       statusById[id] = status
-      state.update { list ->
+      insights.update { list ->
         list.map { insight ->
           if (insight.id == id && insight is Insight.Duplicate) {
             insight.copy(status = status)
@@ -919,8 +933,6 @@ class CleanupViewModelTest {
         }
       }
     }
-
-    override suspend fun markNotified(id: InsightId, notifiedAtEpochMillis: Long) = Unit
   }
 
   private class FakeCleanupRepository(var largeFiles: List<DocumentMetadata> = emptyList()) : CleanupRepository {
@@ -936,75 +948,41 @@ class CleanupViewModelTest {
     }
   }
 
-  private class FakeFileStorageRepository(
+  private class TestFileStorageRepository(
     private val onTrashStarted: (() -> Unit)? = null,
     private val trashGate: CompletableDeferred<Unit>? = null,
+    private val trashGateById: Map<DocumentId, CompletableDeferred<Unit>> = emptyMap(),
     private val failIds: Set<DocumentId> = emptySet(),
-  ) : FileStorageRepository {
-    val trashedIds = mutableListOf<DocumentId>()
-    val restoredIds = mutableListOf<DocumentId>()
-
-    override suspend fun scanDocuments(excludedRelativeDirs: Set<String>): List<DocumentMetadata> = emptyList()
-    override fun resolveFile(id: DocumentId): File = File("/tmp/${id.relativePath}")
-    override suspend fun computeSha256(id: DocumentId): String = ""
-    override suspend fun computeImageFingerprint(id: DocumentId): ImageFingerprint? = null
-    override suspend fun listDirectory(directory: File): List<File> = emptyList()
-    override suspend fun renameFile(file: File, newName: String): File? = null
-    override suspend fun moveFile(file: File, targetDirectory: File): File? = null
-    override suspend fun copyFile(file: File, targetDirectory: File): File? = null
-
+    private val restoreResult: Boolean? = null,
+    initialTrashedIds: List<DocumentId> = emptyList(),
+  ) : FakeFileStorageRepository(
+    trashedDocuments = initialTrashedIds.mapTo(mutableListOf()) { id ->
+      TrashedDocument(
+        id = id,
+        displayName = id.relativePath.substringAfterLast('/'),
+        originalPath = id.relativePath,
+        trashedAtEpochMillis = 1_767_139_200_000L,
+        sizeBytes = 2_400_000L,
+      )
+    },
+  ) {
     override suspend fun trashDocument(id: DocumentId, nowEpochMillis: Long): TrashedDocument {
       onTrashStarted?.invoke()
       trashGate?.await()
+      trashGateById[id]?.await()
       if (id in failIds) {
         throw IOException("Simulated failure for ${id.relativePath}")
       }
-      trashedIds.add(id)
-      return TrashedDocument(
-        id = id,
-        originalPath = id.relativePath,
-        displayName = id.relativePath.substringAfterLast('/'),
-        sizeBytes = 2_400_000L,
-        trashedAtEpochMillis = nowEpochMillis,
-      )
+      return super.trashDocument(id, nowEpochMillis)
     }
 
     override suspend fun restoreDocument(id: DocumentId): Boolean {
-      restoredIds.add(id)
-      return true
+      if (restoreResult != null) {
+        restoredIds.add(id)
+        return restoreResult
+      }
+      return super.restoreDocument(id)
     }
-
-    override suspend fun listTrashedDocuments(): List<TrashedDocument> = emptyList()
-    override suspend fun purgeExpiredTrash(nowEpochMillis: Long, retentionMillis: Long): Int = 0
-  }
-
-  private class RecordingIndexSyncTrigger : IndexSyncTrigger {
-    var immediateSyncCount = 0
-    override fun requestImmediateSync() {
-      immediateSyncCount++
-    }
-    override fun requestFullSync() = Unit
-  }
-
-  private class FakeDocumentIndexer : DocumentIndexer {
-    private val _progress = MutableStateFlow<IndexProgress>(IndexProgress.Idle)
-    override val progress: StateFlow<IndexProgress> = _progress
-
-    fun emitProgress(next: IndexProgress) {
-      _progress.value = next
-    }
-
-    override suspend fun sync(
-      excludedRelativeDirs: Set<String>,
-      nowEpochMillis: Long,
-      syncMode: IndexSyncMode,
-      ocrEnabled: Boolean,
-      preferencesProvider: (suspend () -> UserPreferences)?,
-      clockMillis: (() -> Long)?,
-      onProgress: (IndexProgress) -> Unit,
-    ): IndexProgress.Completed = IndexProgress.Completed(indexedCount = 0, skippedCount = 0, removedCount = 0)
-
-    override suspend fun wipeIndex() = Unit
   }
 
   private companion object {

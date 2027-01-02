@@ -88,6 +88,7 @@ class SettingsViewModel internal constructor(
   private var lastProgress: IndexProgress = IndexProgress.Idle
   private var pickerLoadJob: Job? = null
   private var localModelLoadJob: Job? = null
+  private var prepareLocalModelJob: Job? = null
   private var embedderStatusLoadJob: Job? = null
 
   init {
@@ -137,16 +138,20 @@ class SettingsViewModel internal constructor(
   }
 
   fun loadCapabilities() {
-    localModelLoadJob?.cancel()
-    localModelLoadJob = viewModelScope.launch {
-      val availability = documentAskRepository.checkAvailability()
-      _uiState.update { it.copy(localModel = formatLocalModelSummary(availability)) }
+    if (prepareLocalModelJob?.isActive != true) {
+      localModelLoadJob?.cancel()
+      localModelLoadJob = viewModelScope.launch {
+        val availability = documentAskRepository.checkAvailability()
+        if (prepareLocalModelJob?.isActive != true && !_uiState.value.isPreparingLocalModel) {
+          _uiState.update { it.copy(localModel = formatLocalModelSummary(availability)) }
+        }
+      }
     }
     refreshEmbedderStatus()
   }
 
   fun prepareLocalModel() {
-    if (_uiState.value.isPreparingLocalModel) return
+    if (_uiState.value.isPreparingLocalModel || prepareLocalModelJob?.isActive == true) return
     localModelLoadJob?.cancel()
     _uiState.update {
       it.copy(
@@ -154,15 +159,24 @@ class SettingsViewModel internal constructor(
         localModel = formatLocalModelSummary(LlmAvailability.Downloading),
       )
     }
-    localModelLoadJob = viewModelScope.launch {
-      val availability = appScope.async {
-        documentAskRepository.prepareModel()
-      }.await()
-      _uiState.update {
-        it.copy(
-          isPreparingLocalModel = false,
-          localModel = formatLocalModelSummary(availability),
-        )
+    prepareLocalModelJob = viewModelScope.launch {
+      var updated = false
+      val availability = try {
+        val resolved = appScope.async {
+          documentAskRepository.prepareModel()
+        }.await()
+        _uiState.update {
+          it.copy(
+            isPreparingLocalModel = false,
+            localModel = formatLocalModelSummary(resolved),
+          )
+        }
+        updated = true
+        resolved
+      } finally {
+        if (!updated) {
+          _uiState.update { it.copy(isPreparingLocalModel = false) }
+        }
       }
       when (availability) {
         is LlmAvailability.Ready -> showMessage("Gemini Nano is ready")
@@ -206,38 +220,30 @@ class SettingsViewModel internal constructor(
   }
 
   fun setSmartDossierLabelsEnabled(enabled: Boolean) {
-    viewModelScope.launch {
-      appScope.async {
-        userPreferencesRepository.setSmartDossierLabelsEnabled(enabled)
-        logcat(LOG_TAG, LogPriority.INFO) { "Settings updated smartDossierLabelsEnabled=$enabled" }
-      }.await()
+    appScope.launch {
+      userPreferencesRepository.setSmartDossierLabelsEnabled(enabled)
+      logcat(LOG_TAG, LogPriority.INFO) { "Settings updated smartDossierLabelsEnabled=$enabled" }
     }
   }
 
   fun setDeadlineRemindersEnabled(enabled: Boolean) {
-    viewModelScope.launch {
-      appScope.async {
-        userPreferencesRepository.setDeadlineRemindersEnabled(enabled)
-        logcat(LOG_TAG, LogPriority.INFO) { "Settings updated deadlineRemindersEnabled=$enabled" }
-      }.await()
+    appScope.launch {
+      userPreferencesRepository.setDeadlineRemindersEnabled(enabled)
+      logcat(LOG_TAG, LogPriority.INFO) { "Settings updated deadlineRemindersEnabled=$enabled" }
     }
   }
 
   fun setDuplicateAlertsEnabled(enabled: Boolean) {
-    viewModelScope.launch {
-      appScope.async {
-        userPreferencesRepository.setDuplicateAlertsEnabled(enabled)
-        logcat(LOG_TAG, LogPriority.INFO) { "Settings updated duplicateAlertsEnabled=$enabled" }
-      }.await()
+    appScope.launch {
+      userPreferencesRepository.setDuplicateAlertsEnabled(enabled)
+      logcat(LOG_TAG, LogPriority.INFO) { "Settings updated duplicateAlertsEnabled=$enabled" }
     }
   }
 
   fun setWeeklyStorageDigestEnabled(enabled: Boolean) {
-    viewModelScope.launch {
-      appScope.async {
-        userPreferencesRepository.setWeeklyStorageDigestEnabled(enabled)
-        logcat(LOG_TAG, LogPriority.INFO) { "Settings updated weeklyStorageDigestEnabled=$enabled" }
-      }.await()
+    appScope.launch {
+      userPreferencesRepository.setWeeklyStorageDigestEnabled(enabled)
+      logcat(LOG_TAG, LogPriority.INFO) { "Settings updated weeklyStorageDigestEnabled=$enabled" }
     }
   }
 

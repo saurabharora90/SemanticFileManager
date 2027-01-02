@@ -1,5 +1,6 @@
 package dev.bongballe.features.search
 
+import android.content.Context
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -25,6 +26,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -36,6 +38,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -128,6 +132,7 @@ internal fun SearchInputHeader(
   } else {
     "Search inside files or ask..."
   }
+  val hasText by remember(textFieldState) { derivedStateOf { textFieldState.text.isNotEmpty() } }
 
   Column(
     modifier = modifier.fillMaxWidth(),
@@ -148,7 +153,7 @@ internal fun SearchInputHeader(
           modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 48.dp)
-            .padding(start = 14.dp, end = if (textFieldState.text.isNotEmpty()) 2.dp else 14.dp),
+            .padding(start = 14.dp, end = if (hasText) 2.dp else 14.dp),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -169,7 +174,7 @@ internal fun SearchInputHeader(
               .weight(1f)
               .focusRequester(focusRequester),
             decorator = { innerTextField ->
-              if (textFieldState.text.isEmpty()) {
+              if (!hasText) {
                 Text(
                   text = placeholder,
                   style = typography.bodyMedium,
@@ -181,7 +186,7 @@ internal fun SearchInputHeader(
               innerTextField()
             },
           )
-          if (textFieldState.text.isNotEmpty()) {
+          if (hasText) {
             IconButton(onClick = onClearQuery) {
               Icon(
                 painter = painterResource(id = DesignR.drawable.ic_design_close),
@@ -630,16 +635,19 @@ private fun CitationChipRow(
 @Composable
 internal fun SearchResultRow(
   item: SearchResultItemUiModel,
-  query: String,
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
+  highlightRegex: Regex? = null,
+  isPreview: Boolean = LocalInspectionMode.current,
+  context: Context = LocalContext.current,
+  thumbnailSizePx: Int? = null,
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
   val highlightBg = colors.primaryContainer
   val highlightFg = colors.onPrimaryContainer
-  val highlightedSnippet = remember(item.snippet, query, highlightBg, highlightFg) {
-    item.snippet?.let { highlightQueryTerms(it, query, highlightBg, highlightFg) }
+  val highlightedSnippet = remember(item.snippet, highlightRegex, highlightBg, highlightFg) {
+    item.snippet?.let { highlightQueryTermsWithRegex(it, highlightRegex, highlightBg, highlightFg) }
   }
   val metaText = buildList {
     add(item.sourceLabel)
@@ -658,6 +666,9 @@ internal fun SearchResultRow(
         documentType = item.documentType,
         lastModifiedEpochMillis = item.lastModifiedEpochMillis ?: 0L,
         sizeBytes = item.sizeBytes ?: 0L,
+        isPreview = isPreview,
+        context = context,
+        targetSizePx = thumbnailSizePx,
         modifier = Modifier.size(40.dp),
       )
     },
@@ -727,18 +738,36 @@ internal fun formatPrivacyInventoryMessage(
   return "Searches inside $summary on-device. Nothing leaves your phone."
 }
 
+private val WHITESPACE_REGEX = Regex("\\s+")
+
+internal fun compileQueryHighlightRegex(query: String): Regex? {
+  val terms = query.trim()
+    .split(WHITESPACE_REGEX)
+    .filter { it.length >= 2 }
+    .distinctBy { it.lowercase(Locale.ROOT) }
+  if (terms.isEmpty()) return null
+  return Regex(terms.joinToString("|") { Regex.escape(it) }, RegexOption.IGNORE_CASE)
+}
+
 internal fun highlightQueryTerms(
   snippet: String,
   query: String,
-  highlightBackground: androidx.compose.ui.graphics.Color,
-  highlightColor: androidx.compose.ui.graphics.Color,
+  highlightBackground: Color,
+  highlightColor: Color,
+): AnnotatedString = highlightQueryTermsWithRegex(
+  snippet = snippet,
+  regex = compileQueryHighlightRegex(query),
+  highlightBackground = highlightBackground,
+  highlightColor = highlightColor,
+)
+
+private fun highlightQueryTermsWithRegex(
+  snippet: String,
+  regex: Regex?,
+  highlightBackground: Color,
+  highlightColor: Color,
 ): AnnotatedString {
-  val terms = query.trim()
-    .split(Regex("\\s+"))
-    .filter { it.length >= 2 }
-    .distinctBy { it.lowercase(Locale.ROOT) }
-  if (terms.isEmpty()) return AnnotatedString(snippet)
-  val regex = Regex(terms.joinToString("|") { Regex.escape(it) }, RegexOption.IGNORE_CASE)
+  if (regex == null) return AnnotatedString(snippet)
   return buildAnnotatedString {
     append(snippet)
     regex.findAll(snippet).forEach { match ->

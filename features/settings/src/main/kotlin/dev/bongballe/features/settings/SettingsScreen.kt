@@ -37,6 +37,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.bongballe.libs.base.formatByteSize
 import dev.bongballe.libs.design.SfmGroupedCard
 import dev.bongballe.libs.design.SfmGroupedCardDefaults
 import dev.bongballe.libs.design.SfmGroupedItem
@@ -477,7 +478,7 @@ private fun formatIndexSummary(uiState: SettingsUiState): String = when (val pro
   else -> {
     if (uiState.statsLoaded) {
       "${formatFileCount(uiState.indexStats.totalDocumentCount)} · " +
-        formatSettingsByteSize(uiState.indexStats.indexSizeBytes)
+        formatByteSize(uiState.indexStats.indexSizeBytes)
     } else {
       "Checking local index..."
     }

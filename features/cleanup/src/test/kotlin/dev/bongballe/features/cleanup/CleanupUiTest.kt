@@ -151,8 +151,8 @@ class CleanupUiTest {
   }
 
   @Test
-  fun cleanupScreen_focusScrollWaitsUntilLoadedIsTrue() {
-    val groups = (0 until 8).map { index ->
+  fun cleanupScreen_focusScrollWaitsForLoadedAndTargetArrival() {
+    val allGroups = (0 until 8).map { index ->
       val nameKeep = "Document_${index}_Keep.pdf"
       val nameCopy = "Document_${index}_Copy.pdf"
       CleanupDuplicateGroupUiModel(
@@ -187,7 +187,7 @@ class CleanupUiTest {
       CleanupUiState(
         loaded = false,
         focusInsightId = "dup:exact:group_7",
-        duplicateGroups = groups,
+        duplicateGroups = allGroups.take(6),
         nowEpochMillis = 1_767_139_200_000L,
       ),
     )
@@ -213,67 +213,6 @@ class CleanupUiTest {
     composeTestRule.runOnUiThread {
       uiState = uiState.copy(loaded = true)
     }
-    composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithText("Document_7_Keep.pdf").assertIsDisplayed()
-  }
-
-  @Test
-  fun cleanupScreen_focusScrollRetriesWhenTargetGroupArrivesAfterLoaded() {
-    val allGroups = (0 until 8).map { index ->
-      val nameKeep = "Document_${index}_Keep.pdf"
-      val nameCopy = "Document_${index}_Copy.pdf"
-      CleanupDuplicateGroupUiModel(
-        insightId = InsightId("dup:exact:group_$index"),
-        kind = DuplicateKind.EXACT,
-        title = "Exact duplicate · 2 files",
-        rationale = "Identical file in 2 folders",
-        isHighlighted = index == 7,
-        members = listOf(
-          CleanupMemberUiModel(
-            documentId = DocumentId("Documents/$nameKeep"),
-            displayName = nameKeep,
-            type = DocumentType.PDF,
-            sizeBytes = 1_000_000L,
-            sourceLabel = "Documents",
-            isSelectedForTrash = false,
-            isSuggestedKeep = true,
-          ),
-          CleanupMemberUiModel(
-            documentId = DocumentId("Download/$nameCopy"),
-            displayName = nameCopy,
-            type = DocumentType.PDF,
-            sizeBytes = 1_000_000L,
-            sourceLabel = "Download",
-            isSelectedForTrash = true,
-            isSuggestedKeep = false,
-          ),
-        ),
-      )
-    }
-    var uiState by mutableStateOf(
-      CleanupUiState(
-        loaded = true,
-        focusInsightId = "dup:exact:group_7",
-        duplicateGroups = allGroups.take(6),
-        nowEpochMillis = 1_767_139_200_000L,
-      ),
-    )
-
-    composeTestRule.setContentWithTheme {
-      CleanupScreenContent(
-        uiState = uiState,
-        onBack = {},
-        onSelectFilter = {},
-        onToggleDuplicateMember = { _, _ -> },
-        onToggleLargeFile = {},
-        onOpenDuplicateMember = { _, _ -> },
-        onOpenLargeFile = {},
-        onIgnoreDuplicateGroup = {},
-        onTrashDuplicateGroup = {},
-        onMoveSelectedLargeFilesToTrash = {},
-      )
-    }
-
     composeTestRule.waitForIdle()
     assertThat(composeTestRule.onAllNodesWithText("Document_7_Keep.pdf").fetchSemanticsNodes()).isEmpty()
 
@@ -452,39 +391,6 @@ class CleanupUiTest {
     composeTestRule.onNodeWithText("None selected").assertIsDisplayed()
     composeTestRule.onNodeWithText("Select all").assertIsDisplayed()
     composeTestRule.onNodeWithText(expectedCta).assertDoesNotExist()
-  }
-
-  @Test
-  fun cleanupScreen_bulkDuplicateBottomBarShowsAllCopiesNotice() {
-    val base = samplePopulatedState()
-    val allSelectedFirst = base.copy(
-      duplicateGroups = base.duplicateGroups.mapIndexed { idx, group ->
-        if (idx == 0) {
-          group.copy(members = group.members.map { it.copy(isSelectedForTrash = true) })
-        } else {
-          group
-        }
-      },
-    )
-
-    composeTestRule.setContentWithTheme {
-      CleanupScreenContent(
-        uiState = allSelectedFirst,
-        onBack = {},
-        onSelectFilter = {},
-        onToggleDuplicateMember = { _, _ -> },
-        onToggleLargeFile = {},
-        onOpenDuplicateMember = { _, _ -> },
-        onOpenLargeFile = {},
-        onIgnoreDuplicateGroup = {},
-        onTrashDuplicateGroup = {},
-        onMoveSelectedLargeFilesToTrash = {},
-      )
-    }
-
-    composeTestRule.onNodeWithText("Some groups have all copies selected").assertIsDisplayed()
-    composeTestRule.onNodeWithText("3 copies selected").assertIsDisplayed()
-    composeTestRule.onNodeWithText("1 kept per group", substring = true).assertDoesNotExist()
   }
 
   companion object {

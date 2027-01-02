@@ -5,25 +5,17 @@ import dev.bongballe.libs.base.AppConfig
 import dev.bongballe.libs.model.LlmAvailability
 import java.text.NumberFormat
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
-internal fun formatSettingsByteSize(bytes: Long): String {
-  val safe = bytes.coerceAtLeast(0L)
-  val kb = 1_024.0
-  val mb = kb * 1_024.0
-  val gb = mb * 1_024.0
-  return when {
-    safe >= gb -> String.format(Locale.US, "%.1f GB", safe / gb)
-    safe >= mb -> String.format(Locale.US, "%.1f MB", safe / mb)
-    safe >= kb -> String.format(Locale.US, "%.0f KB", safe / kb)
-    else -> "$safe B"
-  }
-}
-
-private val integerFormat = ThreadLocal.withInitial { NumberFormat.getIntegerInstance(Locale.US) }
+private val integerFormats = ConcurrentHashMap<Locale, ThreadLocal<NumberFormat>>()
 
 internal fun formatIntegerCount(value: Number): String {
   val safe = value.toLong().coerceAtLeast(0L)
-  return requireNotNull(integerFormat.get()).format(safe)
+  val locale = Locale.getDefault()
+  val local = integerFormats.computeIfAbsent(locale) { loc ->
+    ThreadLocal.withInitial { NumberFormat.getIntegerInstance(loc) }
+  }
+  return requireNotNull(local.get()).format(safe)
 }
 
 internal fun formatFileCount(count: Int): String {

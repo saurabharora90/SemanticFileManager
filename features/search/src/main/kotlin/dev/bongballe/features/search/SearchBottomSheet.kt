@@ -33,6 +33,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
@@ -41,6 +43,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.bongballe.libs.base.openAddToCalendar
 import dev.bongballe.libs.base.openFileNatively
 import dev.bongballe.libs.design.SfmEmptyStateCard
+import dev.bongballe.libs.design.SfmImageViewerDialog
 import dev.bongballe.libs.design.SfmModalBottomSheet
 import dev.bongballe.libs.design.SfmSectionHeader
 import dev.bongballe.libs.design.SfmSectionHeaderDefaults
@@ -49,6 +52,7 @@ import dev.bongballe.libs.design.rememberSfmBottomSheetState
 import dev.bongballe.libs.model.A2uiAction
 import dev.bongballe.libs.model.DocumentId
 import dev.zacsweers.metrox.viewmodel.metroViewModel
+import java.io.File
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import dev.bongballe.libs.design.R as DesignR
@@ -121,13 +125,19 @@ fun SearchBottomSheet(
     }
   }
 
-  val openDocument: (DocumentId) -> Unit = { docId ->
-    viewModel.onResultOpened()
+  val openFileExternally: (File) -> Unit = { file ->
     actionScope.launch {
-      val opened = openFileNatively(context, viewModel.resolveFile(docId), viewModel.ioContext)
+      val opened = openFileNatively(context, file, viewModel.ioContext)
       if (!opened) {
         viewModel.showMessage("No app available to open this file.")
       }
+    }
+  }
+
+  val openDocument: (DocumentId) -> Unit = { docId ->
+    viewModel.onResultOpened()
+    if (!viewModel.tryOpenResultImage(docId)) {
+      openFileExternally(viewModel.resolveFile(docId))
     }
   }
 
@@ -135,7 +145,17 @@ fun SearchBottomSheet(
     when (action) {
       is A2uiAction.OpenDocument -> openDocument(action.documentId)
       is A2uiAction.AddDeadlineReminder -> {
-        val opened = openAddToCalendar(context, action.title, action.dueDateIso)
+        val citation = uiState.askState.answer?.citations?.firstOrNull { it.documentId == action.documentId }
+        val description = citation?.let {
+          val pagePart = it.pageNumber?.let { p -> " (p.$p)" }.orEmpty()
+          "${it.displayName}$pagePart: ${it.excerpt}".trim().takeIf(String::isNotBlank)
+        } ?: action.documentId.relativePath.substringAfterLast('/')
+        val opened = openAddToCalendar(
+          context = context,
+          title = action.title,
+          dueDateIso = action.dueDateIso,
+          description = description,
+        )
         if (!opened) {
           viewModel.showMessage("No calendar app available.")
         }
@@ -167,6 +187,8 @@ fun SearchBottomSheet(
       onSelectSuggestion = viewModel::onSelectSuggestion,
       onAskOnDevice = viewModel::askOnDevice,
       onOpenDocument = openDocument,
+      onDismissImageViewer = viewModel::dismissImageViewer,
+      onOpenExternalFile = openFileExternally,
       onAction = handleAction,
       onDone = dismissWithAnimation,
     )
@@ -186,11 +208,19 @@ internal fun SearchSheetContent(
   onDone: () -> Unit,
   modifier: Modifier = Modifier,
   onAction: (A2uiAction) -> Unit = {},
+  onDismissImageViewer: () -> Unit = {},
+  onOpenExternalFile: (File) -> Unit = {},
   focusRequestKey: Long? = null,
   snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
+  val context = LocalContext.current
+  val isPreview = LocalInspectionMode.current
+  val thumbnailSizePx = with(LocalDensity.current) { 40.dp.roundToPx() }
+  val highlightRegex = remember(uiState.resultsQuery) {
+    compileQueryHighlightRegex(uiState.resultsQuery)
+  }
 
   Column(
     modifier = modifier
@@ -278,7 +308,10 @@ internal fun SearchSheetContent(
           ) { item ->
             SearchResultRow(
               item = item,
-              query = uiState.query,
+              highlightRegex = highlightRegex,
+              isPreview = isPreview,
+              context = context,
+              thumbnailSizePx = thumbnailSizePx,
               onClick = { onOpenDocument(item.documentId) },
             )
           }
@@ -299,7 +332,10 @@ internal fun SearchSheetContent(
           ) { item ->
             SearchResultRow(
               item = item,
-              query = uiState.query,
+              highlightRegex = highlightRegex,
+              isPreview = isPreview,
+              context = context,
+              thumbnailSizePx = thumbnailSizePx,
               onClick = { onOpenDocument(item.documentId) },
             )
           }
@@ -337,6 +373,15 @@ internal fun SearchSheetContent(
     }
 
     SfmSnackbarHost(hostState = snackbarHostState)
+  }
+
+  uiState.imageViewer?.let { viewer ->
+    SfmImageViewerDialog(
+      items = viewer.items,
+      initialKey = viewer.initialKey,
+      onDismissRequest = onDismissImageViewer,
+      onOpenExternal = { item -> item.file?.let(onOpenExternalFile) },
+    )
   }
 }
 

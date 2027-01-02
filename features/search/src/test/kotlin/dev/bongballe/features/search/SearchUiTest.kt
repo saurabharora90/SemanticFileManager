@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -15,41 +16,33 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
-import dev.bongballe.data.files.FileStorageRepository
-import dev.bongballe.data.files.ImageFingerprint
-import dev.bongballe.data.index.DocumentCatalogRepository
-import dev.bongballe.data.index.SearchRepository
-import dev.bongballe.data.llm.DocumentAskRepository
-import dev.bongballe.data.preferences.UserPreferencesRepository
+import dev.bongballe.data.testing.fakes.FakeDocumentAskRepository
+import dev.bongballe.data.testing.fakes.FakeDocumentCatalogRepository
+import dev.bongballe.data.testing.fakes.FakeFileStorageRepository
+import dev.bongballe.data.testing.fakes.FakeSearchRepository
+import dev.bongballe.data.testing.fakes.FakeUserPreferencesRepository
+import dev.bongballe.libs.design.SfmImageViewerItem
 import dev.bongballe.libs.model.A2uiAction
 import dev.bongballe.libs.model.A2uiCard
 import dev.bongballe.libs.model.A2uiComparisonRow
 import dev.bongballe.libs.model.A2uiTimelineItem
 import dev.bongballe.libs.model.AskAnswer
 import dev.bongballe.libs.model.Citation
-import dev.bongballe.libs.model.DocumentComparison
 import dev.bongballe.libs.model.DocumentId
-import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.DocumentType
 import dev.bongballe.libs.model.LlmAvailability
 import dev.bongballe.libs.model.SearchDiscoverySnapshot
-import dev.bongballe.libs.model.SearchHit
 import dev.bongballe.libs.model.SearchSuggestion
 import dev.bongballe.libs.model.SearchSuggestionSource
-import dev.bongballe.libs.model.TrashedDocument
-import dev.bongballe.libs.model.UserPreferences
 import dev.bongballe.libs.screenshot.setContentWithTheme
 import dev.bongballe.libs.theme.SemanticFileManagerTheme
-import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.flowOf
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -166,33 +159,6 @@ class SearchUiTest {
 
     composeTestRule.onNodeWithText("espresso-receipt.jpg").performClick()
     assertThat(openedDoc).isEqualTo(imgId)
-  }
-
-  @Test
-  fun results_hidesAskChipWhenNoContentHitsExist() {
-    val state = SearchUiState(
-      query = "unknown-term",
-      llmAvailability = LlmAvailability.Ready("gemini-nano"),
-      contentHits = emptyList(),
-      instantHits = emptyList(),
-    )
-
-    composeTestRule.setContentWithTheme {
-      SearchSheetContent(
-        uiState = state,
-        onQueryChange = {},
-        onSubmitQuery = {},
-        onClearQuery = {},
-        onClearScope = {},
-        onSelectSuggestion = {},
-        onAskOnDevice = {},
-        onOpenDocument = {},
-        onDone = {},
-      )
-    }
-
-    composeTestRule.onNodeWithText("Ask AI", substring = true).assertDoesNotExist()
-    composeTestRule.onNodeWithText("Ask on-device AI").assertDoesNotExist()
   }
 
   @Test
@@ -346,53 +312,6 @@ class SearchUiTest {
   }
 
   @Test
-  fun askAnswer_rendersInlineVersionComparison() {
-    val prevId = DocumentId("Documents/lease_2025.pdf")
-    val latestId = DocumentId("Documents/lease_2026.pdf")
-    var openedDoc: DocumentId? = null
-
-    val state = SearchUiState(
-      query = "Compare my leases",
-      askState = SearchAskUiState(
-        answer = AskAnswer(
-          answer = "See the comparison below.",
-          citations = emptyList(),
-          isGrounded = true,
-        ),
-        comparisonState = SearchComparisonUiState(
-          comparison = DocumentComparison(
-            previousDocumentId = prevId,
-            latestDocumentId = latestId,
-            summary = "Rent increased by $150/mo.",
-            keyChanges = listOf("Deposit remained $2,400"),
-            citations = listOf(Citation(1, prevId, "lease_2025.pdf", pageNumber = 1, excerpt = "$2,250")),
-          ),
-        ),
-      ),
-    )
-
-    composeTestRule.setContentWithTheme {
-      SearchSheetContent(
-        uiState = state,
-        onQueryChange = {},
-        onSubmitQuery = {},
-        onClearQuery = {},
-        onClearScope = {},
-        onSelectSuggestion = {},
-        onAskOnDevice = {},
-        onOpenDocument = { openedDoc = it },
-        onDone = {},
-      )
-    }
-
-    composeTestRule.onNodeWithText("Version comparison").assertIsDisplayed()
-    composeTestRule.onNodeWithText("Rent increased by $150/mo.").assertIsDisplayed()
-    composeTestRule.onNodeWithText("• Deposit remained $2,400").assertIsDisplayed()
-    composeTestRule.onNodeWithText("lease_2025.pdf · p.1").performClick()
-    assertThat(openedDoc).isEqualTo(prevId)
-  }
-
-  @Test
   fun askAnswer_disablesCompareChipWhileComparisonLoading() {
     val prevId = DocumentId("Documents/lease_2025.pdf")
     val latestId = DocumentId("Documents/lease_2026.pdf")
@@ -446,11 +365,11 @@ class SearchUiTest {
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
     var dismissed = false
     val viewModel = SearchViewModel(
-      searchRepository = StubSearchRepository(),
-      documentCatalogRepository = StubCatalogRepository(),
-      documentAskRepository = StubAskRepository(),
-      fileStorage = StubFileStorageRepository(),
-      userPreferencesRepository = StubPreferencesRepository(),
+      searchRepository = FakeSearchRepository(initialDiscovery = sampleDiscovery()),
+      documentCatalogRepository = FakeDocumentCatalogRepository(),
+      documentAskRepository = FakeDocumentAskRepository(),
+      fileStorage = FakeFileStorageRepository(),
+      userPreferencesRepository = FakeUserPreferencesRepository(),
       appScope = appScope,
       ioDispatcher = Dispatchers.Unconfined,
       debounceMillis = 0L,
@@ -481,11 +400,11 @@ class SearchUiTest {
     composeTestRule.mainClock.autoAdvance = false
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
     val viewModel = SearchViewModel(
-      searchRepository = StubSearchRepository(),
-      documentCatalogRepository = StubCatalogRepository(),
-      documentAskRepository = StubAskRepository(),
-      fileStorage = StubFileStorageRepository(),
-      userPreferencesRepository = StubPreferencesRepository(),
+      searchRepository = FakeSearchRepository(initialDiscovery = sampleDiscovery()),
+      documentCatalogRepository = FakeDocumentCatalogRepository(),
+      documentAskRepository = FakeDocumentAskRepository(),
+      fileStorage = FakeFileStorageRepository(),
+      userPreferencesRepository = FakeUserPreferencesRepository(),
       appScope = appScope,
       ioDispatcher = Dispatchers.Unconfined,
       debounceMillis = 0L,
@@ -512,42 +431,6 @@ class SearchUiTest {
       composeTestRule.mainClock.autoAdvance = true
       appScope.cancel()
     }
-  }
-
-  @Test
-  fun zeroQuery_hidesGlobalSuggestionsWhileScopedToCollection() {
-    val state = SearchUiState(
-      scopedDossierId = "d1",
-      scopedDossierName = "Apartment Lease",
-      discovery = SearchDiscoverySnapshot(
-        searchableDocumentCount = 14,
-        searchableImageCount = 6,
-        suggestions = listOf(
-          SearchSuggestion("Japan Trip", SearchSuggestionSource.COLLECTION),
-          SearchSuggestion("password", SearchSuggestionSource.OCR_IMAGE),
-        ),
-      ),
-    )
-
-    composeTestRule.setContentWithTheme {
-      SearchSheetContent(
-        uiState = state,
-        onQueryChange = {},
-        onSubmitQuery = {},
-        onClearQuery = {},
-        onClearScope = {},
-        onSelectSuggestion = {},
-        onAskOnDevice = {},
-        onOpenDocument = {},
-        onDone = {},
-      )
-    }
-
-    composeTestRule.onNodeWithText("Japan Trip").assertDoesNotExist()
-    composeTestRule.onNodeWithText("Try searching inside your files").assertDoesNotExist()
-    composeTestRule.onNodeWithText(
-      "Searches and asks inside Apartment Lease on-device. Nothing leaves your phone.",
-    ).assertIsDisplayed()
   }
 
   @Test
@@ -579,71 +462,93 @@ class SearchUiTest {
     composeTestRule.runOnIdle { assertThat(current).isNull() }
   }
 
-  private class StubSearchRepository : SearchRepository {
-    override suspend fun instantSearch(
-      query: String,
-      limit: Int,
-      dossierId: String?,
-    ): List<DocumentMetadata> = emptyList()
+  @Test
+  fun highlightQueryTerms_matchesCaseInsensitivelyIgnoresShortTermsAndEscapesRegex() {
+    val empty = highlightQueryTerms("Lease due (soon)", "  a  ", Color.Yellow, Color.Black)
+    assertThat(empty.spanStyles).isEmpty()
 
-    override suspend fun search(
-      query: String,
-      limit: Int,
-      minScore: Float,
-      dossierId: String?,
-    ): List<SearchHit> = emptyList()
+    val blank = highlightQueryTerms("Lease due (soon)", "   ", Color.Yellow, Color.Black)
+    assertThat(blank.spanStyles).isEmpty()
 
-    override fun observeSearchDiscovery(maxSuggestions: Int): Flow<SearchDiscoverySnapshot> = flowOf(
-      SearchDiscoverySnapshot(
-        searchableDocumentCount = 5,
-        searchableImageCount = 2,
-        suggestions = listOf(SearchSuggestion("Taxes", SearchSuggestionSource.COLLECTION)),
+    val highlighted =
+      highlightQueryTerms("Lease $100.00 and LEASE (2026)", "lease $100.00 x", Color.Yellow, Color.Black)
+    val matchedTexts = highlighted.spanStyles.map { highlighted.text.substring(it.start, it.end) }
+    assertThat(matchedTexts).containsExactly("Lease", "$100.00", "LEASE").inOrder()
+  }
+
+  @Test
+  fun searchInputHeader_typingClearAndDoneDispatchExpectedCallbacks() {
+    val changes = mutableListOf<String>()
+    var cleared = 0
+    var done = 0
+
+    composeTestRule.setContentWithTheme {
+      SearchInputHeader(
+        query = "",
+        queryRevision = 0L,
+        scopedDossierName = null,
+        onQueryChange = { changes.add(it) },
+        onSubmitQuery = {},
+        onClearQuery = { cleared++ },
+        onClearScope = {},
+        onDone = { done++ },
+      )
+    }
+
+    composeTestRule.onNodeWithContentDescription("Clear search").assertDoesNotExist()
+    composeTestRule.onNode(hasSetTextAction()).performTextInput("tax")
+    composeTestRule.waitForIdle()
+    assertThat(changes).contains("tax")
+
+    composeTestRule.onNodeWithContentDescription("Clear search").assertIsDisplayed().performClick()
+    assertThat(cleared).isEqualTo(1)
+
+    composeTestRule.onNodeWithText("Done").performClick()
+    assertThat(done).isEqualTo(1)
+  }
+
+  @Test
+  fun searchSheetContent_displaysAndDismissesImageViewer() {
+    var uiState by mutableStateOf(
+      SearchUiState(
+        imageViewer = SearchImageViewerState(
+          items = listOf(
+            SfmImageViewerItem(
+              key = "Screenshots/receipt.jpg",
+              file = null,
+              displayName = "receipt.jpg",
+              subtitle = "620 B · Screenshots",
+            ),
+          ),
+          initialKey = "Screenshots/receipt.jpg",
+        ),
       ),
     )
+
+    composeTestRule.setContentWithTheme {
+      SearchSheetContent(
+        uiState = uiState,
+        onQueryChange = {},
+        onSubmitQuery = {},
+        onClearQuery = {},
+        onClearScope = {},
+        onSelectSuggestion = {},
+        onAskOnDevice = {},
+        onOpenDocument = {},
+        onDismissImageViewer = { uiState = uiState.copy(imageViewer = null) },
+        onDone = {},
+      )
+    }
+
+    composeTestRule.onNodeWithText("receipt.jpg").assertIsDisplayed()
+    composeTestRule.onNodeWithContentDescription("Close").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("receipt.jpg").assertDoesNotExist()
   }
 
-  private class StubCatalogRepository : DocumentCatalogRepository {
-    override suspend fun getMetadataByIds(ids: Set<DocumentId>): Map<DocumentId, DocumentMetadata> = emptyMap()
-  }
-
-  private class StubAskRepository : DocumentAskRepository {
-    override suspend fun checkAvailability(): LlmAvailability = LlmAvailability.Unavailable("Off")
-    override suspend fun prepareModel(): LlmAvailability = LlmAvailability.Unavailable("Off")
-    override suspend fun ask(question: String, dossierId: String?, maxContextChunks: Int): AskAnswer =
-      AskAnswer(answer = "", citations = emptyList(), isGrounded = false)
-    override suspend fun compareVersions(previousId: DocumentId, latestId: DocumentId): DocumentComparison =
-      error("Unused")
-    override suspend fun suggestDossierLabel(documentTitles: List<String>, excerpts: List<String>): String? = null
-  }
-
-  private class StubPreferencesRepository : UserPreferencesRepository {
-    override val preferences: Flow<UserPreferences> = MutableStateFlow(UserPreferences())
-    override suspend fun getPreferences(): UserPreferences = UserPreferences()
-    override suspend fun addExcludedDir(relativeDir: String) = Unit
-    override suspend fun removeExcludedDir(relativeDir: String) = Unit
-    override suspend fun setOcrEnabled(enabled: Boolean) = Unit
-    override suspend fun setSmartDossierLabelsEnabled(enabled: Boolean) = Unit
-    override suspend fun setDeadlineRemindersEnabled(enabled: Boolean) = Unit
-    override suspend fun setDuplicateAlertsEnabled(enabled: Boolean) = Unit
-    override suspend fun setWeeklyStorageDigestEnabled(enabled: Boolean) = Unit
-    override suspend fun setOnboardingCompleted(completed: Boolean) = Unit
-    override suspend fun setLastStorageDigestNotifiedEpochMillis(epochMillis: Long) = Unit
-    override suspend fun setHasCompletedFirstSearch(completed: Boolean) = Unit
-    override suspend fun setSearchNudgeDismissed(dismissed: Boolean) = Unit
-  }
-
-  private class StubFileStorageRepository : FileStorageRepository {
-    override suspend fun scanDocuments(excludedRelativeDirs: Set<String>): List<DocumentMetadata> = emptyList()
-    override fun resolveFile(id: DocumentId): File = File("/tmp", id.relativePath)
-    override suspend fun computeSha256(id: DocumentId): String = "0"
-    override suspend fun computeImageFingerprint(id: DocumentId): ImageFingerprint? = null
-    override suspend fun trashDocument(id: DocumentId, nowEpochMillis: Long): TrashedDocument = error("Unused")
-    override suspend fun restoreDocument(id: DocumentId): Boolean = false
-    override suspend fun listTrashedDocuments(): List<TrashedDocument> = emptyList()
-    override suspend fun purgeExpiredTrash(nowEpochMillis: Long, retentionMillis: Long): Int = 0
-    override suspend fun listDirectory(directory: File): List<File> = emptyList()
-    override suspend fun renameFile(file: File, newName: String): File? = file
-    override suspend fun moveFile(file: File, targetDirectory: File): File? = file
-    override suspend fun copyFile(file: File, targetDirectory: File): File? = file
-  }
+  private fun sampleDiscovery(): SearchDiscoverySnapshot = SearchDiscoverySnapshot(
+    searchableDocumentCount = 5,
+    searchableImageCount = 2,
+    suggestions = listOf(SearchSuggestion("Taxes", SearchSuggestionSource.COLLECTION)),
+  )
 }

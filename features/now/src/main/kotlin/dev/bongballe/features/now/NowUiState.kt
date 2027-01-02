@@ -68,6 +68,7 @@ data class NowUiState(
   val searchNudge: NowSearchNudgeUiModel? = null,
   val emptyStateSuggestions: List<SearchSuggestion> = emptyList(),
   val focusInsightId: String? = null,
+  val unseenInsightIds: Set<InsightId> = emptySet(),
   val imageViewer: NowImageViewerState? = null,
   val snackbarEvent: NowSnackbarEvent? = null,
 ) {
