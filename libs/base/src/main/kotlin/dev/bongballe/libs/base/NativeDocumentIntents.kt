@@ -74,7 +74,7 @@ fun resolveMimeType(
   if (providerType != null && !providerType.equals(GENERIC_BINARY_MIME, ignoreCase = true)) {
     return providerType
   }
-  val ext = file.extension.lowercase(Locale.US)
+  val ext = file.extension.lowercase(Locale.ROOT)
   return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: providerType ?: "*/*"
 }
 

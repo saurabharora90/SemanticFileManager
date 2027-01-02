@@ -67,6 +67,32 @@ class TextChunkerTest {
   }
 
   @Test
+  fun spacelessCjkText_preservesOverlapAndSplitsOnFullWidthPeriod() {
+    val repeated = "契約更新期限は来月末日です。通知は書面で提出してください。"
+    val text = repeated.repeat(6)
+
+    val chunks = chunker.chunk(
+      documentId = docId,
+      pages = listOf(DocumentPage(pageNumber = 1, text = text)),
+      maxChars = 50,
+      overlapChars = 12,
+    )
+
+    assertThat(chunks.size).isGreaterThan(2)
+    chunks.forEach { chunk ->
+      assertThat(chunk.text.length).isAtMost(50)
+    }
+    // Consecutive chunks must share trailing/leading overlap rather than dropping all overlap.
+    for (i in 0 until chunks.lastIndex) {
+      val prev = chunks[i].text
+      val next = chunks[i + 1].text
+      val maxOverlap = minOf(prev.length, next.length, 20)
+      val shared = (maxOverlap downTo 1).firstOrNull { len -> prev.endsWith(next.take(len)) } ?: 0
+      assertThat(shared).isAtLeast(1)
+    }
+  }
+
+  @Test
   fun invalidArguments_throwIllegalArgumentException() {
     assertThrows(IllegalArgumentException::class.java) {
       chunker.chunk(docId, emptyList(), maxChars = 1)

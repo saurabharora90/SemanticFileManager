@@ -23,6 +23,7 @@ import java.io.Closeable
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.time.TimeSource
@@ -70,7 +71,11 @@ internal data class OcrResult(val text: String, val textBoxes: List<TextBox>) {
 }
 
 internal interface OcrRecognizer {
-  suspend fun recognize(bitmap: Bitmap, allowScriptFallback: Boolean = false): OcrResult
+  suspend fun recognize(
+    bitmap: Bitmap,
+    allowScriptFallback: Boolean = false,
+    recycleBitmap: Boolean = false,
+  ): OcrResult
 }
 
 /**
@@ -105,65 +110,112 @@ internal class MlKitOcrRecognizer internal constructor(
   private val installRequested = ConcurrentHashMap.newKeySet<OcrScript>()
 
   @Suppress("TooGenericExceptionCaught")
-  override suspend fun recognize(bitmap: Bitmap, allowScriptFallback: Boolean): OcrResult {
-    if (bitmap.width <= 0 || bitmap.height <= 0) return OcrResult.EMPTY
-    val startMark = TimeSource.Monotonic.markNow()
-    val inputImage = InputImage.fromBitmap(bitmap, 0)
-    val desiredScript = resolveOcrScript(localesProvider())
-    var usedScript = desiredScript
-    val primaryRecognizer = getOrCreateRecognizer(desiredScript)
-
-    val result: Text = try {
-      primaryRecognizer.process(inputImage).awaitResult()
-    } catch (ce: CancellationException) {
-      throw ce
-    } catch (e: MlKitException) {
-      requestModuleInstallOnce(desiredScript, primaryRecognizer)
-      if (desiredScript != OcrScript.LATIN && allowScriptFallback) {
-        logcat(LogPriority.WARN) {
-          "OCR script $desiredScript failed (code=${e.errorCode}); falling back to LATIN: ${e.asLog()}"
-        }
-        usedScript = OcrScript.LATIN
-        recognizeWithLatinFallback(inputImage)
-      } else {
-        logcat(LogPriority.WARN) {
-          "OCR script $desiredScript unavailable (code=${e.errorCode}): ${e.asLog()}"
-        }
-        throw OcrUnavailableException(
-          message = "OCR model unavailable for $desiredScript (code=${e.errorCode})",
-          scriptName = desiredScript.name,
-          cause = e,
-        )
-      }
-    } catch (e: Exception) {
-      if (desiredScript != OcrScript.LATIN && allowScriptFallback) {
-        logcat(LogPriority.WARN) {
-          "OCR script $desiredScript failed; falling back to LATIN: ${e.asLog()}"
-        }
-        usedScript = OcrScript.LATIN
-        recognizeWithLatinFallback(inputImage)
-      } else {
-        logcat(LogPriority.ERROR) {
-          "OCR failed for script=$desiredScript ${bitmap.width}x${bitmap.height}: ${e.asLog()}"
-        }
-        throw e
+  override suspend fun recognize(
+    bitmap: Bitmap,
+    allowScriptFallback: Boolean,
+    recycleBitmap: Boolean,
+  ): OcrResult {
+    val recycled = AtomicBoolean(false)
+    fun recycleSafely() {
+      if (recycleBitmap && recycled.compareAndSet(false, true) && !bitmap.isRecycled) {
+        bitmap.recycle()
       }
     }
-
-    val mapped = mapMlKitResult(result, bitmap.width, bitmap.height)
-    val elapsedMs = startMark.elapsedNow().inWholeMilliseconds
-    logcat(LogPriority.DEBUG) {
-      "OCR complete: script=$usedScript, desired=$desiredScript, ${bitmap.width}x${bitmap.height}, " +
-        "elapsedMs=$elapsedMs, chars=${mapped.text.length}, boxes=${mapped.textBoxes.size}"
+    if (bitmap.width <= 0 || bitmap.height <= 0) {
+      recycleSafely()
+      return OcrResult.EMPTY
     }
-    return mapped
+    val imageWidth = bitmap.width
+    val imageHeight = bitmap.height
+    var inFlightTask: Task<Text>? = null
+    return try {
+      val startMark = TimeSource.Monotonic.markNow()
+      val inputImage = InputImage.fromBitmap(bitmap, 0)
+      val desiredScript = resolveOcrScript(localesProvider())
+      var usedScript = desiredScript
+      val primaryRecognizer = getOrCreateRecognizer(desiredScript)
+
+      val result: Text = try {
+        val task = primaryRecognizer.process(inputImage)
+        inFlightTask = task
+        task.awaitResult().also { inFlightTask = null }
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (e: MlKitException) {
+        inFlightTask = null
+        requestModuleInstallOnce(desiredScript, primaryRecognizer)
+        if (desiredScript != OcrScript.LATIN && allowScriptFallback) {
+          logcat(LogPriority.WARN) {
+            "OCR script $desiredScript failed (code=${e.errorCode}); falling back to LATIN: ${e.asLog()}"
+          }
+          usedScript = OcrScript.LATIN
+          recognizeWithLatinFallback(
+            inputImage = inputImage,
+            onTaskStarted = { inFlightTask = it },
+            onTaskFinished = { inFlightTask = null },
+          )
+        } else {
+          logcat(LogPriority.WARN) {
+            "OCR script $desiredScript unavailable (code=${e.errorCode}): ${e.asLog()}"
+          }
+          throw OcrUnavailableException(
+            message = "OCR model unavailable for $desiredScript (code=${e.errorCode})",
+            scriptName = desiredScript.name,
+            cause = e,
+          )
+        }
+      } catch (e: Exception) {
+        inFlightTask = null
+        if (desiredScript != OcrScript.LATIN && allowScriptFallback) {
+          logcat(LogPriority.WARN) {
+            "OCR script $desiredScript failed; falling back to LATIN: ${e.asLog()}"
+          }
+          usedScript = OcrScript.LATIN
+          recognizeWithLatinFallback(
+            inputImage = inputImage,
+            onTaskStarted = { inFlightTask = it },
+            onTaskFinished = { inFlightTask = null },
+          )
+        } else {
+          logcat(LogPriority.ERROR) {
+            "OCR failed for script=$desiredScript ${imageWidth}x$imageHeight: ${e.asLog()}"
+          }
+          throw e
+        }
+      }
+
+      val mapped = mapMlKitResult(result, imageWidth, imageHeight)
+      val elapsedMs = startMark.elapsedNow().inWholeMilliseconds
+      logcat(LogPriority.DEBUG) {
+        "OCR complete: script=$usedScript, desired=$desiredScript, ${imageWidth}x$imageHeight, " +
+          "elapsedMs=$elapsedMs, chars=${mapped.text.length}, boxes=${mapped.textBoxes.size}"
+      }
+      mapped
+    } finally {
+      val pending = inFlightTask
+      if (recycleBitmap) {
+        if (pending != null) {
+          pending.addOnCompleteListener(DIRECT_EXECUTOR) { recycleSafely() }
+        } else {
+          recycleSafely()
+        }
+      }
+    }
   }
 
-  private suspend fun recognizeWithLatinFallback(inputImage: InputImage): Text {
+  private suspend fun recognizeWithLatinFallback(
+    inputImage: InputImage,
+    onTaskStarted: (Task<Text>) -> Unit,
+    onTaskFinished: () -> Unit,
+  ): Text {
     val latinRecognizer = getOrCreateRecognizer(OcrScript.LATIN)
+    var cancelled = false
     return try {
-      latinRecognizer.process(inputImage).awaitResult()
+      val task = latinRecognizer.process(inputImage)
+      onTaskStarted(task)
+      task.awaitResult()
     } catch (ce: CancellationException) {
+      cancelled = true
       throw ce
     } catch (fallbackError: MlKitException) {
       requestModuleInstallOnce(OcrScript.LATIN, latinRecognizer)
@@ -172,6 +224,10 @@ internal class MlKitOcrRecognizer internal constructor(
         scriptName = OcrScript.LATIN.name,
         cause = fallbackError,
       )
+    } finally {
+      if (!cancelled) {
+        onTaskFinished()
+      }
     }
   }
 

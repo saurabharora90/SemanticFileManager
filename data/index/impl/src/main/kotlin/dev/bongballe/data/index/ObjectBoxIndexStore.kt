@@ -616,16 +616,12 @@ internal class ObjectBoxIndexStore private constructor(
     is Insight.Deadline -> insight.copy(status = status)
     is Insight.Duplicate -> insight.copy(status = status)
     is Insight.StorageSavings -> insight.copy(status = status)
-    is Insight.VersionDiff -> insight.copy(status = status)
-    is Insight.Bill -> insight.copy(status = status)
   }
 
   private fun withNotifiedAt(insight: Insight, epochMillis: Long): Insight = when (insight) {
     is Insight.Deadline -> insight.copy(notifiedAtEpochMillis = epochMillis)
     is Insight.Duplicate -> insight.copy(notifiedAtEpochMillis = epochMillis)
     is Insight.StorageSavings -> insight.copy(notifiedAtEpochMillis = epochMillis)
-    is Insight.VersionDiff -> insight.copy(notifiedAtEpochMillis = epochMillis)
-    is Insight.Bill -> insight.copy(notifiedAtEpochMillis = epochMillis)
   }
 
   private fun recomputeStorageSavings(insights: List<Insight>): List<Insight> {

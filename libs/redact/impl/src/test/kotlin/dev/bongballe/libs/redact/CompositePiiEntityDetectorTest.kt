@@ -122,6 +122,10 @@ class CompositePiiEntityDetectorTest {
     assertThat(capturedBatchedText).contains("(555) 123-4567")
     assertThat(capturedBatchedText).contains("Account # 1234567890")
 
+    // Each box bounds must appear at most once (regex PHONE wins over overlapping system ADDRESS on p1).
+    assertThat(regions.map { it.bounds }).containsNoDuplicates()
+    assertThat(regions.first { it.bounds == p1.bounds }.kind).isEqualTo(PiiKind.PHONE)
+
     val pairs = regions.map { it.bounds to it.kind }
     assertThat(pairs).containsAtLeast(
       w1.bounds to PiiKind.ADDRESS,
@@ -136,7 +140,6 @@ class CompositePiiEntityDetectorTest {
       c4.bounds to PiiKind.CREDIT_CARD,
       p1.bounds to PiiKind.PHONE,
       p2.bounds to PiiKind.PHONE,
-      p1.bounds to PiiKind.ADDRESS,
       a1.bounds to PiiKind.ACCOUNT_OR_ROUTING,
       a2.bounds to PiiKind.ACCOUNT_OR_ROUTING,
       a3.bounds to PiiKind.ACCOUNT_OR_ROUTING,

@@ -33,13 +33,14 @@ internal interface PdfDocumentWriter : AutoCloseable {
 
 internal class AndroidPdfDocumentWriter : PdfDocumentWriter {
   private val document = PdfDocument()
+  private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
 
   override fun addPage(pageNumber: Int, widthPt: Int, heightPt: Int, bitmap: Bitmap) {
     val pageInfo = PdfDocument.PageInfo.Builder(widthPt, heightPt, pageNumber).create()
     val page = document.startPage(pageInfo)
     val srcRect = Rect(0, 0, bitmap.width, bitmap.height)
     val dstRect = Rect(0, 0, widthPt, heightPt)
-    page.canvas.drawBitmap(bitmap, srcRect, dstRect, null)
+    page.canvas.drawBitmap(bitmap, srcRect, dstRect, bitmapPaint)
     document.finishPage(page)
   }
 
@@ -76,6 +77,10 @@ internal constructor(
     val width = output.width.toFloat()
     val height = output.height.toFloat()
 
+    if (watermark != null) {
+      drawDiagonalWatermark(canvas, width, height, watermark)
+    }
+
     val redactionPaint = Paint().apply {
       color = Color.BLACK
       style = Paint.Style.FILL
@@ -91,10 +96,6 @@ internal constructor(
         ),
         redactionPaint,
       )
-    }
-
-    if (watermark != null) {
-      drawDiagonalWatermark(canvas, width, height, watermark)
     }
     return output
   }

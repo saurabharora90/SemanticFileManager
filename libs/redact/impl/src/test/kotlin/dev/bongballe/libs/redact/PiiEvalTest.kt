@@ -1,10 +1,6 @@
 package dev.bongballe.libs.redact
 
 import com.google.common.truth.Truth.assertThat
-import dev.bongballe.libs.model.DocumentPage
-import dev.bongballe.libs.model.NormalizedRect
-import dev.bongballe.libs.model.TextBox
-import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import org.junit.Test
@@ -18,7 +14,7 @@ class PiiEvalTest {
   private val json = Json { ignoreUnknownKeys = true }
 
   @Test
-  fun piiCorpus_achievesHighPrecisionAndRecall(): Unit = runBlocking {
+  fun piiCorpus_achievesHighPrecisionAndRecallAcrossAllDetectedSpans() {
     val raw = requireNotNull(javaClass.classLoader?.getResourceAsStream("evals/pii_cases.json"))
       .bufferedReader(Charsets.UTF_8)
       .use { it.readText() }
@@ -27,22 +23,19 @@ class PiiEvalTest {
     var tp = 0
     var fp = 0
     var fn = 0
-    val unitRect = NormalizedRect(0f, 0f, 1f, 1f)
 
     for (testCase in cases) {
-      val page = DocumentPage(
-        pageNumber = 1,
-        text = testCase.text,
-        textBoxes = listOf(TextBox(text = testCase.text, bounds = unitRect)),
-      )
-      val detected = detector.detect(page).firstOrNull()?.kind?.name
+      val detectedKinds = detector.detectAllPiiSpans(testCase.text).map { it.kind.name }
       val expected = testCase.expectedKind
-      when {
-        expected != null && detected == expected -> tp++
-        expected == null && detected != null -> fp++
-        expected != null && detected != expected -> {
+      if (expected == null) {
+        fp += detectedKinds.size
+      } else {
+        if (expected in detectedKinds) {
+          tp++
+          fp += detectedKinds.count { it != expected }
+        } else {
           fn++
-          if (detected != null) fp++
+          fp += detectedKinds.size
         }
       }
     }

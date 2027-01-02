@@ -13,6 +13,7 @@ import dev.bongballe.libs.model.TextBox
 import java.io.File
 import java.io.FileOutputStream
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Test
@@ -32,10 +33,16 @@ class OcrExtractionTest {
     var invocationCount = 0
       private set
     val fallbackFlags = mutableListOf<Boolean>()
+    val recycleFlags = mutableListOf<Boolean>()
 
-    override suspend fun recognize(bitmap: Bitmap, allowScriptFallback: Boolean): OcrResult {
+    override suspend fun recognize(
+      bitmap: Bitmap,
+      allowScriptFallback: Boolean,
+      recycleBitmap: Boolean,
+    ): OcrResult {
       invocationCount++
       fallbackFlags.add(allowScriptFallback)
+      recycleFlags.add(recycleBitmap)
       return response(bitmap)
     }
   }
@@ -223,77 +230,105 @@ class OcrExtractionTest {
     }
 
   @Test
-  fun pdfExtractor_fallsBackToOcrOnBlankTextLayerPageAndSupportsRedactionLayout(): Unit = runBlocking {
-    val pdf = tempFolder.newFile("scanned.pdf").apply { writeBytes(byteArrayOf(0x25, 0x50, 0x44, 0x46)) }
-    val ocrBox = TextBox(text = "123-45-6789", bounds = NormalizedRect(0.1f, 0.1f, 0.4f, 0.2f))
-    val fakeOcr = FakeOcrRecognizer { OcrResult("SSN 123-45-6789", listOf(ocrBox)) }
+  fun defaultDocumentExtractor_delegatesOcrEnabledAndPageRangeWithoutRunningImageOcrWhenDisabled(): Unit =
+    runBlocking {
+      val pdf = tempFolder.newFile("scanned.pdf").apply { writeBytes(byteArrayOf(0x25, 0x50, 0x44, 0x46)) }
+      val fakeOcr = FakeOcrRecognizer { OcrResult("unused", emptyList()) }
+      var capturedRange: IntRange? = null
+      var capturedOcrEnabled: Boolean? = null
+      var capturedRedactionPage: Int? = null
+      val recordingBackend = object : PdfDocumentBackend {
+        override fun pageCount(file: File): Int = 2
+        override suspend fun extractPages(
+          file: File,
+          pageRange: IntRange?,
+          ocrRecognizer: OcrRecognizer,
+          ocrEnabled: Boolean,
+        ): List<DocumentPage> {
+          capturedRange = pageRange
+          capturedOcrEnabled = ocrEnabled
+          return emptyList()
+        }
 
-    val backend = object : PdfDocumentBackend {
-      override fun pageCount(file: File): Int = 2
-      override suspend fun extractPages(
-        file: File,
-        pageRange: IntRange?,
-        ocrRecognizer: OcrRecognizer,
-        ocrEnabled: Boolean,
-      ): List<DocumentPage> {
-        val dummyBitmap = createBitmap(200, 300)
-        return try {
-          val page1 = if (ocrEnabled) {
-            val ocr = ocrRecognizer.recognize(dummyBitmap)
-            DocumentPage(pageNumber = 1, text = ocr.text, textBoxes = ocr.textBoxes)
-          } else {
-            DocumentPage(pageNumber = 1, text = "")
-          }
-          listOf(
-            page1,
-            DocumentPage(pageNumber = 2, text = "Native digital page text"),
-          )
-        } finally {
-          dummyBitmap.recycle()
+        override suspend fun renderAndOcrPage(
+          file: File,
+          pageNumber: Int,
+          ocrRecognizer: OcrRecognizer,
+        ): DocumentPage? {
+          capturedRedactionPage = pageNumber
+          return null
         }
       }
+      val extractor = DefaultDocumentExtractor(
+        pdfExtractor = PdfTextExtractor(fakeOcr, recordingBackend),
+        docxExtractor = DocxTextExtractor(),
+        plainTextExtractor = PlainTextExtractor(),
+        imageExtractor = ImageTextExtractor(fakeOcr),
+        ioContext = Dispatchers.Unconfined,
+      )
 
-      override suspend fun renderAndOcrPage(
-        file: File,
-        pageNumber: Int,
-        ocrRecognizer: OcrRecognizer,
-      ): DocumentPage {
-        val dummyBitmap = createBitmap(200, 300)
-        return try {
-          val ocr = ocrRecognizer.recognize(dummyBitmap)
-          DocumentPage(pageNumber = pageNumber, text = ocr.text, textBoxes = ocr.textBoxes)
-        } finally {
-          dummyBitmap.recycle()
-        }
-      }
+      extractor.extractPages(pdf, DocumentType.PDF, pageRange = 2..4, ocrEnabled = false)
+      assertThat(capturedRange).isEqualTo(2..4)
+      assertThat(capturedOcrEnabled).isFalse()
+
+      extractor.extractPageLayoutForRedaction(pdf, DocumentType.PDF, pageNumber = 3)
+      assertThat(capturedRedactionPage).isEqualTo(3)
+
+      val image = writeSolidPng(tempFolder.newFile("disabled_ocr.png"), 64, 64, Color.RED)
+      assertThat(extractor.extractPages(image, DocumentType.IMAGE, ocrEnabled = false)).isEmpty()
+      assertThat(fakeOcr.invocationCount).isEqualTo(0)
     }
 
-    val pdfExtractor = PdfTextExtractor(fakeOcr, backend)
-    val pages = pdfExtractor.extractPages(pdf)
-    assertThat(pages).hasSize(2)
-    assertThat(pages[0].text).isEqualTo("SSN 123-45-6789")
-    assertThat(pages[0].textBoxes).containsExactly(ocrBox)
-    assertThat(pages[1].textBoxes).isEmpty()
+  @Test
+  fun corruptImage_throwsIoExceptionInsteadOfReturningEmptyPages() {
+    val corrupt = tempFolder.newFile("corrupt.jpg").apply { writeText("not an image") }
+    val imageExtractor = ImageTextExtractor(FakeOcrRecognizer { OcrResult.EMPTY })
+    val error = try {
+      runBlocking { imageExtractor.extractPages(corrupt) }
+      null
+    } catch (e: java.io.IOException) {
+      e
+    }
+    assertThat(error).isNotNull()
+  }
 
-    val noOcrPages = pdfExtractor.extractPages(pdf, ocrEnabled = false)
-    assertThat(noOcrPages[0].text).isEmpty()
-    assertThat(noOcrPages[1].text).isEqualTo("Native digital page text")
-    assertThat(fakeOcr.invocationCount).isEqualTo(1)
-
-    val layoutForDigitalPage = pdfExtractor.extractPageLayoutForRedaction(pdf, pageNumber = 2)
-    assertThat(layoutForDigitalPage?.textBoxes).containsExactly(ocrBox)
-    assertThat(fakeOcr.invocationCount).isEqualTo(2)
-
-    val image = writeSolidPng(tempFolder.newFile("disabled_ocr.png"), 64, 64, Color.RED)
-    val defaultExtractor = DefaultDocumentExtractor(
-      pdfExtractor = pdfExtractor,
-      docxExtractor = DocxTextExtractor(),
-      plainTextExtractor = PlainTextExtractor(),
-      imageExtractor = ImageTextExtractor(fakeOcr),
-      ioContext = Dispatchers.Unconfined,
+  @Test
+  fun recognize_cancelledMidTaskDefersBitmapRecycleUntilTaskCompletes(): Unit = runBlocking {
+    com.google.mlkit.common.sdkinternal.MlKitContext.initializeIfNeeded(
+      org.robolectric.RuntimeEnvironment.getApplication(),
     )
-    assertThat(defaultExtractor.extractPages(image, DocumentType.IMAGE, ocrEnabled = false)).isEmpty()
-    assertThat(fakeOcr.invocationCount).isEqualTo(2)
+    val tcs = com.google.android.gms.tasks.TaskCompletionSource<com.google.mlkit.vision.text.Text>()
+    val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val recognizer = MlKitOcrRecognizer(
+      localesProvider = { listOf(java.util.Locale.US) },
+      clientFactory = {
+        fakeTextRecognizer {
+          started.complete(Unit)
+          tcs.task
+        }
+      },
+    )
+    val bitmap = createBitmap(32, 32).apply { eraseColor(Color.WHITE) }
+    try {
+      val job = launch(Dispatchers.Unconfined) {
+        recognizer.recognize(bitmap, allowScriptFallback = false, recycleBitmap = true)
+      }
+      started.await()
+      job.cancel()
+      job.join()
+      assertThat(bitmap.isRecycled).isFalse()
+
+      tcs.setResult(
+        com.google.mlkit.vision.text.Text(
+          "done",
+          emptyList<com.google.mlkit.vision.text.Text.TextBlock>(),
+        ),
+      )
+      assertThat(bitmap.isRecycled).isTrue()
+    } finally {
+      if (!bitmap.isRecycled) bitmap.recycle()
+      recognizer.close()
+    }
   }
 
   @Test

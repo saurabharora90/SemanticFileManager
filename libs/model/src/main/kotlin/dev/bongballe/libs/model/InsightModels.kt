@@ -121,48 +121,4 @@ sealed interface Insight {
       require(staleFileCount >= 0) { "staleFileCount must be non-negative." }
     }
   }
-
-  @Serializable
-  data class VersionDiff(
-    override val id: InsightId,
-    override val status: InsightStatus,
-    override val createdAtEpochMillis: Long,
-    override val notifiedAtEpochMillis: Long? = null,
-    val previousDocumentId: DocumentId,
-    val latestDocumentId: DocumentId,
-    val changedTermsCount: Int,
-    val summary: String,
-  ) : Insight {
-    init {
-      require(previousDocumentId != latestDocumentId) {
-        "VersionDiff requires two distinct documents."
-      }
-      require(changedTermsCount >= 0) { "changedTermsCount must be non-negative." }
-      require(summary.isNotBlank()) { "VersionDiff summary must not be blank." }
-    }
-
-    override val documentIds: List<DocumentId>
-      get() = listOf(previousDocumentId, latestDocumentId)
-  }
-
-  @Serializable
-  data class Bill(
-    override val id: InsightId,
-    override val status: InsightStatus,
-    override val documentIds: List<DocumentId>,
-    override val createdAtEpochMillis: Long,
-    override val notifiedAtEpochMillis: Long? = null,
-    val title: String,
-    val amountCents: Long,
-    val currencyCode: String,
-    val dueDateIso: String? = null,
-    val percentChangeFromPrevious: Double? = null,
-  ) : Insight {
-    init {
-      require(documentIds.isNotEmpty()) { "Bill insight must reference at least one document." }
-      require(title.isNotBlank()) { "Bill title must not be blank." }
-      require(amountCents >= 0L) { "Bill amountCents must be non-negative." }
-      require(currencyCode.length == 3) { "currencyCode must be a 3-letter ISO code." }
-    }
-  }
 }
