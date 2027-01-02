@@ -376,6 +376,29 @@ class FileStorageRepositoryTest {
   }
 
   @Test
+  fun scanDocuments_ordersEqualTimestampFilesByRelativePath(): Unit = runBlocking {
+    val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
+    for (name in listOf("z_file.txt", "a_file.txt", "m_file.txt")) {
+      File(docsDir, name).apply {
+        writeText(name)
+        setLastModified(5_000L)
+      }
+    }
+    File(docsDir, "newest.txt").apply {
+      writeText("newest")
+      setLastModified(9_000L)
+    }
+
+    val scanned = repository.scanDocuments()
+    assertThat(scanned.map { it.id.relativePath }).containsExactly(
+      "Documents/newest.txt",
+      "Documents/a_file.txt",
+      "Documents/m_file.txt",
+      "Documents/z_file.txt",
+    ).inOrder()
+  }
+
+  @Test
   fun getScannedDocuments_doesNotReturnPreMutationSnapshotWhenMutationInterleavesInFlightScan(): Unit = runBlocking {
     val docsDir = File(storageRoot, "Documents").apply { mkdirs() }
     val first = File(docsDir, "first.pdf").apply { writeText("one") }

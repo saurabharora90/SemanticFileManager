@@ -245,7 +245,9 @@ internal constructor(
       },
     )
 
-    val sorted = results.sortedByDescending { it.lastModifiedEpochMillis }
+    val sorted = results.sortedWith(
+      compareByDescending<DocumentMetadata> { it.lastModifiedEpochMillis }.thenBy { it.id.relativePath },
+    )
     if (failedCount > 0) {
       logcat(LogPriority.WARN) { "Skipped unreadable entries during storage scan: failedCount=$failedCount" }
     }

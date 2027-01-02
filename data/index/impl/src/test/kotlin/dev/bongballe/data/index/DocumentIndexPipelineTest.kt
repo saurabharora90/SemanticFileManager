@@ -1875,12 +1875,12 @@ class DocumentIndexPipelineTest {
     // Modify existingFile (replacing its deadline), update unchangedFile (keeping its deadline),
     // add a new deadline doc, and add a trailing doc that triggers quota exceeded on first embed.
     existingFile.writeText("Amended lease agreement. Payment due 2027-07-20. Extra clause.")
-    existingFile.setLastModified(2_000L)
+    existingFile.setLastModified(5_000L)
     unchangedFile.writeText("Updated renewal notice text. Due date 2027-09-01. Additional line.")
-    unchangedFile.setLastModified(2_000L)
+    unchangedFile.setLastModified(4_000L)
     File(docsDir, "c_new_deadline.txt").apply {
       writeText("Insurance policy invoice. Payment due 2027-08-10.")
-      setLastModified(2_000L)
+      setLastModified(3_000L)
     }
     File(docsDir, "zzz_quota_trigger.txt").apply {
       writeText("QUOTA_TRIGGER document that exhausts AICore quota mid-batch.")
