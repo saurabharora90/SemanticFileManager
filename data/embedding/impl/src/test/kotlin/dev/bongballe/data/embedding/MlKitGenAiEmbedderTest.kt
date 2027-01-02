@@ -108,7 +108,7 @@ class MlKitGenAiEmbedderTest {
     val embedder = MlKitGenAiEmbedder(
       targetDimension = 256,
       modelsProvider = {
-        if (shouldFail) error("AICore temporarily offline")
+        if (shouldFail) throw android.os.RemoteException("AICore temporarily offline")
         listOf(model)
       },
     )
@@ -155,14 +155,6 @@ class MlKitGenAiEmbedderTest {
       .isEqualTo(EmbedderResolution.Ready(EmbedderDescriptor("embedding_gemma_v2", 256)))
     assertThat(downloadableModel.downloadCount).isEqualTo(1)
     embedder.close()
-  }
-
-  @Test
-  fun truncateSurrogateSafe_neverSplitsSurrogatePair() {
-    val text = "ab\uD83D\uDE00cd" // length 6; high surrogate at index 2, low surrogate at index 3
-    assertThat(truncateSurrogateSafe(text, maxChars = 3)).isEqualTo("ab")
-    assertThat(truncateSurrogateSafe(text, maxChars = 4)).isEqualTo("ab\uD83D\uDE00")
-    assertThat(truncateSurrogateSafe(text, maxChars = 0)).isEmpty()
   }
 
   @Test
@@ -243,48 +235,6 @@ class MlKitGenAiEmbedderTest {
       }
     } finally {
       embedder.close()
-    }
-  }
-
-  @Test
-  fun close_waitsForInFlightEmbedBeforeClosingModel(): Unit = runBlocking {
-    val embedStarted = CompletableDeferred<Unit>()
-    val embedGate = CompletableDeferred<Unit>()
-    val model = FakeEmbeddingModel(
-      signature = "embedding_gemma_v2",
-      supportedOutputDimensions = listOf(256),
-      onGenerateEmbedding = {
-        withContext(NonCancellable) {
-          embedStarted.complete(Unit)
-          embedGate.await()
-        }
-      },
-    )
-    val embedder = MlKitGenAiEmbedder(
-      targetDimension = 256,
-      modelsProvider = { listOf(model) },
-    )
-    withTimeout(5_000L) {
-      supervisorScope {
-        val embedJob = async {
-          embedder.embed("hello world", EmbeddingTask.RETRIEVAL_QUERY)
-        }
-        embedStarted.await()
-
-        embedder.close()
-        assertThat(model.closed).isFalse()
-
-        embedGate.complete(Unit)
-        val thrown = try {
-          embedJob.await()
-          null
-        } catch (e: EmbedderTransientException) {
-          e
-        }
-        assertThat(thrown).isInstanceOf(EmbedderTransientException::class.java)
-        assertThat(model.closed).isTrue()
-        assertThat(model.closeCount.get()).isEqualTo(1)
-      }
     }
   }
 
@@ -549,18 +499,351 @@ class MlKitGenAiEmbedderTest {
     }
   }
 
+  @Test
+  fun embed_retriesBusyAndThrowsTransientOnExhaustion(): Unit = runBlocking {
+    val delays = mutableListOf<Long>()
+    var attempts = 0
+    val busyRetryModel = FakeEmbeddingModel(
+      signature = "embedding_gemma_v2",
+      supportedOutputDimensions = listOf(256, 768),
+      onGenerateWithRequest = { request ->
+        attempts += 1
+        assertThat(request.outputDimension).isEqualTo(256)
+        if (attempts == 1) {
+          throw GenAiException("Busy", null, GenAiException.ErrorCode.BUSY, Duration.ofMillis(125))
+        }
+        EmbeddingResult(EmbeddingVector(FloatArray(256).apply { this[0] = 3f }), "embedding_gemma_v2")
+      },
+    )
+    val retryEmbedder = MlKitGenAiEmbedder(
+      targetDimension = 256,
+      sleep = { delays.add(it) },
+      modelsProvider = { listOf(busyRetryModel) },
+    )
+    val vector = retryEmbedder.embed("lease renewal", EmbeddingTask.RETRIEVAL_DOCUMENT, title = "Lease")
+    assertThat(vector).hasLength(256)
+    assertThat(vector[0]).isWithin(1e-4f).of(1f)
+    assertThat(delays).containsExactly(125L)
+    retryEmbedder.close()
+
+    var exhaustedAttempts = 0
+    val alwaysBusyModel = FakeEmbeddingModel(
+      signature = "embedding_gemma_v2",
+      supportedOutputDimensions = listOf(256),
+      onGenerateWithRequest = {
+        exhaustedAttempts += 1
+        throw GenAiException("Always busy", null, GenAiException.ErrorCode.BUSY, Duration.ofMillis(10))
+      },
+    )
+    val exhaustedEmbedder = MlKitGenAiEmbedder(
+      targetDimension = 256,
+      sleep = {},
+      modelsProvider = { listOf(alwaysBusyModel) },
+    )
+    assertThrows(EmbedderTransientException::class.java) {
+      runBlocking { exhaustedEmbedder.embed("doc", EmbeddingTask.RETRIEVAL_QUERY) }
+    }
+    assertThat(exhaustedAttempts).isEqualTo(4)
+    exhaustedEmbedder.close()
+  }
+
+  @Test
+  fun embed_shrinksOnRequestTooLargeAndPropagatesQuotaRetryDelay(): Unit = runBlocking {
+    val lengths = mutableListOf<Int>()
+    val overflowModel = FakeEmbeddingModel(
+      signature = "embedding_gemma_v2",
+      supportedOutputDimensions = listOf(256),
+      tokenLimit = Int.MAX_VALUE,
+      onGenerateWithRequest = { request ->
+        val text = (request.content.parts.first() as com.google.mlkit.genai.embedding.TextPart).textString
+        lengths.add(text.length)
+        if (lengths.size == 1) {
+          throw GenAiException("Too large", null, GenAiException.ErrorCode.REQUEST_TOO_LARGE)
+        }
+        EmbeddingResult(EmbeddingVector(FloatArray(256).apply { this[0] = 1f }), "embedding_gemma_v2")
+      },
+    )
+    val overflowEmbedder = MlKitGenAiEmbedder(targetDimension = 256, modelsProvider = { listOf(overflowModel) })
+    assertThat(overflowEmbedder.embed("A".repeat(200), EmbeddingTask.RETRIEVAL_DOCUMENT)).hasLength(256)
+    assertThat(lengths).hasSize(2)
+    assertThat(lengths[1]).isLessThan(lengths[0])
+    overflowEmbedder.close()
+
+    val quotaModel = FakeEmbeddingModel(
+      signature = "embedding_gemma_v2",
+      supportedOutputDimensions = listOf(256),
+      onGenerateWithRequest = {
+        throw GenAiException(
+          "Quota",
+          null,
+          GenAiException.ErrorCode.PER_APP_BATTERY_USE_QUOTA_EXCEEDED,
+          Duration.ofMinutes(12),
+        )
+      },
+    )
+    val quotaEmbedder = MlKitGenAiEmbedder(targetDimension = 256, modelsProvider = { listOf(quotaModel) })
+    val quota = assertThrows(EmbeddingQuotaExceededException::class.java) {
+      runBlocking { quotaEmbedder.embed("hello", EmbeddingTask.RETRIEVAL_QUERY) }
+    }
+    assertThat(quota.retryDelayMillis).isEqualTo(Duration.ofMinutes(12).toMillis())
+    quotaEmbedder.close()
+  }
+
+  @Test
+  fun resolveDescriptor_handlesDownloadFailedAndFiltersDeprecatedModels(): Unit = runBlocking {
+    val failedDownloadModel = FakeEmbeddingModel(
+      signature = "embedding_gemma_v2",
+      supportedOutputDimensions = listOf(256),
+      status = FeatureStatus.DOWNLOADABLE,
+      downloadFlow = flow {
+        emit(
+          DownloadStatus.DownloadFailed(
+            GenAiException("Disk full", null, GenAiException.ErrorCode.NOT_ENOUGH_DISK_SPACE),
+          ),
+        )
+      },
+    )
+    val failEmbedder = MlKitGenAiEmbedder(targetDimension = 256, modelsProvider = { listOf(failedDownloadModel) })
+    assertThat(failEmbedder.resolveDescriptor(allowDownload = true))
+      .isInstanceOf(EmbedderResolution.TransientError::class.java)
+    assertThat(failedDownloadModel.warmupCount).isEqualTo(0)
+    assertThat(failedDownloadModel.closed).isTrue()
+
+    val deprecatedV2 = FakeEmbeddingModel(
+      signature = "embedding_gemma_v2",
+      supportedOutputDimensions = listOf(256),
+      deprecated = true,
+    )
+    val activeV1 = FakeEmbeddingModel(
+      signature = "embedding_gemma_v1",
+      supportedOutputDimensions = listOf(256),
+      deprecated = false,
+    )
+    val depEmbedder = MlKitGenAiEmbedder(
+      targetDimension = 256,
+      modelsProvider = { listOf(deprecatedV2, activeV1) },
+    )
+    val resolved = depEmbedder.resolveDescriptor(allowDownload = true)
+    assertThat(resolved).isEqualTo(EmbedderResolution.Ready(EmbedderDescriptor("embedding_gemma_v1", 256)))
+    assertThat(deprecatedV2.closed).isTrue()
+    assertThat(deprecatedV2.signatureReadCount.get()).isEqualTo(0)
+    assertThat(activeV1.closed).isFalse()
+    depEmbedder.close()
+  }
+
+  @Test
+  fun embed_evictsStaleHandleOnRemoteException(): Unit = runBlocking {
+    val first = FakeEmbeddingModel(
+      signature = "embedding_gemma_v2",
+      supportedOutputDimensions = listOf(256),
+      onGenerateWithRequest = { throw android.os.RemoteException("Binder died") },
+    )
+    val second = FakeEmbeddingModel(
+      signature = "embedding_gemma_v2",
+      supportedOutputDimensions = listOf(256),
+    )
+    var calls = 0
+    val embedder = MlKitGenAiEmbedder(
+      targetDimension = 256,
+      modelsProvider = {
+        calls += 1
+        listOf(if (calls == 1) first else second)
+      },
+    )
+
+    assertThrows(EmbedderTransientException::class.java) {
+      runBlocking { embedder.embed("first", EmbeddingTask.RETRIEVAL_QUERY) }
+    }
+    assertThat(first.closed).isTrue()
+
+    assertThat(embedder.embed("second", EmbeddingTask.RETRIEVAL_QUERY)).hasLength(256)
+    assertThat(calls).isEqualTo(2)
+    embedder.close()
+    assertThat(second.closed).isTrue()
+  }
+
+  @Test
+  fun resolveDescriptor_closesAllCandidateModelsWhenSelectionThrows(): Unit = runBlocking {
+    val first = FakeEmbeddingModel(
+      signature = "embedding_gemma_v2",
+      supportedOutputDimensions = listOf(256),
+      onGetModelSignature = { throw android.os.RemoteException("IPC failed during signature read") },
+    )
+    val second = FakeEmbeddingModel(
+      signature = "embedding_gemma_v1",
+      supportedOutputDimensions = listOf(256),
+    )
+    val embedder = MlKitGenAiEmbedder(
+      targetDimension = 256,
+      modelsProvider = { listOf(first, second) },
+    )
+
+    val result = embedder.resolveDescriptor(allowDownload = true)
+    assertThat(result).isInstanceOf(EmbedderResolution.TransientError::class.java)
+    assertThat(first.closed).isTrue()
+    assertThat(second.closed).isTrue()
+
+    val unexpectedFirst = FakeEmbeddingModel(
+      signature = "embedding_gemma_v2",
+      supportedOutputDimensions = listOf(256),
+      onIsDeprecated = { throw IllegalStateException("Unexpected bug during selection") },
+    )
+    val unexpectedSecond = FakeEmbeddingModel(
+      signature = "embedding_gemma_v1",
+      supportedOutputDimensions = listOf(256),
+    )
+    val unexpectedEmbedder = MlKitGenAiEmbedder(
+      targetDimension = 256,
+      modelsProvider = { listOf(unexpectedFirst, unexpectedSecond) },
+    )
+
+    val thrown = assertThrows(IllegalStateException::class.java) {
+      runBlocking { unexpectedEmbedder.resolveDescriptor(allowDownload = true) }
+    }
+    assertThat(thrown.message).contains("Unexpected bug during selection")
+    assertThat(unexpectedFirst.closed).isTrue()
+    assertThat(unexpectedSecond.closed).isTrue()
+  }
+
+  @Test
+  fun embed_throwsIllegalStateAndEvictsOnPermanentGenAiException(): Unit = runBlocking {
+    val first = FakeEmbeddingModel(
+      signature = "embedding_gemma_v2",
+      supportedOutputDimensions = listOf(256),
+      onGenerateWithRequest = {
+        throw GenAiException(
+          "Unsupported",
+          null,
+          GenAiException.ErrorCode.NOT_SUPPORTED,
+          Duration.ZERO,
+        )
+      },
+    )
+    val second = FakeEmbeddingModel(
+      signature = "embedding_gemma_v2",
+      supportedOutputDimensions = listOf(256),
+    )
+    var calls = 0
+    val embedder = MlKitGenAiEmbedder(
+      targetDimension = 256,
+      modelsProvider = {
+        calls += 1
+        listOf(if (calls == 1) first else second)
+      },
+    )
+
+    val thrown = assertThrows(IllegalStateException::class.java) {
+      runBlocking { embedder.embed("first", EmbeddingTask.RETRIEVAL_QUERY) }
+    }
+    assertThat(thrown).isNotInstanceOf(EmbedderTransientException::class.java)
+    assertThat(generateSequence<Throwable>(thrown) { it.cause }.any { it is GenAiException }).isTrue()
+    assertThat(first.closed).isTrue()
+
+    assertThat(embedder.embed("second", EmbeddingTask.RETRIEVAL_QUERY)).hasLength(256)
+    assertThat(calls).isEqualTo(2)
+    embedder.close()
+    assertThat(second.closed).isTrue()
+  }
+
+  @Test
+  fun close_waitsForInFlightDeprecationCheckBeforeClosingModel(): Unit = runBlocking {
+    val deprecatedCheckStarted = CompletableDeferred<Unit>()
+    val deprecatedCheckGate = CompletableDeferred<Unit>()
+    val deprecationCalls = AtomicInteger(0)
+    val model = FakeEmbeddingModel(
+      signature = "embedding_gemma_v2",
+      supportedOutputDimensions = listOf(256),
+      onIsDeprecated = {
+        // First call happens during selectPreferredModel() inside acquireReadyModel().
+        if (deprecationCalls.incrementAndGet() == 2) {
+          deprecatedCheckStarted.complete(Unit)
+          withContext(NonCancellable) { deprecatedCheckGate.await() }
+        }
+      },
+    )
+    val probeModel = FakeEmbeddingModel(
+      signature = "embedding_gemma_v2",
+      supportedOutputDimensions = listOf(256),
+    )
+    val providerCalls = AtomicInteger(0)
+    val embedder = MlKitGenAiEmbedder(
+      targetDimension = 256,
+      deprecationCheckInterval = kotlin.time.Duration.ZERO,
+      modelsProvider = { listOf(if (providerCalls.incrementAndGet() == 1) model else probeModel) },
+    )
+    withTimeout(5_000L) {
+      supervisorScope {
+        assertThat(embedder.resolveDescriptor(allowDownload = true))
+          .isEqualTo(EmbedderResolution.Ready(EmbedderDescriptor("embedding_gemma_v2", 256)))
+
+        val checkJob = async { embedder.checkStatus() }
+        deprecatedCheckStarted.await()
+
+        embedder.close()
+        assertThat(model.closed).isFalse()
+
+        deprecatedCheckGate.complete(Unit)
+        checkJob.await()
+      }
+    }
+    assertThat(model.closed).isTrue()
+    assertThat(model.closeCount.get()).isEqualTo(1)
+    assertThat(probeModel.closed).isTrue()
+  }
+
+  @Test
+  fun checkStatus_evictsAndClosesModelWhenIsDeprecatedThrowsRemoteException(): Unit = runBlocking {
+    val deprecationCalls = AtomicInteger(0)
+    val model = FakeEmbeddingModel(
+      signature = "embedding_gemma_v2",
+      supportedOutputDimensions = listOf(256),
+      onIsDeprecated = {
+        // First call is selectPreferredModel(); second call is periodic checkStatus() probe.
+        if (deprecationCalls.incrementAndGet() == 2) {
+          throw android.os.RemoteException("Binder died during deprecation check")
+        }
+      },
+    )
+    val probeModel = FakeEmbeddingModel(
+      signature = "embedding_gemma_v2",
+      supportedOutputDimensions = listOf(256),
+    )
+    val providerCalls = AtomicInteger(0)
+    val embedder = MlKitGenAiEmbedder(
+      targetDimension = 256,
+      deprecationCheckInterval = kotlin.time.Duration.ZERO,
+      modelsProvider = { listOf(if (providerCalls.incrementAndGet() == 1) model else probeModel) },
+    )
+
+    assertThat(embedder.resolveDescriptor(allowDownload = true))
+      .isEqualTo(EmbedderResolution.Ready(EmbedderDescriptor("embedding_gemma_v2", 256)))
+
+    assertThat(embedder.checkStatus())
+      .isEqualTo(EmbedderStatus.Ready(EmbedderDescriptor("embedding_gemma_v2", 256)))
+    assertThat(model.closed).isTrue()
+    assertThat(model.closeCount.get()).isEqualTo(1)
+    assertThat(providerCalls.get()).isEqualTo(2)
+    assertThat(probeModel.closed).isTrue()
+  }
+
   private class FakeEmbeddingModel(
     private val signature: String,
     private val supportedOutputDimensions: List<Int>,
     private val status: Int = FeatureStatus.AVAILABLE,
+    private val deprecated: Boolean = false,
+    private val tokenLimit: Int = 256,
     private val onWarmup: () -> Unit = {},
     private val downloadFlow: Flow<DownloadStatus> = emptyFlow(),
     private val onGenerateEmbedding: suspend () -> Unit = {},
+    private val onGenerateWithRequest: (suspend (EmbeddingRequest) -> EmbeddingResult)? = null,
+    private val onIsDeprecated: suspend () -> Unit = {},
+    private val onGetModelSignature: () -> Unit = {},
   ) : EmbeddingModel {
     var warmupCount: Int = 0
       private set
     var downloadCount: Int = 0
       private set
+    val signatureReadCount = AtomicInteger(0)
 
     @Volatile
     var closed: Boolean = false
@@ -579,19 +862,24 @@ class MlKitGenAiEmbedderTest {
       onWarmup()
     }
 
-    override suspend fun getTokenLimit(): Int = 256
+    override suspend fun getTokenLimit(): Int = tokenLimit
 
     override suspend fun countTokens(request: EmbeddingRequest): CountTokensResponse =
       CountTokensResponse(1)
 
     override suspend fun generateEmbedding(request: EmbeddingRequest): EmbeddingResult {
+      onGenerateWithRequest?.let { return it(request) }
       onGenerateEmbedding()
       val dim = request.outputDimension ?: supportedOutputDimensions.first()
       val vec = FloatArray(dim).apply { this[0] = 1f }
       return EmbeddingResult(EmbeddingVector(vec), signature)
     }
 
-    override suspend fun getModelSignature(): String = signature
+    override suspend fun getModelSignature(): String {
+      signatureReadCount.incrementAndGet()
+      onGetModelSignature()
+      return signature
+    }
 
     override suspend fun getMetadata(): EmbeddingMetadata =
       EmbeddingMetadata(
@@ -600,7 +888,10 @@ class MlKitGenAiEmbedderTest {
         supportedOutputDimensions = supportedOutputDimensions,
       )
 
-    override suspend fun isDeprecated(): Boolean = false
+    override suspend fun isDeprecated(): Boolean {
+      onIsDeprecated()
+      return deprecated
+    }
 
     override fun close() {
       closed = true

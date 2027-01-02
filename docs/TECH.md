@@ -162,7 +162,7 @@ testing rules.
     SHA-256 / `dHash`, 30-day undoable Trash (files & directories), `FileProvider` helpers.
   - `:data:embedding`: `EmbedderResolution` contract, Metro-bound `MlKitGenAiEmbedder` with
     dimension safety and transient/permanent error separation, `@VisibleForTesting` `DeterministicHashEmbedder`.
-  - `:data:index`: ObjectBox HNSW (`CURRENT_INDEX_VERSION = 4`, nullable chunk vectors, `ChunkEntity.searchText`
+  - `:data:index`: ObjectBox HNSW (`CURRENT_INDEX_VERSION = 5`, separate `ChunkVectorEntity` HNSW vectors, `ChunkEntity.searchText`
     Unicode case-insensitive prioritized candidate queries: multi-term AND -> filename -> rarest-term backfill),
     `IndexSyncTrigger`, `DocumentIndexer` with two-tier sync and bounded resync coalescing, dual-path RRF hybrid
     search, international deadlines, duplicate/version-chain detection, sparse TF-IDF & c-TF-IDF dossiers.

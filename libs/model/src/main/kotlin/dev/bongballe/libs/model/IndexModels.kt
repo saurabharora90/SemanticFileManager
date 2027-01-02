@@ -76,6 +76,7 @@ data class IndexFingerprint(
   val embeddingDimension: Int = 0,
   val dossierVersion: Int = 1,
   val insightVersion: Int = 1,
+  val isComplete: Boolean = true,
 ) {
   init {
     require(indexVersion >= 1) { "indexVersion must be >= 1." }

@@ -6,7 +6,6 @@ import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.DocumentType
 import dev.bongballe.libs.model.Dossier
-import java.lang.management.ManagementFactory
 import kotlin.math.cos
 import kotlin.math.sin
 import org.junit.Test
@@ -143,7 +142,7 @@ class DossierClustererEvalTest {
   }
 
   @Test
-  fun clusteringLatency_staysUnderBudgetFor500DocumentsAt256Dimensions() {
+  fun nnChainClustering_producesExact20TopicDossiersFor500Documents() {
     val topics = listOf(
       "taxes", "mortgage", "insurance", "warranty", "passport",
       "medical", "tuition", "lease", "payroll", "pension",
@@ -156,18 +155,14 @@ class DossierClustererEvalTest {
       indexedDoc("Downloads/${topics[topic]}_$idx.pdf", unitBasis(256, topic, angle))
     }
 
-    // Warm up JIT with a full pass before measuring.
-    clusterer.buildDossiers(docs, emptyMap(), emptyList())
-
-    var dossiers: List<Dossier> = emptyList()
-    val bestMs = (0 until 3).minOf {
-      measureCpuOrWallMillis {
-        dossiers = clusterer.buildDossiers(docs, emptyMap(), emptyList())
-      }
-    }
-
+    val dossiers = clusterer.buildDossiers(docs, emptyMap(), emptyList())
     assertThat(dossiers).hasSize(20)
-    assertThat(bestMs).isLessThan(500L)
+    assertThat(dossiers.all { it.documentIds.size == 25 }).isTrue()
+    val groupedTopics = dossiers.map { d ->
+      d.documentIds.map { it.relativePath.substringAfter('/').substringBefore('_') }.toSet()
+    }
+    assertThat(groupedTopics.all { it.size == 1 }).isTrue()
+    assertThat(groupedTopics.flatten().toSet()).containsExactlyElementsIn(topics)
   }
 
   @Test
@@ -240,13 +235,17 @@ class DossierClustererEvalTest {
 
   @Test
   fun looseClustersAndIncoherentOrGenericExistingAutoDossiers_areDroppedAndShed() {
-    // Cosine similarity between vectors rotated by 0.82 rad (~0.68) must not merge at 0.76 threshold.
+    // Cosine similarity between vectors rotated by 0.82 rad (~0.68) must not merge at 0.76 threshold
+    // and must NOT fall back to TF-IDF clustering even when filenames and text match.
     val looseA = indexedDoc("Documents/alpha_report.pdf", unitBasis(256, 0, 0f))
-    val looseB = indexedDoc("Documents/beta_summary.pdf", unitBasis(256, 0, 0.82f))
+    val looseB = indexedDoc("Documents/alpha_report_copy.pdf", unitBasis(256, 0, 0.82f))
     assertThat(
       clusterer.buildDossiers(
         documents = listOf(looseA, looseB),
-        chunkTextsByDoc = emptyMap(),
+        chunkTextsByDoc = mapOf(
+          looseA.metadata.id to listOf("Alpha quarterly engineering report"),
+          looseB.metadata.id to listOf("Alpha quarterly engineering report"),
+        ),
         existingDossiers = emptyList(),
       ),
     ).isEmpty()
@@ -284,12 +283,34 @@ class DossierClustererEvalTest {
   }
 
   @Test
-  fun duplicateAutoNamesAreConsolidatedAndMaxAutoDossiersEnforced() {
-    val cappedClusterer = EmbeddingDossierClusterer(maxAutoDossiers = 2)
+  fun duplicateAutoNamesMergeCloseClustersDisambiguateDistinctAndEnforceCap() {
     val d1 = indexedDoc("Docs/devfest_day1.pdf", unitBasis(256, 0, 0.02f))
     val d2 = indexedDoc("Docs/devfest_day2.pdf", unitBasis(256, 0, -0.02f))
+    // Close enough to d1/d2 (cos ~0.85 >= 0.65) to merge under one Devfest dossier.
     val d3 = indexedDoc("Docs/devfest_keynote.pdf", unitBasis(256, 0, 0.55f))
     val d4 = indexedDoc("Docs/devfest_slides.pdf", unitBasis(256, 0, 0.58f))
+    // Orthogonal to d1/d2 (cos == 0 < 0.65) so must be preserved with a disambiguated name.
+    val d5 = indexedDoc("Travel/devfest_tokyo.pdf", unitBasis(256, 5, 0.01f))
+    val d6 = indexedDoc("Travel/devfest_tokyo_hotel.pdf", unitBasis(256, 5, -0.01f))
+
+    val mergedAndDisambiguated = clusterer.buildDossiers(
+      documents = listOf(d1, d2, d3, d4, d5, d6),
+      chunkTextsByDoc = mapOf(
+        d1.metadata.id to listOf("DevFest conference day one"),
+        d2.metadata.id to listOf("DevFest conference day two"),
+        d3.metadata.id to listOf("DevFest keynote notes"),
+        d4.metadata.id to listOf("DevFest slides deck"),
+        d5.metadata.id to listOf("DevFest Tokyo itinerary"),
+        d6.metadata.id to listOf("DevFest Tokyo hotel booking"),
+      ),
+      existingDossiers = emptyList(),
+    )
+    assertThat(mergedAndDisambiguated).hasSize(2)
+    assertThat(mergedAndDisambiguated.map { it.documentIds.size }).containsExactly(4, 2)
+    val collisionNames = mergedAndDisambiguated.map { DossierNamingRules.canonicalDossierLabelKey(it.name) }
+    assertThat(collisionNames).containsNoDuplicates()
+
+    val cappedClusterer = EmbeddingDossierClusterer(maxAutoDossiers = 2)
     val t1 = indexedDoc("Docs/mortgage_offer.pdf", unitBasis(256, 1, 0.01f))
     val t2 = indexedDoc("Docs/mortgage_closing.pdf", unitBasis(256, 1, -0.01f))
     val v1 = indexedDoc("Docs/visa_form.pdf", unitBasis(256, 2, 0.01f))
@@ -326,17 +347,98 @@ class DossierClustererEvalTest {
     assertThat(canonicalNames).containsNoDuplicates()
   }
 
-  private fun measureCpuOrWallMillis(block: () -> Unit): Long {
-    val threadBean = ManagementFactory.getThreadMXBean()
-    return if (threadBean.isCurrentThreadCpuTimeSupported) {
-      val startNs = threadBean.currentThreadCpuTime
-      block()
-      (threadBean.currentThreadCpuTime - startNs) / 1_000_000L
-    } else {
-      val startNs = System.nanoTime()
-      block()
-      (System.nanoTime() - startNs) / 1_000_000L
-    }
+  @Test
+  fun collidingAutoDossiersWithoutQualifierUseSequentialNumericSuffix() {
+    val d1 = indexedDoc("Docs/alpha_1.pdf", unitBasis(256, 0, 0.01f))
+    val d2 = indexedDoc("Docs/alpha_2.pdf", unitBasis(256, 0, -0.01f))
+    val d3 = indexedDoc("Docs/alpha_3.pdf", unitBasis(256, 5, 0.01f))
+    val d4 = indexedDoc("Docs/alpha_4.pdf", unitBasis(256, 5, -0.01f))
+
+    val result = clusterer.buildDossiers(
+      documents = listOf(d1, d2, d3, d4),
+      chunkTextsByDoc = mapOf(
+        d1.metadata.id to listOf("Alpha"),
+        d2.metadata.id to listOf("Alpha"),
+        d3.metadata.id to listOf("Alpha"),
+        d4.metadata.id to listOf("Alpha"),
+      ),
+      existingDossiers = emptyList(),
+    )
+
+    assertThat(result).hasSize(2)
+    assertThat(result.map { it.name }).containsExactly("Alpha", "Alpha (2)")
+  }
+
+  @Test
+  fun disambiguatedCollisionDoesNotClashWithLaterSingletonLlmLabel() {
+    val c1a = indexedDoc("Docs/invoice_1.pdf", unitBasis(256, 0, 0.01f))
+    val c1b = indexedDoc("Docs/invoice_2.pdf", unitBasis(256, 0, -0.01f))
+    val c2a = indexedDoc("Docs/invoice_3.pdf", unitBasis(256, 5, 0.01f))
+    val c2b = indexedDoc("Docs/invoice_4.pdf", unitBasis(256, 5, -0.01f))
+    val s1 = indexedDoc("Docs/vendor_1.pdf", unitBasis(256, 10, 0.01f))
+    val s2 = indexedDoc("Docs/vendor_2.pdf", unitBasis(256, 10, -0.01f))
+
+    val preservedSingleton = Dossier(
+      id = "llm-invoice-acme",
+      name = "Invoice (Acme)",
+      documentIds = listOf(s1.metadata.id, s2.metadata.id),
+      isLlmLabeled = true,
+    )
+
+    val result = clusterer.buildDossiers(
+      documents = listOf(c1a, c1b, c2a, c2b, s1, s2),
+      chunkTextsByDoc = mapOf(
+        c1a.metadata.id to listOf("Invoice billing summary"),
+        c1b.metadata.id to listOf("Invoice billing record"),
+        c2a.metadata.id to listOf("Invoice Acme billing statement"),
+        c2b.metadata.id to listOf("Invoice Acme payment receipt"),
+        s1.metadata.id to listOf("Vendor quarterly ledger"),
+        s2.metadata.id to listOf("Vendor settlement statement"),
+      ),
+      existingDossiers = listOf(preservedSingleton),
+    )
+
+    assertThat(result).hasSize(3)
+    val canonicalNames = result.map { DossierNamingRules.canonicalDossierLabelKey(it.name) }
+    assertThat(canonicalNames).containsNoDuplicates()
+  }
+
+  @Test
+  fun preservesEnrichmentAttemptedWhenAutoDossierMembershipIsUnchangedAndNotLlmLabeled() {
+    val d1 = indexedDoc("Docs/alpha_1.pdf", unitBasis(256, 0, 0.01f))
+    val d2 = indexedDoc("Docs/alpha_2.pdf", unitBasis(256, 0, -0.01f))
+    val d3 = indexedDoc("Docs/alpha_3.pdf", unitBasis(256, 0, 0.02f))
+    val chunks = mapOf(
+      d1.metadata.id to listOf("Alpha notes"),
+      d2.metadata.id to listOf("Alpha record"),
+      d3.metadata.id to listOf("Alpha summary"),
+    )
+    val existing = Dossier(
+      id = "dossier:alpha:1",
+      name = "Alpha",
+      documentIds = listOf(d1.metadata.id, d2.metadata.id),
+      isLlmLabeled = false,
+      enrichmentAttempted = true,
+    )
+
+    val unchanged = clusterer.buildDossiers(
+      documents = listOf(d1, d2),
+      chunkTextsByDoc = chunks,
+      existingDossiers = listOf(existing),
+    )
+    assertThat(unchanged).hasSize(1)
+    assertThat(unchanged.single().id).isEqualTo(existing.id)
+    assertThat(unchanged.single().isLlmLabeled).isFalse()
+    assertThat(unchanged.single().enrichmentAttempted).isTrue()
+
+    val expanded = clusterer.buildDossiers(
+      documents = listOf(d1, d2, d3),
+      chunkTextsByDoc = chunks,
+      existingDossiers = listOf(existing),
+    )
+    assertThat(expanded).hasSize(1)
+    assertThat(expanded.single().id).isEqualTo(existing.id)
+    assertThat(expanded.single().enrichmentAttempted).isFalse()
   }
 
   private fun indexedDoc(

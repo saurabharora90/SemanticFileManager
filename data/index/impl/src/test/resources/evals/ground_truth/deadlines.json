@@ -5,6 +5,14 @@
       "dueDateIso": "2027-07-31"
     },
     {
+      "documentId": "Download/apartment-lease-2026-copy.txt",
+      "dueDateIso": "2027-07-31"
+    },
+    {
+      "documentId": "Download/apartment-lease-2026-final.txt",
+      "dueDateIso": "2027-07-31"
+    },
+    {
       "documentId": "Documents/electric-bill-2026-09.txt",
       "dueDateIso": "2026-10-03"
     },
@@ -47,6 +55,10 @@
     {
       "documentId": "Download/hotel-reservation-kyoto.txt",
       "dueDateIso": "2027-03-28"
+    },
+    {
+      "documentId": "Download/hotel-reservation-kyoto.txt",
+      "dueDateIso": "2027-04-04"
     },
     {
       "documentId": "Documents/passport-renewal-notice.txt",

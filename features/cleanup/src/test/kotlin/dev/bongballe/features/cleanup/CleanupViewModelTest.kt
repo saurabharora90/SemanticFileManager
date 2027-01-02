@@ -925,7 +925,6 @@ class CleanupViewModelTest {
 
   private class FakeCleanupRepository(var largeFiles: List<DocumentMetadata> = emptyList()) : CleanupRepository {
     var findLargeCalls = 0
-    override suspend fun findDuplicates(): List<DuplicateGroup> = emptyList()
 
     override suspend fun findLargeAndStaleFiles(
       nowEpochMillis: Long,
@@ -935,8 +934,6 @@ class CleanupViewModelTest {
       findLargeCalls++
       return largeFiles
     }
-
-    override suspend fun totalReclaimableBytes(): Long = 0L
   }
 
   private class FakeFileStorageRepository(

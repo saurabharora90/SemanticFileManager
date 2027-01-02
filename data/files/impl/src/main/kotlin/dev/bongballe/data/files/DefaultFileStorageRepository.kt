@@ -134,9 +134,7 @@ internal constructor(
       return getScannedDocuments(forceRefresh = true)
     }
     return withContext(ioContext) {
-      val docs = walkPrimaryStorage(normalizedExclusions)
-      invalidateSnapshot()
-      docs
+      walkPrimaryStorage(normalizedExclusions)
     }
   }
 
@@ -185,9 +183,13 @@ internal constructor(
     val root = canonicalStorageRoot
     val rootPath = canonicalStorageRootPath
     if (!root.isDirectory) return emptyList()
+    if (!Files.isReadable(rootPath) || !root.canRead()) {
+      throw java.nio.file.AccessDeniedException(rootPath.toString(), null, "Storage root is not readable.")
+    }
     onBeforeWalk?.invoke()
     val callerContext = coroutineContext
     val results = mutableListOf<DocumentMetadata>()
+    var failedCount = 0
 
     Files.walkFileTree(
       rootPath,
@@ -227,11 +229,28 @@ internal constructor(
           return FileVisitResult.CONTINUE
         }
 
-        override fun visitFileFailed(file: Path, exc: IOException): FileVisitResult = FileVisitResult.CONTINUE
+        override fun visitFileFailed(file: Path, exc: IOException): FileVisitResult {
+          callerContext.ensureActive()
+          if (file == rootPath) {
+            throw exc as? java.nio.file.AccessDeniedException
+              ?: java.nio.file.AccessDeniedException(
+                rootPath.toString(),
+                null,
+                exc.message ?: "Storage root unreadable",
+              )
+          }
+          failedCount += 1
+          return FileVisitResult.CONTINUE
+        }
       },
     )
 
-    val sorted = results.sortedByDescending { it.lastModifiedEpochMillis }
+    val sorted = results.sortedWith(
+      compareByDescending<DocumentMetadata> { it.lastModifiedEpochMillis }.thenBy { it.id.relativePath },
+    )
+    if (failedCount > 0) {
+      logcat(LogPriority.WARN) { "Skipped unreadable entries during storage scan: failedCount=$failedCount" }
+    }
     logcat(LogPriority.INFO) {
       "Scanned documents: excludedDirs=${normalizedExclusions.size}, found=${sorted.size}, " +
         "elapsedMs=${startMark.elapsedNow().inWholeMilliseconds}"
@@ -385,7 +404,6 @@ internal constructor(
         // Write metadata BEFORE moving payload so a crash/low-disk error can never orphan the entry.
         writeTrashMeta(
           metaFile = metaFile,
-          entryId = entryId,
           relativePath = id.relativePath,
           trashedAtEpochMillis = nowEpochMillis,
           sizeBytes = sizeBytes,
@@ -589,14 +607,12 @@ internal constructor(
 
   private fun writeTrashMeta(
     metaFile: File,
-    entryId: String,
     relativePath: String,
     trashedAtEpochMillis: Long,
     sizeBytes: Long,
     isDirectory: Boolean,
   ) {
     val props = Properties().apply {
-      setProperty(KEY_ENTRY_ID, entryId)
       setProperty(KEY_RELATIVE_PATH, relativePath)
       setProperty(KEY_TRASHED_AT, trashedAtEpochMillis.toString())
       setProperty(KEY_SIZE_BYTES, sizeBytes.toString())
@@ -817,7 +833,6 @@ internal constructor(
     const val META_SUFFIX = ".meta"
     const val PAYLOAD_SUFFIX = ".bin"
     const val PURGING_DIR_MARKER = ".purging-"
-    const val KEY_ENTRY_ID = "entryId"
     const val KEY_RELATIVE_PATH = "relativePath"
     const val KEY_TRASHED_AT = "trashedAt"
     const val KEY_SIZE_BYTES = "sizeBytes"

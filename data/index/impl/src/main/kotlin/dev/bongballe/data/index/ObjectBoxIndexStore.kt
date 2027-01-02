@@ -3,7 +3,6 @@ package dev.bongballe.data.index
 import android.content.Context
 import dev.bongballe.libs.base.DispatcherType
 import dev.bongballe.libs.base.qualifier.WithDispatcherType
-import dev.bongballe.libs.model.DocumentChunk
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.Dossier
@@ -101,6 +100,7 @@ internal class ObjectBoxIndexStore private constructor(
   private val fingerprintBox: Box<FingerprintEntity> by lazy { boxStore.boxFor() }
   private val documentBox: Box<DocumentEntity> by lazy { boxStore.boxFor() }
   private val chunkBox: Box<ChunkEntity> by lazy { boxStore.boxFor() }
+  private val chunkVectorBox: Box<ChunkVectorEntity> by lazy { boxStore.boxFor() }
   private val insightBox: Box<InsightEntity> by lazy { boxStore.boxFor() }
   private val dossierBox: Box<DossierEntity> by lazy { boxStore.boxFor() }
 
@@ -126,11 +126,18 @@ internal class ObjectBoxIndexStore private constructor(
     }.map { json.decodeFromString<DocumentMetadata>(it) }
 
   override fun getDocument(id: DocumentId): IndexedDocument? =
-    documentBox.query(DocumentEntity_.relativePath.equal(id.relativePath)).build().use { query ->
-      query.findUnique()?.let(::toIndexedDocument)
-    }
+    documentBox
+      .query(DocumentEntity_.relativePath.equal(id.relativePath, QueryBuilder.StringOrder.CASE_SENSITIVE))
+      .build()
+      .use { query ->
+        query.findUnique()?.let(::toIndexedDocument)
+      }
 
-  override fun upsertDocument(document: IndexedDocument, chunks: List<IndexedChunk>) {
+  override fun upsertDocument(
+    document: IndexedDocument,
+    chunks: List<IndexedChunk>,
+    deadlines: List<Insight.Deadline>?,
+  ) {
     chunks.forEach { indexed ->
       val vec = indexed.vector
       require(vec == null || vec.size == HNSW_VECTOR_DIMENSIONS) {
@@ -141,7 +148,10 @@ internal class ObjectBoxIndexStore private constructor(
     val metadataJson = json.encodeToString(document.metadata)
     val numbersJson = json.encodeToString(document.extractedNumbers.toList())
     boxStore.runInTx {
-      val existingDoc = documentBox.query(DocumentEntity_.relativePath.equal(path)).build().use { it.findUnique() }
+      val existingDoc = documentBox
+        .query(DocumentEntity_.relativePath.equal(path, QueryBuilder.StringOrder.CASE_SENSITIVE))
+        .build()
+        .use { it.findUnique() }
       val docEntity = DocumentEntity(
         id = existingDoc?.id ?: 0L,
         relativePath = path,
@@ -153,54 +163,159 @@ internal class ObjectBoxIndexStore private constructor(
       )
       documentBox.put(docEntity)
 
-      val existingChunks = chunkBox.query(ChunkEntity_.documentPath.equal(path)).build().use { it.find() }
+      val existingVectors = chunkVectorBox
+        .query(ChunkVectorEntity_.documentPath.equal(path, QueryBuilder.StringOrder.CASE_SENSITIVE))
+        .build()
+        .use { it.find() }
+      if (existingVectors.isNotEmpty()) {
+        chunkVectorBox.remove(existingVectors)
+      }
+      val existingChunks = chunkBox
+        .query(ChunkEntity_.documentPath.equal(path, QueryBuilder.StringOrder.CASE_SENSITIVE))
+        .build()
+        .use { it.find() }
       if (existingChunks.isNotEmpty()) {
         chunkBox.remove(existingChunks)
       }
       if (chunks.isNotEmpty()) {
-        chunkBox.put(
-          chunks.map { indexed ->
-            ChunkEntity(
-              documentPath = path,
-              pageNumber = indexed.chunk.pageNumber,
-              chunkIndex = indexed.chunk.chunkIndex,
-              text = indexed.chunk.text,
-              searchText = indexed.chunk.text.lowercase(Locale.ROOT),
-              vector = indexed.vector?.copyOf(),
+        val chunkEntities = chunks.map { indexed ->
+          ChunkEntity(
+            documentPath = path,
+            pageNumber = indexed.chunk.pageNumber,
+            chunkIndex = indexed.chunk.chunkIndex,
+            text = indexed.chunk.text,
+            searchText = indexed.chunk.text.lowercase(Locale.ROOT),
+          )
+        }
+        chunkBox.put(chunkEntities)
+        val vectorEntities = buildList {
+          chunkEntities.forEachIndexed { index, entity ->
+            val vec = chunks[index].vector ?: return@forEachIndexed
+            add(
+              ChunkVectorEntity(
+                chunkId = entity.id,
+                documentPath = path,
+                vector = vec.copyOf(),
+              ),
             )
-          },
-        )
+          }
+        }
+        if (vectorEntities.isNotEmpty()) {
+          chunkVectorBox.put(vectorEntities)
+        }
+      }
+      if (deadlines != null) {
+        replaceDocumentDeadlinesInTx(document.metadata.id, deadlines)
       }
     }
   }
 
+  private fun replaceDocumentDeadlinesInTx(docId: DocumentId, deadlines: List<Insight.Deadline>) {
+    val prefix = "deadline:${docId.relativePath}:"
+    val prefixEntities = insightBox
+      .query(InsightEntity_.insightId.startsWith(prefix, QueryBuilder.StringOrder.CASE_SENSITIVE))
+      .build()
+      .use { it.find() }
+    val existingForDoc = mutableListOf<Pair<InsightEntity, Insight.Deadline>>()
+    val existingByInsightId = HashMap<String, Pair<InsightEntity, Insight>>(prefixEntities.size)
+    for (entity in prefixEntities) {
+      val decoded = json.decodeFromString(Insight.serializer(), entity.json)
+      existingByInsightId[entity.insightId] = entity to decoded
+      if (decoded is Insight.Deadline && decoded.documentIds.firstOrNull() == docId) {
+        existingForDoc.add(entity to decoded)
+      }
+    }
+    if (deadlines.isEmpty() && existingForDoc.isEmpty()) return
+
+    val nextById = deadlines.distinctBy { it.id }.associateBy { it.id }
+    val extraIds = nextById.keys
+      .map { it.value }
+      .filter { it !in existingByInsightId && !it.startsWith(prefix) }
+      .toTypedArray()
+    if (extraIds.isNotEmpty()) {
+      val extraEntities = insightBox
+        .query(InsightEntity_.insightId.oneOf(extraIds, QueryBuilder.StringOrder.CASE_SENSITIVE))
+        .build()
+        .use { it.find() }
+      for (entity in extraEntities) {
+        val decoded = json.decodeFromString(Insight.serializer(), entity.json)
+        existingByInsightId[entity.insightId] = entity to decoded
+      }
+    }
+
+    val toRemove = existingForDoc.filter { (_, d) -> d.id !in nextById }.map { (e, _) -> e }
+    val toPut = mutableListOf<InsightEntity>()
+    for ((id, fresh) in nextById) {
+      val existingPair = existingByInsightId[id.value]
+      val merged = if (existingPair != null) {
+        fresh.copy(
+          status = existingPair.second.status,
+          notifiedAtEpochMillis = existingPair.second.notifiedAtEpochMillis,
+        )
+      } else {
+        fresh
+      }
+      val encoded = json.encodeToString(Insight.serializer(), merged)
+      if (existingPair == null || existingPair.first.json != encoded) {
+        toPut.add(InsightEntity(id = existingPair?.first?.id ?: 0L, insightId = id.value, json = encoded))
+      }
+    }
+    if (toRemove.isNotEmpty()) insightBox.remove(toRemove)
+    if (toPut.isNotEmpty()) insightBox.put(toPut)
+  }
+
   override fun updateDocumentSha256(id: DocumentId, sha256: String) {
-    val path = id.relativePath
+    updateDocumentSha256Batch(mapOf(id to sha256))
+  }
+
+  override fun updateDocumentSha256Batch(updates: Map<DocumentId, String>) {
+    if (updates.isEmpty()) return
+    val shaByPath = updates.entries.associate { (id, sha) -> id.relativePath to sha }
+    val paths = shaByPath.keys.toTypedArray()
     boxStore.runInTx {
-      val existing = documentBox.query(DocumentEntity_.relativePath.equal(path)).build().use { it.findUnique() }
-        ?: return@runInTx
-      val decoded = json.decodeFromString<DocumentMetadata>(existing.metadataJson)
-      existing.metadataJson = json.encodeToString(decoded.copy(sha256 = sha256))
-      existing.lastModifiedEpochMillis = decoded.lastModifiedEpochMillis
-      existing.isTrashed = decoded.isTrashed
-      documentBox.put(existing)
+      val entities = documentBox
+        .query(DocumentEntity_.relativePath.oneOf(paths, QueryBuilder.StringOrder.CASE_SENSITIVE))
+        .build()
+        .use { it.find() }
+      if (entities.isEmpty()) return@runInTx
+      for (entity in entities) {
+        val sha256 = shaByPath[entity.relativePath] ?: continue
+        val decoded = json.decodeFromString<DocumentMetadata>(entity.metadataJson)
+        entity.metadataJson = json.encodeToString(decoded.copy(sha256 = sha256))
+        entity.lastModifiedEpochMillis = decoded.lastModifiedEpochMillis
+        entity.isTrashed = decoded.isTrashed
+      }
+      documentBox.put(entities)
     }
   }
 
   override fun removeDocument(id: DocumentId) {
-    val path = id.relativePath
+    removeDocuments(listOf(id))
+  }
+
+  override fun removeDocuments(ids: Collection<DocumentId>) {
+    if (ids.isEmpty()) return
+    val paths = ids.map { it.relativePath }.distinct().toTypedArray()
     boxStore.runInTx {
-      documentBox.query(DocumentEntity_.relativePath.equal(path)).build().use { query ->
-        query.findUnique()?.let { documentBox.remove(it) }
-      }
-      chunkBox.query(ChunkEntity_.documentPath.equal(path)).build().use { query ->
-        val stale = query.find()
-        if (stale.isNotEmpty()) chunkBox.remove(stale)
-      }
+      val staleDocs = documentBox
+        .query(DocumentEntity_.relativePath.oneOf(paths, QueryBuilder.StringOrder.CASE_SENSITIVE))
+        .build()
+        .use { it.find() }
+      if (staleDocs.isNotEmpty()) documentBox.remove(staleDocs)
+      val staleVectors = chunkVectorBox
+        .query(ChunkVectorEntity_.documentPath.oneOf(paths, QueryBuilder.StringOrder.CASE_SENSITIVE))
+        .build()
+        .use { it.find() }
+      if (staleVectors.isNotEmpty()) chunkVectorBox.remove(staleVectors)
+      val staleChunks = chunkBox
+        .query(ChunkEntity_.documentPath.oneOf(paths, QueryBuilder.StringOrder.CASE_SENSITIVE))
+        .build()
+        .use { it.find() }
+      if (staleChunks.isNotEmpty()) chunkBox.remove(staleChunks)
     }
   }
 
-  override fun nearestChunks(queryVector: FloatArray, maxResults: Int): List<Pair<IndexedChunk, Float>> {
+  override fun nearestChunks(queryVector: FloatArray, maxResults: Int): List<Pair<ChunkText, Float>> {
     if (maxResults <= 0) return emptyList()
     if (queryVector.size != HNSW_VECTOR_DIMENSIONS) {
       logcat(LogPriority.WARN) {
@@ -208,26 +323,30 @@ internal class ObjectBoxIndexStore private constructor(
       }
       return emptyList()
     }
-    return chunkBox.query(ChunkEntity_.vector.nearestNeighbors(queryVector, maxResults)).build().use { query ->
-      query.findWithScores().mapNotNull { scored ->
-        val entity = scored.get()
-        val vec = entity.vector ?: return@mapNotNull null
+    return boxStore.callInReadTx {
+      val scoredList = chunkVectorBox
+        .query(ChunkVectorEntity_.vector.nearestNeighbors(queryVector, maxResults))
+        .build()
+        .use { query -> query.findWithScores() }
+      if (scoredList.isEmpty()) return@callInReadTx emptyList()
+      val chunkIds = scoredList.map { it.get().chunkId }.distinct().toLongArray()
+      val chunksById = chunkBox.query(ChunkEntity_.id.oneOf(chunkIds))
+        .build()
+        .use { query -> query.find() }
+        .associateBy { it.id }
+      scoredList.mapNotNull { scored ->
+        val chunkEntity = chunksById[scored.get().chunkId] ?: return@mapNotNull null
         // ObjectBox COSINE distance is in [0, 2]; convert to cosine similarity = 1 - distance.
         val similarity = (1.0 - scored.score).toFloat().coerceIn(-1f, 1f)
-        toIndexedChunk(entity, vec) to similarity
+        ChunkText(
+          documentId = DocumentId(chunkEntity.documentPath),
+          pageNumber = chunkEntity.pageNumber,
+          chunkIndex = chunkEntity.chunkIndex,
+          text = chunkEntity.text,
+        ) to similarity
       }
     }
   }
-
-  override fun getAllChunks(): List<IndexedChunk> =
-    chunkBox.all.map { entity -> toIndexedChunk(entity, entity.vector) }
-
-  override fun getChunksForDocument(id: DocumentId): List<IndexedChunk> =
-    chunkBox.query(ChunkEntity_.documentPath.equal(id.relativePath)).build().use { query ->
-      query.find()
-        .map { entity -> toIndexedChunk(entity, entity.vector) }
-        .sortedBy { it.chunk.chunkIndex }
-    }
 
   override fun totalChunkCount(): Long = chunkBox.count()
 
@@ -242,52 +361,54 @@ internal class ObjectBoxIndexStore private constructor(
     val scopedMatchingIds = if (allowedDocIds != null) matchingDocIds.intersect(allowedDocIds) else matchingDocIds
     if (maxResults <= 0 || (distinctTerms.isEmpty() && scopedMatchingIds.isEmpty())) return emptyList()
     val allowedPaths = allowedDocIds?.map { it.relativePath }?.toTypedArray()
-    val collected = LinkedHashMap<Long, ChunkText>(minOf(maxResults, 64))
+    return boxStore.callInReadTx {
+      val collected = LinkedHashMap<Long, ChunkText>(minOf(maxResults, 64))
 
-    // Stage 1: exact multi-term AND matches so common single terms cannot crowd them out.
-    if (distinctTerms.size >= 2) {
-      val firstCondition: io.objectbox.query.QueryCondition<ChunkEntity> =
-        ChunkEntity_.searchText.contains(distinctTerms.first(), QueryBuilder.StringOrder.CASE_SENSITIVE)
-      val baseAndCondition = distinctTerms.drop(1).fold(firstCondition) { acc, term ->
-        acc.and(ChunkEntity_.searchText.contains(term, QueryBuilder.StringOrder.CASE_SENSITIVE))
-      }
-      val andCondition = if (allowedPaths != null) {
-        baseAndCondition.and(ChunkEntity_.documentPath.oneOf(allowedPaths, QueryBuilder.StringOrder.CASE_SENSITIVE))
-      } else {
-        baseAndCondition
-      }
-      collectChunks(andCondition, maxResults.toLong(), maxResults, collected)
-    }
-
-    // Stage 2: leading chunks from filename-matched docs (capped so one large PDF cannot dominate).
-    if (scopedMatchingIds.isNotEmpty() && collected.size < maxResults) {
-      val paths = scopedMatchingIds.map { it.relativePath }.toTypedArray()
-      val filenameCap = minOf(maxResults - collected.size, maxOf(1, maxResults / 2))
-      val filenameCondition = ChunkEntity_.documentPath
-        .oneOf(paths, QueryBuilder.StringOrder.CASE_SENSITIVE)
-        .and(ChunkEntity_.chunkIndex.less(LEADING_FILENAME_CHUNK_COUNT))
-      collectChunks(filenameCondition, filenameCap.toLong(), maxResults, collected)
-    }
-
-    // Stage 3: backfill remaining budget rarest-term first using cheap count() checks.
-    if (distinctTerms.isNotEmpty() && collected.size < maxResults) {
-      val termCounts = distinctTerms.mapNotNull { term ->
-        val baseCondition = ChunkEntity_.searchText.contains(term, QueryBuilder.StringOrder.CASE_SENSITIVE)
-        val condition = if (allowedPaths != null) {
-          baseCondition.and(ChunkEntity_.documentPath.oneOf(allowedPaths, QueryBuilder.StringOrder.CASE_SENSITIVE))
-        } else {
-          baseCondition
+      // Stage 1: exact multi-term AND matches so common single terms cannot crowd them out.
+      if (distinctTerms.size >= 2) {
+        val firstCondition: io.objectbox.query.QueryCondition<ChunkEntity> =
+          ChunkEntity_.searchText.contains(distinctTerms.first(), QueryBuilder.StringOrder.CASE_SENSITIVE)
+        val baseAndCondition = distinctTerms.drop(1).fold(firstCondition) { acc, term ->
+          acc.and(ChunkEntity_.searchText.contains(term, QueryBuilder.StringOrder.CASE_SENSITIVE))
         }
-        val count = chunkBox.query(condition).build().use { it.count() }
-        if (count > 0L) Triple(term, condition, count) else null
-      }.sortedBy { it.third }
-      for ((_, condition, count) in termCounts) {
-        if (collected.size >= maxResults) break
-        collectChunks(condition, minOf(count, maxResults.toLong()), maxResults, collected)
+        val andCondition = if (allowedPaths != null) {
+          baseAndCondition.and(ChunkEntity_.documentPath.oneOf(allowedPaths, QueryBuilder.StringOrder.CASE_SENSITIVE))
+        } else {
+          baseAndCondition
+        }
+        collectChunks(andCondition, maxResults.toLong(), maxResults, collected)
       }
-    }
 
-    return collected.values.toList()
+      // Stage 2: leading chunks from filename-matched docs (capped so one large PDF cannot dominate).
+      if (scopedMatchingIds.isNotEmpty() && collected.size < maxResults) {
+        val paths = scopedMatchingIds.map { it.relativePath }.toTypedArray()
+        val filenameCap = minOf(maxResults - collected.size, maxOf(1, maxResults / 2))
+        val filenameCondition = ChunkEntity_.documentPath
+          .oneOf(paths, QueryBuilder.StringOrder.CASE_SENSITIVE)
+          .and(ChunkEntity_.chunkIndex.less(LEADING_FILENAME_CHUNK_COUNT))
+        collectChunks(filenameCondition, filenameCap.toLong(), maxResults, collected)
+      }
+
+      // Stage 3: backfill remaining budget rarest-term first using cheap count() checks.
+      if (distinctTerms.isNotEmpty() && collected.size < maxResults) {
+        val termCounts = distinctTerms.mapNotNull { term ->
+          val baseCondition = ChunkEntity_.searchText.contains(term, QueryBuilder.StringOrder.CASE_SENSITIVE)
+          val condition = if (allowedPaths != null) {
+            baseCondition.and(ChunkEntity_.documentPath.oneOf(allowedPaths, QueryBuilder.StringOrder.CASE_SENSITIVE))
+          } else {
+            baseCondition
+          }
+          val count = chunkBox.query(condition).build().use { it.count() }
+          if (count > 0L) Triple(term, condition, count) else null
+        }.sortedBy { it.third }
+        for ((_, condition, count) in termCounts) {
+          if (collected.size >= maxResults) break
+          collectChunks(condition, minOf(count, maxResults.toLong()), maxResults, collected)
+        }
+      }
+
+      collected.values.toList()
+    }
   }
 
   override fun getDocumentIdsWithChunks(ids: Set<DocumentId>): Set<DocumentId> {
@@ -297,7 +418,7 @@ internal class ObjectBoxIndexStore private constructor(
       .build()
       .use { query ->
         query.property(ChunkEntity_.documentPath)
-          .distinct()
+          .distinct(QueryBuilder.StringOrder.CASE_SENSITIVE)
           .findStrings()
           .mapTo(HashSet()) { DocumentId(it) }
       }
@@ -399,65 +520,90 @@ internal class ObjectBoxIndexStore private constructor(
 
   override fun replaceInsights(insights: List<Insight>) {
     val deduped = insights.distinctBy { it.id }.sortedByDescending { it.createdAtEpochMillis }
-    val entities = deduped.map { insight ->
-      InsightEntity(
-        insightId = insight.id.value,
-        json = json.encodeToString(Insight.serializer(), insight),
-      )
-    }
     boxStore.runInTx {
-      insightBox.removeAll()
-      if (entities.isNotEmpty()) {
-        insightBox.put(entities)
+      applyInsightDiff(deduped)
+    }
+  }
+
+  override fun updateInsights(transform: (List<Insight>) -> List<Insight>): List<Insight> =
+    boxStore.callInTx {
+      val next = transform(readInsightsFromDb())
+        .distinctBy { it.id }
+        .sortedByDescending { it.createdAtEpochMillis }
+      applyInsightDiff(next)
+      next
+    }
+
+  override fun updateInsightStatus(id: InsightId, status: InsightStatus) {
+    boxStore.runInTx {
+      val existing = insightBox
+        .query(InsightEntity_.insightId.equal(id.value, QueryBuilder.StringOrder.CASE_SENSITIVE))
+        .build()
+        .use { it.findUnique() }
+        ?: return@runInTx
+      val decoded = json.decodeFromString(Insight.serializer(), existing.json)
+      if (decoded.status == status) return@runInTx
+      val updatedInsight = withStatus(decoded, status)
+      existing.json = json.encodeToString(Insight.serializer(), updatedInsight)
+      insightBox.put(existing)
+      if (decoded is Insight.Duplicate) {
+        val next = recomputeStorageSavings(readInsightsFromDb())
+        applyInsightDiff(next)
       }
     }
   }
 
-  override fun updateInsightStatus(id: InsightId, status: InsightStatus) {
+  override fun markInsightsSeen(ids: Collection<InsightId>) {
+    if (ids.isEmpty()) return
+    val rawIds = ids.map { it.value }.distinct().toTypedArray()
     boxStore.runInTx {
-      var duplicateStatusChanged = false
-      val updated = readInsightsFromDb().map { insight ->
-        if (insight.id == id) {
-          if (insight is Insight.Duplicate && insight.status != status) {
-            duplicateStatusChanged = true
-          }
-          withStatus(insight, status)
-        } else {
-          insight
+      val entities = insightBox
+        .query(InsightEntity_.insightId.oneOf(rawIds, QueryBuilder.StringOrder.CASE_SENSITIVE))
+        .build()
+        .use { it.find() }
+      val toPut = mutableListOf<InsightEntity>()
+      for (existing in entities) {
+        val decoded = json.decodeFromString(Insight.serializer(), existing.json)
+        if (decoded.status == InsightStatus.NEW) {
+          existing.json = json.encodeToString(Insight.serializer(), withStatus(decoded, InsightStatus.SEEN))
+          toPut.add(existing)
         }
       }
-      val next = if (duplicateStatusChanged) recomputeStorageSavings(updated) else updated
-      insightBox.removeAll()
-      if (next.isNotEmpty()) {
-        insightBox.put(
-          next.map { insight ->
-            InsightEntity(
-              insightId = insight.id.value,
-              json = json.encodeToString(Insight.serializer(), insight),
-            )
-          },
-        )
+      if (toPut.isNotEmpty()) {
+        insightBox.put(toPut)
       }
     }
   }
 
   override fun markInsightNotified(id: InsightId, notifiedAtEpochMillis: Long) {
     boxStore.runInTx {
-      val current = readInsightsFromDb().map { insight ->
-        if (insight.id == id) withNotifiedAt(insight, notifiedAtEpochMillis) else insight
-      }
-      insightBox.removeAll()
-      if (current.isNotEmpty()) {
-        insightBox.put(
-          current.map { insight ->
-            InsightEntity(
-              insightId = insight.id.value,
-              json = json.encodeToString(Insight.serializer(), insight),
-            )
-          },
-        )
+      val existing = insightBox
+        .query(InsightEntity_.insightId.equal(id.value, QueryBuilder.StringOrder.CASE_SENSITIVE))
+        .build()
+        .use { it.findUnique() }
+        ?: return@runInTx
+      val decoded = json.decodeFromString(Insight.serializer(), existing.json)
+      if (decoded.notifiedAtEpochMillis == notifiedAtEpochMillis) return@runInTx
+      existing.json = json.encodeToString(Insight.serializer(), withNotifiedAt(decoded, notifiedAtEpochMillis))
+      insightBox.put(existing)
+    }
+  }
+
+  private fun applyInsightDiff(next: List<Insight>) {
+    val existingEntities = insightBox.all
+    val existingById = existingEntities.associateBy { it.insightId }
+    val nextById = next.distinctBy { it.id }.associateBy { it.id.value }
+    val toRemove = existingEntities.filter { it.insightId !in nextById }
+    val toPut = mutableListOf<InsightEntity>()
+    for ((insightId, insight) in nextById) {
+      val encoded = json.encodeToString(Insight.serializer(), insight)
+      val existing = existingById[insightId]
+      if (existing == null || existing.json != encoded) {
+        toPut.add(InsightEntity(id = existing?.id ?: 0L, insightId = insightId, json = encoded))
       }
     }
+    if (toRemove.isNotEmpty()) insightBox.remove(toRemove)
+    if (toPut.isNotEmpty()) insightBox.put(toPut)
   }
 
   override fun observeDossiers(): Flow<List<Dossier>> =
@@ -468,43 +614,40 @@ internal class ObjectBoxIndexStore private constructor(
   override fun replaceDossiers(dossiers: List<Dossier>) {
     val deduped = dossiers.distinctBy { it.id }
     boxStore.runInTx {
-      dossierBox.removeAll()
-      if (deduped.isNotEmpty()) {
-        dossierBox.put(
-          deduped.map { dossier ->
-            DossierEntity(
-              dossierId = dossier.id,
-              json = json.encodeToString(dossier),
-            )
-          },
-        )
-      }
+      applyDossierDiff(deduped)
     }
   }
 
   override fun updateDossiers(transform: (List<Dossier>) -> List<Dossier>): List<Dossier> =
     boxStore.callInTx {
       val next = transform(readDossiersFromDb()).distinctBy { it.id }
-      dossierBox.removeAll()
-      if (next.isNotEmpty()) {
-        dossierBox.put(
-          next.map { dossier ->
-            DossierEntity(
-              dossierId = dossier.id,
-              json = json.encodeToString(dossier),
-            )
-          },
-        )
-      }
+      applyDossierDiff(next)
       next
     }
+
+  private fun applyDossierDiff(next: List<Dossier>) {
+    val existingEntities = dossierBox.all
+    val existingById = existingEntities.associateBy { it.dossierId }
+    val nextById = next.distinctBy { it.id }.associateBy { it.id }
+    val toRemove = existingEntities.filter { it.dossierId !in nextById }
+    val toPut = mutableListOf<DossierEntity>()
+    for ((dossierId, dossier) in nextById) {
+      val encoded = json.encodeToString(dossier)
+      val existing = existingById[dossierId]
+      if (existing == null || existing.json != encoded) {
+        toPut.add(DossierEntity(id = existing?.id ?: 0L, dossierId = dossierId, json = encoded))
+      }
+    }
+    if (toRemove.isNotEmpty()) dossierBox.remove(toRemove)
+    if (toPut.isNotEmpty()) dossierBox.put(toPut)
+  }
 
   override fun getDocumentMetadataByIds(ids: Set<DocumentId>): Map<DocumentId, DocumentMetadata> {
     if (ids.isEmpty()) return emptyMap()
     val paths = ids.map { it.relativePath }.toTypedArray()
     return boxStore.callInReadTx {
       val metadataJsons = documentBox
-        .query(DocumentEntity_.relativePath.oneOf(paths, io.objectbox.query.QueryBuilder.StringOrder.CASE_SENSITIVE))
+        .query(DocumentEntity_.relativePath.oneOf(paths, QueryBuilder.StringOrder.CASE_SENSITIVE))
         .build()
         .use { query ->
           query.property(DocumentEntity_.metadataJson).findStrings()
@@ -565,6 +708,7 @@ internal class ObjectBoxIndexStore private constructor(
     boxStore.runInTx {
       fingerprintBox.removeAll()
       documentBox.removeAll()
+      chunkVectorBox.removeAll()
       chunkBox.removeAll()
     }
   }
@@ -573,6 +717,7 @@ internal class ObjectBoxIndexStore private constructor(
     boxStore.runInTx {
       fingerprintBox.removeAll()
       documentBox.removeAll()
+      chunkVectorBox.removeAll()
       chunkBox.removeAll()
       insightBox.removeAll()
       dossierBox.removeAll()
@@ -599,17 +744,6 @@ internal class ObjectBoxIndexStore private constructor(
       metadata = json.decodeFromString<DocumentMetadata>(entity.metadataJson),
       documentVector = entity.documentVector?.copyOf(),
       extractedNumbers = json.decodeFromString<List<String>>(entity.extractedNumbersJson).toSet(),
-    )
-
-  private fun toIndexedChunk(entity: ChunkEntity, vector: FloatArray?): IndexedChunk =
-    IndexedChunk(
-      chunk = DocumentChunk(
-        documentId = DocumentId(entity.documentPath),
-        pageNumber = entity.pageNumber,
-        chunkIndex = entity.chunkIndex,
-        text = entity.text,
-      ),
-      vector = vector?.copyOf(),
     )
 
   private fun withStatus(insight: Insight, status: InsightStatus): Insight = when (insight) {

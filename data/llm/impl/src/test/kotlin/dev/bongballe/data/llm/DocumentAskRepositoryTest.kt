@@ -194,6 +194,14 @@ class DocumentAskRepositoryTest {
     assertThrows(LlmQuotaExceededException::class.java) {
       runBlocking { quotaRepo.suggestDossierLabel(listOf("lease.pdf"), listOf("Rent $2,400")) }
     }
+
+    val transientRepo = createRepo(
+      hits = emptyList(),
+      onGenerate = { throw LlmTransientException("AICore busy") },
+    )
+    assertThrows(LlmTransientException::class.java) {
+      runBlocking { transientRepo.suggestDossierLabel(listOf("lease.pdf"), listOf("Rent $2,400")) }
+    }
   }
 
   @Test

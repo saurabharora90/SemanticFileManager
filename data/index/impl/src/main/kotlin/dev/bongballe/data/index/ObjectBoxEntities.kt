@@ -26,9 +26,16 @@ internal class ChunkEntity(
   @Id var id: Long = 0,
   @Index var documentPath: String = "",
   var pageNumber: Int = 1,
-  var chunkIndex: Int = 0,
+  @Index var chunkIndex: Int = 0,
   var text: String = "",
   var searchText: String = "",
+)
+
+@Entity
+internal class ChunkVectorEntity(
+  @Id var id: Long = 0,
+  @Index var chunkId: Long = 0,
+  @Index var documentPath: String = "",
   @HnswIndex(dimensions = EMBEDDING_DIMENSIONS, distanceType = VectorDistanceType.COSINE)
   var vector: FloatArray? = null,
 ) {

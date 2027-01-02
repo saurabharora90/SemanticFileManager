@@ -80,9 +80,6 @@ interface TextEmbedder {
     EmbedderStatus.QuotaExceeded
   }
 
-  /** Lightweight availability check without triggering blocking model downloads. */
-  suspend fun isAvailable(): Boolean
-
   /**
    * Produces an L2-normalized embedding vector of length [EmbedderDescriptor.dimension] for [text].
    * [title] is used by asymmetric document models (such as EmbeddingGemma) when [task] is

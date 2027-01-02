@@ -29,19 +29,14 @@
         {
           "id": "4:5668729825001719240",
           "name": "chunkIndex",
-          "type": 5
+          "indexId": "8:7206783432767731193",
+          "type": 5,
+          "flags": 8
         },
         {
           "id": "5:2244800347614624097",
           "name": "text",
           "type": 9
-        },
-        {
-          "id": "6:4203521071753669619",
-          "name": "vector",
-          "indexId": "2:6803359073466075259",
-          "type": 28,
-          "flags": 8
         },
         {
           "id": "7:4499944486353212950",
@@ -171,18 +166,56 @@
         }
       ],
       "relations": []
+    },
+    {
+      "id": "6:1574789823030984789",
+      "lastPropertyId": "4:3081580356665568319",
+      "name": "ChunkVectorEntity",
+      "properties": [
+        {
+          "id": "1:7458533919391065043",
+          "name": "id",
+          "type": 6,
+          "flags": 1
+        },
+        {
+          "id": "2:7985157359835195646",
+          "name": "chunkId",
+          "indexId": "9:511822776547671428",
+          "type": 6,
+          "flags": 8
+        },
+        {
+          "id": "3:4306112702611060186",
+          "name": "documentPath",
+          "indexId": "10:2294909163907836668",
+          "type": 9,
+          "flags": 2048
+        },
+        {
+          "id": "4:3081580356665568319",
+          "name": "vector",
+          "indexId": "11:2011429611904345511",
+          "type": 28,
+          "flags": 8
+        }
+      ],
+      "relations": []
     }
   ],
-  "lastEntityId": "5:6756717478925669410",
-  "lastIndexId": "7:1697026733423788736",
+  "lastEntityId": "6:1574789823030984789",
+  "lastIndexId": "11:2011429611904345511",
   "lastRelationId": "0:0",
   "lastSequenceId": "0:0",
   "modelVersion": 5,
   "modelVersionParserMinimum": 5,
   "retiredEntityUids": [],
-  "retiredIndexUids": [],
+  "retiredIndexUids": [
+    6803359073466075259
+  ],
   "retiredPropertyUids": [
-    2573248017893147190
+    2573248017893147190,
+    4203521071753669619
   ],
   "retiredRelationUids": [],
   "version": 1

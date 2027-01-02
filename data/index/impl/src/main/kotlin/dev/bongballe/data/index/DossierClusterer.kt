@@ -10,25 +10,51 @@ import kotlin.math.sqrt
 import logcat.LogPriority
 import logcat.logcat
 
+internal class PreparedDossierCandidates(
+  val candidateClusters: List<EmbeddingDossierClusterer.CandidateCluster>,
+  val docsById: Map<DocumentId, IndexedDocument>,
+  val chunkTextsByDoc: Map<DocumentId, List<String>>,
+  val corpusDf: Map<String, Int>,
+  val totalDocs: Int,
+  val eligibleCount: Int,
+  val embeddingClusterCount: Int,
+  val fallbackClusterCount: Int,
+)
+
 internal interface DossierClusterer {
+  fun prepareCandidates(
+    documents: List<IndexedDocument>,
+    chunkTextsByDoc: Map<DocumentId, List<String>>,
+  ): PreparedDossierCandidates
+
+  fun reconcile(
+    prepared: PreparedDossierCandidates,
+    existingDossiers: List<Dossier>,
+    allActiveDocIds: Set<DocumentId>,
+  ): List<Dossier>
+
   fun buildDossiers(
     documents: List<IndexedDocument>,
     chunkTextsByDoc: Map<DocumentId, List<String>>,
     existingDossiers: List<Dossier>,
     allActiveDocIds: Set<DocumentId> = documents.map { it.metadata.id }.toSet(),
-  ): List<Dossier>
+  ): List<Dossier> = reconcile(
+    prepared = prepareCandidates(documents, chunkTextsByDoc),
+    existingDossiers = existingDossiers,
+    allActiveDocIds = allActiveDocIds,
+  )
 }
 
 /**
- * Embedding-first agglomerative dossier clusterer using a bounded `N x N` cosine-similarity matrix
- * (capped at `MAX_DENSE_CLUSTER_DOCS`) with `O(N)` UPGMA updates per merge, followed by centroid
- * cohesion pruning, shared-topic naming gates, duplicate-name consolidation, and auto-dossier caps.
+ * Embedding-first agglomerative dossier clusterer using an exact `O(N^2)` Nearest-Neighbor Chain
+ * UPGMA over a bounded `N x N` cosine-similarity matrix (capped at `MAX_DENSE_CLUSTER_DOCS`),
+ * followed by centroid cohesion pruning, shared-topic naming gates, duplicate-name consolidation
+ * (merging close collisions and disambiguating distinct ones), and auto-dossier caps.
  *
- * Documents that do not join an embedding cluster (for example in keyword-only mode when AICore
- * is unavailable) fall back to inverted-index sparse TF-IDF agglomerative clustering with top-32
- * neighbors per document so memory stays strictly bounded on mobile devices. Casual images without
- * substantive text (stickers, Snapchat, short WhatsApp images) are filtered out of auto-clustering
- * while user-pinned and user-renamed dossiers always remain preserved across re-indexes.
+ * Unvectorized documents and dense-cap overflow fall back to inverted-index sparse TF-IDF
+ * agglomerative clustering using a max-heap with lazy invalidation and top-32 neighbors per
+ * document. Casual images without substantive text are filtered out of auto-clustering while
+ * user-pinned, user-renamed, and user-edited dossiers remain preserved across re-indexes.
  */
 internal class EmbeddingDossierClusterer(
   private val mergeThreshold: Float = DEFAULT_MERGE_THRESHOLD,
@@ -36,43 +62,65 @@ internal class EmbeddingDossierClusterer(
   private val maxAutoDossiers: Int = DEFAULT_MAX_AUTO_DOSSIERS,
 ) : DossierClusterer {
 
-  override fun buildDossiers(
+  override fun prepareCandidates(
     documents: List<IndexedDocument>,
     chunkTextsByDoc: Map<DocumentId, List<String>>,
-    existingDossiers: List<Dossier>,
-    allActiveDocIds: Set<DocumentId>,
-  ): List<Dossier> {
-    if (documents.isEmpty() && existingDossiers.isEmpty()) return emptyList()
+  ): PreparedDossierCandidates {
+    if (documents.isEmpty()) {
+      return PreparedDossierCandidates(
+        candidateClusters = emptyList(),
+        docsById = emptyMap(),
+        chunkTextsByDoc = chunkTextsByDoc,
+        corpusDf = emptyMap(),
+        totalDocs = 1,
+        eligibleCount = 0,
+        embeddingClusterCount = 0,
+        fallbackClusterCount = 0,
+      )
+    }
 
     val docsById = documents.associateBy { it.metadata.id }
     val eligibleDocs = documents.filter { doc ->
       isEligibleForAutoDossier(doc, chunkTextsByDoc[doc.metadata.id].orEmpty())
     }
 
-    val embeddingClusters = clusterByEmbeddings(eligibleDocs)
-    val clusteredIds = embeddingClusters.flatMap { it.docIds }.toSet()
-
-    val unclusteredDocs = eligibleDocs.filter { it.metadata.id !in clusteredIds }
-    val fallbackClusters = clusterByTfIdfFallback(unclusteredDocs, chunkTextsByDoc)
+    val (embeddingClusters, evaluatedDenseIds) = clusterByEmbeddings(eligibleDocs)
+    // Only run TF-IDF fallback on unvectorized or dense-overflow documents, not embedding-rejected ones.
+    val fallbackInput = eligibleDocs.filter { it.metadata.id !in evaluatedDenseIds }
+    val fallbackClusters = clusterByTfIdfFallback(fallbackInput, chunkTextsByDoc)
 
     val allCandidateClusters = embeddingClusters + fallbackClusters
-    val corpusDf = if (allCandidateClusters.isNotEmpty() || existingDossiers.isNotEmpty()) {
-      computeCorpusDocumentFrequencies(eligibleDocs, chunkTextsByDoc)
-    } else {
-      emptyMap()
-    }
-    val reconciled = reconcileWithExisting(
+    val corpusDf = computeCorpusDocumentFrequencies(eligibleDocs, chunkTextsByDoc)
+    return PreparedDossierCandidates(
       candidateClusters = allCandidateClusters,
       docsById = docsById,
       chunkTextsByDoc = chunkTextsByDoc,
       corpusDf = corpusDf,
       totalDocs = eligibleDocs.size.coerceAtLeast(1),
+      eligibleCount = eligibleDocs.size,
+      embeddingClusterCount = embeddingClusters.size,
+      fallbackClusterCount = fallbackClusters.size,
+    )
+  }
+
+  override fun reconcile(
+    prepared: PreparedDossierCandidates,
+    existingDossiers: List<Dossier>,
+    allActiveDocIds: Set<DocumentId>,
+  ): List<Dossier> {
+    if (prepared.docsById.isEmpty() && existingDossiers.isEmpty()) return emptyList()
+    val reconciled = reconcileWithExisting(
+      candidateClusters = prepared.candidateClusters,
+      docsById = prepared.docsById,
+      chunkTextsByDoc = prepared.chunkTextsByDoc,
+      corpusDf = prepared.corpusDf,
+      totalDocs = prepared.totalDocs,
       existingDossiers = existingDossiers,
       activeDocIds = allActiveDocIds,
     )
     logcat(LogPriority.DEBUG) {
-      "Dossier clustering complete: docs=${documents.size}, eligible=${eligibleDocs.size}, " +
-        "embeddingClusters=${embeddingClusters.size}, fallbackClusters=${fallbackClusters.size}, " +
+      "Dossier clustering complete: docs=${prepared.docsById.size}, eligible=${prepared.eligibleCount}, " +
+        "embeddingClusters=${prepared.embeddingClusterCount}, fallbackClusters=${prepared.fallbackClusterCount}, " +
         "finalDossiers=${reconciled.size}"
     }
     return reconciled
@@ -105,7 +153,7 @@ internal class EmbeddingDossierClusterer(
     }
   }
 
-  private fun clusterByEmbeddings(documents: List<IndexedDocument>): List<CandidateCluster> {
+  private fun clusterByEmbeddings(documents: List<IndexedDocument>): Pair<List<CandidateCluster>, Set<DocumentId>> {
     val embedded = documents
       .filter { it.documentVector != null }
       .let { list ->
@@ -115,8 +163,9 @@ internal class EmbeddingDossierClusterer(
           list
         }
       }
+    val evaluatedIds = embedded.mapTo(HashSet()) { it.metadata.id }
     val n = embedded.size
-    if (n < minClusterSize) return emptyList()
+    if (n < minClusterSize) return emptyList<CandidateCluster>() to evaluatedIds
 
     val vectorsById = HashMap<DocumentId, FloatArray>(n)
     val vectors = Array(n) { i ->
@@ -139,7 +188,7 @@ internal class EmbeddingDossierClusterer(
       simMatrix = simMatrix,
       threshold = mergeThreshold,
     )
-    return refineEmbeddingClusters(rawClusters, vectorsById)
+    return refineEmbeddingClusters(rawClusters, vectorsById) to evaluatedIds
   }
 
   private fun refineEmbeddingClusters(
@@ -256,8 +305,43 @@ internal class EmbeddingDossierClusterer(
     val docIndexById = bounded.indices.associateBy { bounded[it].metadata.id }
     return rawClusters.map { cluster ->
       val cohesion = computeSparseClusterCohesion(cluster, docIndexById, docTfIdf)
-      CandidateCluster(docIds = cluster, centroid = null, cohesion = cohesion)
+      val sparseCentroid = computeNormalizedSparseCentroid(cluster, docIndexById, docTfIdf)
+      CandidateCluster(docIds = cluster, centroid = null, cohesion = cohesion, sparseCentroid = sparseCentroid)
     }
+  }
+
+  private fun computeNormalizedSparseCentroid(
+    cluster: List<DocumentId>,
+    docIndexById: Map<DocumentId, Int>,
+    docTfIdf: Array<Map<String, Float>>,
+  ): Map<String, Float> {
+    val sums = HashMap<String, Float>()
+    for (id in cluster) {
+      val vec = docTfIdf[docIndexById[id] ?: continue]
+      for ((term, w) in vec) {
+        sums[term] = (sums[term] ?: 0f) + w
+      }
+    }
+    return normalizeSparseVector(sums)
+  }
+
+  private fun normalizeSparseVector(raw: Map<String, Float>): Map<String, Float> {
+    var normSq = 0.0
+    for (value in raw.values) {
+      normSq += value * value
+    }
+    if (normSq <= 0.0) return emptyMap()
+    val invNorm = (1.0 / sqrt(normSq)).toFloat()
+    return raw.mapValues { it.value * invNorm }
+  }
+
+  private fun sparseCosine(a: Map<String, Float>, b: Map<String, Float>): Float {
+    val (small, large) = if (a.size <= b.size) a to b else b to a
+    var sum = 0f
+    for ((term, w) in small) {
+      large[term]?.let { other -> sum += w * other }
+    }
+    return sum
   }
 
   private fun computeSparseClusterCohesion(
@@ -283,6 +367,8 @@ internal class EmbeddingDossierClusterer(
     return if (pairs == 0) TFIDF_MERGE_THRESHOLD else total / pairs
   }
 
+  private data class MergeEdge(val a: Int, val b: Int, val sim: Float, val genA: Int, val genB: Int)
+
   private fun runSparseUpgma(
     ids: List<DocumentId>,
     neighbors: Array<HashMap<Int, Float>>,
@@ -291,56 +377,71 @@ internal class EmbeddingDossierClusterer(
     val n = ids.size
     val active = BooleanArray(n) { true }
     val sizes = IntArray(n) { 1 }
+    val generations = IntArray(n)
     val members = Array(n) { i -> mutableListOf(ids[i]) }
+    val heap = java.util.PriorityQueue<MergeEdge>(compareByDescending { it.sim })
 
-    while (true) {
-      var bestA = -1
-      var bestB = -1
-      var maxSim = threshold
+    for (i in 0 until n) {
+      for ((j, sim) in neighbors[i]) {
+        if (j > i && sim >= threshold) {
+          heap.add(MergeEdge(a = i, b = j, sim = sim, genA = 0, genB = 0))
+        }
+      }
+    }
 
-      for (i in 0 until n) {
-        if (!active[i]) continue
-        for ((j, sim) in neighbors[i]) {
-          if (j > i && active[j] && sim >= maxSim) {
-            maxSim = sim
-            bestA = i
-            bestB = j
+    var reachedThreshold = false
+    while (!reachedThreshold && heap.isNotEmpty()) {
+      val edge = heap.poll()
+      if (edge == null || edge.sim < threshold) {
+        reachedThreshold = true
+      } else if (
+        active[edge.a] &&
+        active[edge.b] &&
+        edge.genA == generations[edge.a] &&
+        edge.genB == generations[edge.b]
+      ) {
+        val bestA = minOf(edge.a, edge.b)
+        val bestB = maxOf(edge.a, edge.b)
+        val sizeA = sizes[bestA]
+        val sizeB = sizes[bestB]
+        val combinedSize = sizeA + sizeB
+        val mapA = neighbors[bestA]
+        val mapB = neighbors[bestB]
+        mapA.remove(bestB)
+        mapB.remove(bestA)
+
+        val touched = HashSet<Int>(mapA.size + mapB.size)
+        touched.addAll(mapA.keys)
+        touched.addAll(mapB.keys)
+
+        generations[bestA]++
+        val genA = generations[bestA]
+        for (k in touched) {
+          if (active[k] && k != bestA && k != bestB) {
+            val simA = mapA[k] ?: 0f
+            val simB = mapB[k] ?: 0f
+            val updatedSim = (sizeA * simA + sizeB * simB) / combinedSize
+            neighbors[k].remove(bestB)
+            if (updatedSim >= threshold) {
+              mapA[k] = updatedSim
+              neighbors[k][bestA] = updatedSim
+              val lo = minOf(bestA, k)
+              val hi = maxOf(bestA, k)
+              val genLo = if (lo == bestA) genA else generations[lo]
+              val genHi = if (hi == bestA) genA else generations[hi]
+              heap.add(MergeEdge(a = lo, b = hi, sim = updatedSim, genA = genLo, genB = genHi))
+            } else {
+              mapA.remove(k)
+              neighbors[k].remove(bestA)
+            }
           }
         }
+        mapB.clear()
+        members[bestA].addAll(members[bestB])
+        members[bestB].clear()
+        sizes[bestA] = combinedSize
+        active[bestB] = false
       }
-      if (bestA == -1 || bestB == -1) break
-
-      val sizeA = sizes[bestA]
-      val sizeB = sizes[bestB]
-      val combinedSize = sizeA + sizeB
-      val mapA = neighbors[bestA]
-      val mapB = neighbors[bestB]
-      mapA.remove(bestB)
-      mapB.remove(bestA)
-
-      val touched = HashSet<Int>(mapA.size + mapB.size)
-      touched.addAll(mapA.keys)
-      touched.addAll(mapB.keys)
-
-      for (k in touched) {
-        if (!active[k] || k == bestA || k == bestB) continue
-        val simA = mapA[k] ?: 0f
-        val simB = mapB[k] ?: 0f
-        val updatedSim = (sizeA * simA + sizeB * simB) / combinedSize
-        neighbors[k].remove(bestB)
-        if (updatedSim >= threshold) {
-          mapA[k] = updatedSim
-          neighbors[k][bestA] = updatedSim
-        } else {
-          mapA.remove(k)
-          neighbors[k].remove(bestA)
-        }
-      }
-      mapB.clear()
-      members[bestA].addAll(members[bestB])
-      members[bestB].clear()
-      sizes[bestA] = combinedSize
-      active[bestB] = false
     }
 
     return buildList {
@@ -352,115 +453,89 @@ internal class EmbeddingDossierClusterer(
     }
   }
 
+  /** Exact `O(N^2)` Nearest-Neighbor Chain UPGMA (average linkage). */
   private fun runUpgma(
     ids: List<DocumentId>,
     simMatrix: FloatArray,
     threshold: Float,
   ): List<List<DocumentId>> {
     val n = ids.size
-    val bestNeighbor = IntArray(n) { -1 }
-    val bestSim = FloatArray(n) { Float.NEGATIVE_INFINITY }
-
-    for (i in 0 until n) {
-      val rowOffset = i * n
-      for (j in i + 1 until n) {
-        val sim = simMatrix[rowOffset + j]
-        if (sim > bestSim[i]) {
-          bestSim[i] = sim
-          bestNeighbor[i] = j
-        }
-        if (sim > bestSim[j]) {
-          bestSim[j] = sim
-          bestNeighbor[j] = i
-        }
-      }
-    }
-
     val active = BooleanArray(n) { true }
     val sizes = IntArray(n) { 1 }
     val members = Array(n) { i -> mutableListOf(ids[i]) }
+    val finished = mutableListOf<List<DocumentId>>()
+    val chain = IntArray(n)
+    var chainTop = 0
+    var cursor = 0
+    var done = false
 
-    while (true) {
-      var bestA = -1
-      var bestB = -1
-      var maxSim = threshold
-
-      for (i in 0 until n) {
-        if (!active[i]) continue
-        val sim = bestSim[i]
-        val neighbor = bestNeighbor[i]
-        if (neighbor != -1 && active[neighbor] && sim >= maxSim) {
-          maxSim = sim
-          bestA = minOf(i, neighbor)
-          bestB = maxOf(i, neighbor)
+    while (!done) {
+      if (chainTop == 0) {
+        while (cursor < n && !active[cursor]) cursor++
+        if (cursor >= n) {
+          done = true
+        } else {
+          chain[chainTop++] = cursor
         }
       }
-      if (bestA == -1 || bestB == -1) break
-
-      val sizeA = sizes[bestA]
-      val sizeB = sizes[bestB]
-      val combinedSize = sizeA + sizeB
-      val rowA = bestA * n
-      val rowB = bestB * n
-
-      members[bestA].addAll(members[bestB])
-      members[bestB].clear()
-      sizes[bestA] = combinedSize
-      active[bestB] = false
-      bestNeighbor[bestB] = -1
-      bestSim[bestB] = Float.NEGATIVE_INFINITY
-
-      // O(N) UPGMA update of cached similarity matrix row/column for merged cluster `bestA`.
-      bestNeighbor[bestA] = -1
-      bestSim[bestA] = Float.NEGATIVE_INFINITY
-      for (k in 0 until n) {
-        if (!active[k] || k == bestA) continue
-        val updatedSim = (sizeA * simMatrix[rowA + k] + sizeB * simMatrix[rowB + k]) / combinedSize
-        simMatrix[rowA + k] = updatedSim
-        simMatrix[k * n + bestA] = updatedSim
-        if (updatedSim > bestSim[bestA]) {
-          bestSim[bestA] = updatedSim
-          bestNeighbor[bestA] = k
+      if (!done) {
+        val top = chain[chainTop - 1]
+        val prev = if (chainTop >= 2) chain[chainTop - 2] else -1
+        val row = top * n
+        var bestIdx = -1
+        var bestVal = Float.NEGATIVE_INFINITY
+        if (prev != -1 && active[prev]) {
+          bestIdx = prev
+          bestVal = simMatrix[row + prev]
         }
-        if (bestNeighbor[k] == bestA || bestNeighbor[k] == bestB) {
-          recomputeBestNeighbor(k, n, active, simMatrix, bestNeighbor, bestSim)
-        } else if (updatedSim > bestSim[k]) {
-          bestSim[k] = updatedSim
-          bestNeighbor[k] = bestA
+        for (j in 0 until n) {
+          if (active[j] && j != top && j != prev) {
+            val sim = simMatrix[row + j]
+            if (sim > bestVal) {
+              bestVal = sim
+              bestIdx = j
+            }
+          }
+        }
+        if (bestIdx == -1 || bestVal < threshold) {
+          // Average-linkage similarity is bounded by max over members, so top cannot merge later.
+          active[top] = false
+          if (members[top].size >= minClusterSize) {
+            finished.add(members[top].sortedBy { it.relativePath })
+          }
+          members[top].clear()
+          chainTop--
+        } else if (bestIdx == prev) {
+          val bestA = minOf(prev, top)
+          val bestB = maxOf(prev, top)
+          val sizeA = sizes[bestA]
+          val sizeB = sizes[bestB]
+          val combinedSize = sizeA + sizeB
+          val rowA = bestA * n
+          val rowB = bestB * n
+          members[bestA].addAll(members[bestB])
+          members[bestB].clear()
+          sizes[bestA] = combinedSize
+          active[bestB] = false
+          for (k in 0 until n) {
+            if (active[k] && k != bestA) {
+              val simA = simMatrix[rowA + k]
+              val simB = simMatrix[rowB + k]
+              val updatedSim = ((sizeA.toDouble() * simA + sizeB.toDouble() * simB) / combinedSize)
+                .toFloat()
+                .coerceAtMost(maxOf(simA, simB))
+              simMatrix[rowA + k] = updatedSim
+              simMatrix[k * n + bestA] = updatedSim
+            }
+          }
+          chainTop -= 2
+        } else {
+          chain[chainTop++] = bestIdx
         }
       }
     }
 
-    return buildList {
-      for (i in 0 until n) {
-        if (active[i] && members[i].size >= minClusterSize) {
-          add(members[i].sortedBy { it.relativePath })
-        }
-      }
-    }
-  }
-
-  private fun recomputeBestNeighbor(
-    index: Int,
-    n: Int,
-    active: BooleanArray,
-    simMatrix: FloatArray,
-    bestNeighbor: IntArray,
-    bestSim: FloatArray,
-  ) {
-    val row = index * n
-    var bestIdx = -1
-    var bestVal = Float.NEGATIVE_INFINITY
-    for (j in 0 until n) {
-      if (!active[j] || j == index) continue
-      val sim = simMatrix[row + j]
-      if (sim > bestVal) {
-        bestVal = sim
-        bestIdx = j
-      }
-    }
-    bestNeighbor[index] = bestIdx
-    bestSim[index] = bestVal
+    return finished
   }
 
   private fun reconcileWithExisting(
@@ -478,7 +553,11 @@ internal class EmbeddingDossierClusterer(
           val alive = dossier.documentIds.filter { it in activeDocIds }
           if (alive.isEmpty()) null else dossier.copy(documentIds = alive)
         }
-        .sortedWith(compareByDescending<Dossier> { it.isPinned }.thenByDescending { it.isUserRenamed })
+        .sortedWith(
+          compareByDescending<Dossier> { it.isPinned }
+            .thenByDescending { it.isUserRenamed }
+            .thenByDescending { it.isUserEdited },
+        )
 
     val matchedExistingIds = HashSet<String>()
     val userOwned = mutableListOf<Dossier>()
@@ -490,9 +569,10 @@ internal class EmbeddingDossierClusterer(
       val matched = findBestExistingMatch(clusterSet, survivingExisting, matchedExistingIds)
       if (matched != null) {
         matchedExistingIds.add(matched.id)
-        val isUserOwned = matched.isPinned || matched.isUserRenamed
+        val isUserOwned = matched.isPinned || matched.isUserRenamed || matched.isUserEdited
         if (isUserOwned) {
-          val mergedDocs = (matched.documentIds + cluster)
+          val allowedAdditions = cluster.filterNot { it in matched.excludedDocumentIds }
+          val mergedDocs = (matched.documentIds + allowedAdditions)
             .distinct()
             .filter { it in activeDocIds }
             .sortedBy { it.relativePath }
@@ -534,15 +614,15 @@ internal class EmbeddingDossierClusterer(
       }
     }
 
-    // Always preserve unmatched user-pinned or user-renamed dossiers with surviving documents.
+    // Always preserve unmatched user-pinned, user-renamed, or user-edited dossiers with surviving documents.
     for (existing in survivingExisting) {
       if (existing.id in matchedExistingIds) continue
-      if (existing.isPinned || existing.isUserRenamed) {
+      if (existing.isPinned || existing.isUserRenamed || existing.isUserEdited) {
         userOwned.add(existing)
       }
     }
 
-    val deduplicatedAuto = consolidateDuplicateNames(autoCandidates, docsById)
+    val deduplicatedAuto = consolidateDuplicateNames(autoCandidates, docsById, chunkTextsByDoc, corpusDf, totalDocs)
       .sortedWith(
         compareByDescending<ResolvedAutoDossier> { it.score }
           .thenBy { it.dossier.name.lowercase(Locale.ROOT) },
@@ -566,7 +646,9 @@ internal class EmbeddingDossierClusterer(
     corpusDf: Map<String, Int>,
     totalDocs: Int,
   ): ResolvedAutoDossier? {
-    val freshDocs = candidate.docIds.filter { it in activeDocIds }.sortedBy { it.relativePath }
+    val freshDocs = candidate.docIds
+      .filter { it in activeDocIds && it !in matched.excludedDocumentIds }
+      .sortedBy { it.relativePath }
     if (freshDocs.size < minClusterSize) return null
     val sameMembership =
       freshDocs.size == matched.documentIds.size &&
@@ -585,9 +667,10 @@ internal class EmbeddingDossierClusterer(
         name = resolvedName,
         documentIds = freshDocs,
         isLlmLabeled = keepLlmLabel,
-        enrichmentAttempted = matched.enrichmentAttempted && sameMembership && keepLlmLabel,
+        enrichmentAttempted = matched.enrichmentAttempted && sameMembership && (!matched.isLlmLabeled || keepLlmLabel),
       ),
       centroid = candidate.centroid,
+      sparseCentroid = candidate.sparseCentroid,
       cohesion = candidate.cohesion,
       score = computeAutoDossierScore(freshDocs, docsById, candidate.cohesion),
     )
@@ -610,6 +693,7 @@ internal class EmbeddingDossierClusterer(
         documentIds = cluster,
       ),
       centroid = candidate.centroid,
+      sparseCentroid = candidate.sparseCentroid,
       cohesion = candidate.cohesion,
       score = computeAutoDossierScore(cluster, docsById, candidate.cohesion),
     )
@@ -618,49 +702,166 @@ internal class EmbeddingDossierClusterer(
   private fun consolidateDuplicateNames(
     candidates: List<ResolvedAutoDossier>,
     docsById: Map<DocumentId, IndexedDocument>,
+    chunkTextsByDoc: Map<DocumentId, List<String>>,
+    corpusDf: Map<String, Int>,
+    totalDocs: Int,
   ): List<ResolvedAutoDossier> {
     if (candidates.size <= 1) return candidates
     val grouped = candidates.groupBy { DossierNamingRules.canonicalDossierLabelKey(it.dossier.name) }
     val consolidated = mutableListOf<ResolvedAutoDossier>()
+    val usedKeys = HashSet<String>()
+    val pendingCollisions = mutableListOf<List<ResolvedAutoDossier>>()
     for ((_, group) in grouped) {
       if (group.size == 1) {
-        consolidated.add(group.single())
+        val single = group.single()
+        consolidated.add(single)
+        usedKeys.add(DossierNamingRules.canonicalDossierLabelKey(single.dossier.name))
         continue
       }
       val sorted = group.sortedByDescending { it.score }
-      var winner = sorted.first()
+      val kept = mutableListOf(sorted.first())
       for (other in sorted.drop(1)) {
-        val wCentroid = winner.centroid
-        val oCentroid = other.centroid
-        if (wCentroid != null &&
-          oCentroid != null &&
-          dotProduct(wCentroid, oCentroid) >= DUPLICATE_NAME_MERGE_MIN_CENTROID_SIM
-        ) {
-          val wCount = winner.dossier.documentIds.size
-          val oCount = other.dossier.documentIds.size
-          val mergedCohesion =
-            ((winner.cohesion * wCount) + (other.cohesion * oCount)) / (wCount + oCount).coerceAtLeast(1)
-          val mergedDocs = (winner.dossier.documentIds + other.dossier.documentIds)
-            .distinct()
-            .sortedBy { it.relativePath }
-          val mergedCentroid = VectorMath.meanNormalized(listOf(wCentroid, oCentroid))
-          val sameMembership = mergedDocs.size == winner.dossier.documentIds.size
-          val keepLlmLabel = winner.dossier.isLlmLabeled && sameMembership
-          winner = winner.copy(
-            dossier = winner.dossier.copy(
-              documentIds = mergedDocs,
-              isLlmLabeled = keepLlmLabel,
-              enrichmentAttempted = winner.dossier.enrichmentAttempted && sameMembership && keepLlmLabel,
-            ),
-            centroid = mergedCentroid,
-            cohesion = mergedCohesion,
-            score = computeAutoDossierScore(mergedDocs, docsById, mergedCohesion),
-          )
+        val mergeIndex = kept.indexOfFirst { canMergeSameNameClusters(it, other) }
+        if (mergeIndex >= 0) {
+          kept[mergeIndex] = mergeResolvedDossiers(kept[mergeIndex], other, docsById)
+        } else {
+          kept.add(other)
         }
       }
-      consolidated.add(winner)
+      if (kept.size == 1) {
+        consolidated.add(kept.single())
+        usedKeys.add(DossierNamingRules.canonicalDossierLabelKey(kept.single().dossier.name))
+      } else {
+        pendingCollisions.add(kept)
+      }
+    }
+    for (colliding in pendingCollisions) {
+      consolidated.addAll(disambiguateCollisions(colliding, docsById, chunkTextsByDoc, corpusDf, totalDocs, usedKeys))
     }
     return consolidated
+  }
+
+  private fun canMergeSameNameClusters(a: ResolvedAutoDossier, b: ResolvedAutoDossier): Boolean {
+    val aDense = a.centroid
+    val bDense = b.centroid
+    if (aDense != null && bDense != null) {
+      return dotProduct(aDense, bDense) >= DUPLICATE_NAME_MERGE_MIN_CENTROID_SIM
+    }
+    val aSparse = a.sparseCentroid
+    val bSparse = b.sparseCentroid
+    if (aSparse != null && bSparse != null && aSparse.isNotEmpty() && bSparse.isNotEmpty()) {
+      return sparseCosine(aSparse, bSparse) >= TFIDF_MERGE_THRESHOLD
+    }
+    return false
+  }
+
+  private fun mergeResolvedDossiers(
+    winner: ResolvedAutoDossier,
+    other: ResolvedAutoDossier,
+    docsById: Map<DocumentId, IndexedDocument>,
+  ): ResolvedAutoDossier {
+    val wCount = winner.dossier.documentIds.size
+    val oCount = other.dossier.documentIds.size
+    val totalCount = (wCount + oCount).coerceAtLeast(1)
+    val mergedCohesion = ((winner.cohesion * wCount) + (other.cohesion * oCount)) / totalCount
+    val mergedDocs = (winner.dossier.documentIds + other.dossier.documentIds)
+      .distinct()
+      .sortedBy { it.relativePath }
+    val mergedDense = if (winner.centroid != null && other.centroid != null) {
+      val len = minOf(winner.centroid.size, other.centroid.size)
+      val weighted = FloatArray(len) { idx ->
+        winner.centroid[idx] * wCount + other.centroid[idx] * oCount
+      }
+      VectorMath.l2Normalize(weighted)
+    } else {
+      null
+    }
+    val mergedSparse = if (winner.sparseCentroid != null && other.sparseCentroid != null) {
+      val weighted = HashMap<String, Float>()
+      for ((term, w) in winner.sparseCentroid) {
+        weighted[term] = (weighted[term] ?: 0f) + w * wCount
+      }
+      for ((term, w) in other.sparseCentroid) {
+        weighted[term] = (weighted[term] ?: 0f) + w * oCount
+      }
+      normalizeSparseVector(weighted)
+    } else {
+      null
+    }
+    val sameMembership = mergedDocs.size == winner.dossier.documentIds.size
+    val keepLlmLabel = winner.dossier.isLlmLabeled && sameMembership
+    return winner.copy(
+      dossier = winner.dossier.copy(
+        documentIds = mergedDocs,
+        isLlmLabeled = keepLlmLabel,
+        enrichmentAttempted = winner.dossier.enrichmentAttempted && sameMembership,
+      ),
+      centroid = mergedDense,
+      sparseCentroid = mergedSparse,
+      cohesion = mergedCohesion,
+      score = computeAutoDossierScore(mergedDocs, docsById, mergedCohesion),
+    )
+  }
+
+  private fun disambiguateCollisions(
+    colliding: List<ResolvedAutoDossier>,
+    docsById: Map<DocumentId, IndexedDocument>,
+    chunkTextsByDoc: Map<DocumentId, List<String>>,
+    corpusDf: Map<String, Int>,
+    totalDocs: Int,
+    usedKeys: MutableSet<String>,
+  ): List<ResolvedAutoDossier> {
+    val result = mutableListOf<ResolvedAutoDossier>()
+    for (item in colliding) {
+      val baseName = item.dossier.name
+      val baseTokens = DossierNamingRules.tokenizeMeaningful(baseName).toSet()
+      val qualifier =
+        deriveDisambiguatorTerm(item.dossier.documentIds, baseTokens, docsById, chunkTextsByDoc, corpusDf, totalDocs)
+          ?: item.dossier.documentIds
+            .mapNotNull { docsById[it]?.metadata?.parentFolder?.substringAfterLast('/')?.trim() }
+            .firstOrNull { it.isNotEmpty() && !DossierNamingRules.isGenericDossierLabel(it) }
+      var candidateName = if (qualifier != null) "$baseName ($qualifier)" else baseName
+      var candidateKey = DossierNamingRules.canonicalDossierLabelKey(candidateName)
+      if (candidateKey in usedKeys) {
+        var suffix = 2
+        while (DossierNamingRules.canonicalDossierLabelKey("$baseName ($suffix)") in usedKeys) {
+          suffix++
+        }
+        candidateName = "$baseName ($suffix)"
+        candidateKey = DossierNamingRules.canonicalDossierLabelKey(candidateName)
+      }
+      usedKeys.add(candidateKey)
+      result.add(item.copy(dossier = item.dossier.copy(name = candidateName)))
+    }
+    return result
+  }
+
+  private fun deriveDisambiguatorTerm(
+    docIds: List<DocumentId>,
+    baseTokens: Set<String>,
+    docsById: Map<DocumentId, IndexedDocument>,
+    chunkTextsByDoc: Map<DocumentId, List<String>>,
+    corpusDf: Map<String, Int>,
+    totalDocs: Int,
+  ): String? {
+    val clusterTf = HashMap<String, Double>()
+    for (id in docIds) {
+      val doc = docsById[id] ?: continue
+      for ((token, tf) in extractWeightedTerms(doc, chunkTextsByDoc[id].orEmpty(), titleWeight = 3.0)) {
+        if (token !in baseTokens && !DossierNamingRules.isGenericDossierLabel(token)) {
+          clusterTf[token] = (clusterTf[token] ?: 0.0) + tf
+        }
+      }
+    }
+    return clusterTf.entries
+      .maxWithOrNull(
+        compareBy<Map.Entry<String, Double>> { (token, tf) ->
+          val df = corpusDf[token] ?: 0
+          tf * ln(1.0 + totalDocs.toDouble() / (1.0 + df))
+        }.thenByDescending { it.key },
+      )
+      ?.key
+      ?.let(::formatLabelToken)
   }
 
   private fun computeAutoDossierScore(
@@ -823,11 +1024,17 @@ internal class EmbeddingDossierClusterer(
       .trim('_')
       .ifEmpty { "dossier" }
 
-  private data class CandidateCluster(val docIds: List<DocumentId>, val centroid: FloatArray?, val cohesion: Float)
+  internal data class CandidateCluster(
+    val docIds: List<DocumentId>,
+    val centroid: FloatArray?,
+    val cohesion: Float,
+    val sparseCentroid: Map<String, Float>? = null,
+  )
 
   private data class ResolvedAutoDossier(
     val dossier: Dossier,
     val centroid: FloatArray?,
+    val sparseCentroid: Map<String, Float>?,
     val cohesion: Float,
     val score: Double,
   )

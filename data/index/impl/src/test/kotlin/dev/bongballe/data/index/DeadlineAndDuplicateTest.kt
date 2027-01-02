@@ -651,6 +651,81 @@ class DeadlineAndDuplicateTest {
     assertThat(noFallback.title).isEqualTo("Payment due")
   }
 
+  @Test
+  fun deadlineExtractor_supportsMultilineCjkAndYmdDates() {
+    val today = java.time.LocalDate.of(2026, 10, 1)
+    val nowMillis = today.atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli()
+    val extractor = DeadlineExtractor(
+      localeProvider = { java.util.Locale.JAPAN },
+      zoneIdProvider = { java.time.ZoneOffset.UTC },
+    )
+
+    val multiline = extractor.extract(
+      documentId = DocumentId("Documents/multiline.txt"),
+      displayName = "multiline.txt",
+      pages = listOf(
+        DocumentPage(1, "Payment due:\n2027-04-15\nIssue date:\n2027-05-01"),
+      ),
+      nowEpochMillis = nowMillis,
+    )
+    assertThat(multiline.map { it.dueDateIso }).containsExactly("2027-04-15")
+
+    val cjkAndYmd = extractor.extract(
+      documentId = DocumentId("Documents/cjk_notice.txt"),
+      displayName = "cjk_notice.txt",
+      pages = listOf(
+        DocumentPage(
+          1,
+          "支払期限2027年3月15日。請求日2026年10月1日。截止2027/04/20；마감 2027.05.30。",
+        ),
+      ),
+      nowEpochMillis = nowMillis,
+    )
+    assertThat(cjkAndYmd.map { it.dueDateIso }).containsExactly("2027-03-15", "2027-04-20", "2027-05-30")
+  }
+
+  @Test
+  fun duplicateDetector_handlesMultiSeedVersionChainsAndMihDHashBands() {
+    val vecA = VectorMath.l2Normalize(FloatArray(256) { if (it == 0) 1f else 0f })
+    val vecB = VectorMath.l2Normalize(FloatArray(256) { if (it == 1) 1f else 0f })
+    val a1 = IndexedDocument(meta("Documents/report.pdf", sha256 = "a1", modified = 1_000L), documentVector = vecA)
+    val a2 = IndexedDocument(meta("Download/report (1).pdf", sha256 = "a2", modified = 2_000L), documentVector = vecA)
+    val b1 = IndexedDocument(meta("Work/report_v1.pdf", sha256 = "b1", modified = 3_000L), documentVector = vecB)
+    val b2 = IndexedDocument(meta("Archive/report_v2.pdf", sha256 = "b2", modified = 4_000L), documentVector = vecB)
+    val n1 = IndexedDocument(meta("Notes/report_draft.pdf", sha256 = "n1", modified = 5_000L), documentVector = null)
+    val n2 = IndexedDocument(meta("Notes/report_final.pdf", sha256 = "n2", modified = 6_000L), documentVector = null)
+
+    val chainGroups = duplicateDetector.detect(listOf(a1, a2, b1, b2, n1, n2))
+    assertThat(chainGroups).hasSize(3)
+    assertThat(chainGroups.map { it.members.map { m -> m.id.relativePath }.toSet() }).containsExactly(
+      setOf("Documents/report.pdf", "Download/report (1).pdf"),
+      setOf("Work/report_v1.pdf", "Archive/report_v2.pdf"),
+      setOf("Notes/report_draft.pdf", "Notes/report_final.pdf"),
+    )
+
+    // Flip 8 bits spread across 8 distinct bands so only the 9th band matches (pigeonhole proof).
+    val baseHash = 0L
+    val spread8Bits = (1L shl 0) or (1L shl 7) or (1L shl 14) or (1L shl 21) or
+      (1L shl 28) or (1L shl 35) or (1L shl 42) or (1L shl 49)
+    val far9Bits = spread8Bits or (1L shl 56)
+    val img1 = IndexedDocument(
+      metadata = imageMeta("DCIM/img1.jpg", "ih1", 1_000L, dHash = baseHash, widthPx = 1000, heightPx = 1000),
+      documentVector = null,
+    )
+    val img2 = IndexedDocument(
+      metadata = imageMeta("DCIM/img2.jpg", "ih2", 900L, dHash = spread8Bits, widthPx = 900, heightPx = 900),
+      documentVector = null,
+    )
+    val img3 = IndexedDocument(
+      metadata = imageMeta("DCIM/img3.jpg", "ih3", 800L, dHash = far9Bits, widthPx = 800, heightPx = 800),
+      documentVector = null,
+    )
+    val dhashGroups = duplicateDetector.detect(listOf(img1, img2, img3))
+    assertThat(dhashGroups).hasSize(1)
+    assertThat(dhashGroups.single().members.map { it.id.relativePath })
+      .containsExactly("DCIM/img1.jpg", "DCIM/img2.jpg")
+  }
+
   private fun meta(
     relativePath: String,
     sha256: String,

@@ -87,18 +87,6 @@ class DefaultDocumentAskRepository(
         "Ask started: scopedToDossier=${dossierId != null}, maxContextChunks=$maxContextChunks"
       }
 
-      val availability = llmEngine.checkAvailability()
-      if (availability !is LlmAvailability.Ready) {
-        val reason = availability.toReasonString()
-        logcat(LogPriority.WARN, tag = LOG_TAG) { "Ask skipped because LLM unavailable: $reason" }
-        return@withContext AskAnswer(
-          answer = reason,
-          citations = emptyList(),
-          isGrounded = false,
-          errorReason = reason,
-        )
-      }
-
       val hits = retrieveContextHits(trimmed, dossierId, maxContextChunks)
       if (hits.isEmpty()) {
         logcat(LogPriority.INFO, tag = LOG_TAG) { "Ask found 0 matching local documents" }
@@ -196,19 +184,6 @@ class DefaultDocumentAskRepository(
     withContext(ioContext) {
       val startMark = TimeSource.Monotonic.markNow()
       logcat(LogPriority.INFO, tag = LOG_TAG) { "Version comparison started" }
-      val availability = llmEngine.checkAvailability()
-      if (availability !is LlmAvailability.Ready) {
-        val reason = availability.toReasonString()
-        logcat(LogPriority.WARN, tag = LOG_TAG) { "Version comparison skipped because LLM unavailable: $reason" }
-        return@withContext DocumentComparison(
-          previousDocumentId = previousId,
-          latestDocumentId = latestId,
-          summary = reason,
-          keyChanges = emptyList(),
-          citations = emptyList(),
-          errorReason = reason,
-        )
-      }
 
       val (prevText, latestText) = try {
         extractBoundedDocumentText(previousId) to extractBoundedDocumentText(latestId)
@@ -320,7 +295,6 @@ class DefaultDocumentAskRepository(
       if (documentTitles.isEmpty()) return@withContext null
       val meaningfulTitles = documentTitles.filter { !DossierNamingRules.isOpaqueFilename(it) }
       if (meaningfulTitles.isEmpty() && excerpts.isEmpty()) return@withContext null
-      if (llmEngine.checkAvailability() !is LlmAvailability.Ready) return@withContext null
 
       val prompt = buildString {
         appendLine("Suggest a specific 1 to 3 word topic, entity, or event name for these related documents.")
@@ -493,10 +467,6 @@ class DefaultDocumentAskRepository(
       appendLine("## [2] Latest ($latestName)")
       appendLine(latestText.take(MAX_COMPARE_DOC_CHARS))
     }.take(MAX_PROMPT_CHARS)
-
-  internal fun parseAskUiResponse(rawOutput: String): AskUiResponse =
-    parseAskUiResponseOrNull(rawOutput)
-      ?: AskUiResponse(answer = UNREADABLE_ANSWER_FALLBACK, cards = emptyList())
 
   internal fun parseAskUiResponseOrNull(rawOutput: String): AskUiResponse? {
     val unfenced = stripMarkdownFence(rawOutput)
@@ -773,15 +743,6 @@ class DefaultDocumentAskRepository(
       }
     }
   }
-
-  private fun LlmAvailability.toReasonString(): String =
-    when (this) {
-      is LlmAvailability.Ready -> "Ready"
-      LlmAvailability.Downloadable -> "Gemini Nano is ready to set up in Settings."
-      LlmAvailability.Downloading -> "Gemini Nano is preparing on your device."
-      is LlmAvailability.Unavailable -> reason
-      is LlmAvailability.Error -> reason
-    }
 
   @Serializable
   private data class FallbackAskResponseDto(
