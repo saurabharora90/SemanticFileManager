@@ -19,7 +19,7 @@ Prefer Google's `android` CLI for these; the `android-cli` skill covers installi
 
 ## Architecture and Module Layering
 
-Read [docs/README.md](docs/README.md) for full product, design, and technical context (`PRODUCT.md`, `DESIGN.md`, `TECH.md`, `RECIPES.md`), and [docs/REVIEW_GUIDELINES.md](docs/REVIEW_GUIDELINES.md) when reviewing pull requests.
+Read [docs/README.md](docs/README.md) for full product, design, and technical context (`PRODUCT.md`, `DESIGN.md`, `TECH.md`, `RECIPES.md`), and [docs/REVIEW_GUIDELINES.md](docs/REVIEW_GUIDELINES.md) when reviewing pull requests. Use [codebase-audit-and-hardening](.agents/skills/codebase-audit-and-hardening/SKILL.md) for codebase audits, multi-module hardening, root-cause redesigns, and blind independent review loops.
 
 ### Non-Negotiable Constraints
 
@@ -58,6 +58,7 @@ Module names will evolve as the project grows. Follow these layer responsibiliti
 - **Co-located evals:** Keep module-specific evals and their checked-in fixtures inside the owning module's `src/test/` so tests can access `internal` code directly. Only introduce a `:libs:testing:*` module when multiple modules genuinely share test helpers.
 - **Fakes only, no mocks:** Never use mocking libraries. Use real implementations (e.g., real in-memory/temp-dir DB in JVM tests) and deterministic fakes at ML or platform boundaries.
 - **Functional tests only:** Every test must verify real functional behavior or invariants that matter to the app. Do not write tautological, wiring-only, or inventory tests (such as asserting that a hardcoded list of models all expose a serializer) that break or require maintenance every time a class is added without catching real bugs.
+- **Keep tests lean and properly scoped:** Share cross-module deterministic fakes in a dedicated test-fakes module, name pure Roborazzi tests `*ScreenshotTest`, avoid redundant unit tests that duplicate flows already verified by screenshot tests, and prefer the pure JVM test runner over Robolectric when a domain class or ViewModel has no Android framework dependency.
 
 ## Pull Requests
 
@@ -139,6 +140,12 @@ Use `dev.bongballe.libs.base.annotation.WithDispatcherType` annotation with
   `CoroutineScope`s in repositories when a `suspend` function already gives the caller lifecycle
   and cancellation ownership, and avoid eagerly spawning background threads or executors for
   optional features that may never run.
+- **Prefer platform primitives and shared lifecycle holders:** Favor structured `withContext(...)`,
+  WorkManager's native `Result.retry()` plus `ExistingWorkPolicy.KEEP` delayed queues, and already
+  thread-safe primitives (`LruCache`) over detached write channels, custom retry chains, or
+  duplicated per-backend client lifecycle and eviction code (extract one shared holder in
+  `:libs:base` instead). When a component needs repeated edge-case patches, redesign its ownership
+  and data flow from first principles.
 
 Example:
 
@@ -158,6 +165,7 @@ class MyRepository(
 ## ViewModels and UI State
 
 - **Single `StateFlow` per `ViewModel`:** Every `ViewModel` must expose only one `StateFlow` (a single immutable `*UiState`) for Compose to subscribe to (via `collectAsStateWithLifecycle()`), never multiple `StateFlow`s or `Flow`s that UI composables collect separately. Combine upstream repository flows inside the `ViewModel` into that single state flow.
+- **Single internal state owner:** Inside complex `ViewModel`s, prefer one internal `MutableStateFlow` (holding user state, loaded data, and projections) that synchronously derives the public `UiState`, plus structured `collectLatest` loader loops, over split mutable flows, `@Volatile` projection shadows, and manual `var *Job: Job?` cancellation fields.
 
 ## Shared UI Components (`:libs:design`)
 
