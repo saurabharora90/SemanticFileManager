@@ -47,6 +47,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -73,14 +74,13 @@ import androidx.navigation3.ui.NavDisplay
 import dev.bongballe.libs.design.SfmCommandBar
 import dev.bongballe.libs.design.SfmCommandBarDefaults
 import dev.bongballe.libs.design.SfmNestedScaffold
-import dev.bongballe.libs.design.SfmTopBar
-import dev.bongballe.libs.design.SfmTopBarDefaults
 import dev.bongballe.libs.design.rememberLazyAnimatedColor
 import dev.bongballe.semanticfilemanager.R
 import dev.bongballe.semanticfilemanager.navigation.AppNavigationState
 import dev.bongballe.semanticfilemanager.navigation.AppRoute
 import dev.bongballe.semanticfilemanager.navigation.TopLevelTab
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.filter
 
 private class DockResetKeyHolder(
   var selectedTab: TopLevelTab,
@@ -132,9 +132,11 @@ fun AppShell(
     }
   }
   val latestOnDismissSearchCallout by rememberUpdatedState(onDismissSearchCallout)
-  LaunchedEffect(dockScrollState.isCollapsed, showSearchCallout) {
-    if (dockScrollState.isCollapsed && showSearchCallout) {
-      latestOnDismissSearchCallout()
+  LaunchedEffect(dockScrollState, showSearchCallout) {
+    if (showSearchCallout) {
+      snapshotFlow { dockScrollState.isCollapsed }
+        .filter { it }
+        .collect { latestOnDismissSearchCallout() }
     }
   }
 
@@ -520,10 +522,7 @@ fun AppBottomBar(
             targetValue = if (isSelected) colors.secondaryContainer else Color.Transparent,
             animationSpec = motion.fastEffectsSpec(),
           )
-          val contentColor = rememberLazyAnimatedColor(
-            targetValue = if (isSelected) colors.onSecondaryContainer else colors.onSurfaceVariant,
-            animationSpec = motion.fastEffectsSpec(),
-          )
+          val contentColor = if (isSelected) colors.onSecondaryContainer else colors.onSurfaceVariant
           val interactionModifier = if (collapsed) {
             Modifier.clickable(
               onClickLabel = "Expand navigation",
@@ -537,7 +536,7 @@ fun AppBottomBar(
               role = Role.Tab,
             )
           }
-          CompositionLocalProvider(LocalContentColor provides contentColor.value) {
+          CompositionLocalProvider(LocalContentColor provides contentColor) {
             Row(
               modifier = Modifier
                 .fillMaxHeight()
@@ -605,21 +604,4 @@ fun AppBottomBar(
       }
     }
   }
-}
-
-@Composable
-internal fun TopLevelHeader(
-  title: String,
-  onOpenSettings: () -> Unit,
-  modifier: Modifier = Modifier,
-) {
-  SfmTopBar(
-    modifier = modifier,
-    title = { SfmTopBarDefaults.Title(title) },
-    actions = {
-      SfmTopBarDefaults.ActionPill {
-        SfmTopBarDefaults.SettingsButton(onClick = onOpenSettings)
-      }
-    },
-  )
 }

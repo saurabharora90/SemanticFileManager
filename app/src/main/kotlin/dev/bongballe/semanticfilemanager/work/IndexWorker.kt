@@ -36,6 +36,8 @@ import logcat.logcat
  * promotes itself lazily to a `dataSync` foreground service only when there is work to index, and
  * re-arms or ensures the MediaStore content observer on completion.
  */
+data class QuotaRetryRequest(val syncMode: IndexSyncMode, val delayMillis: Long, val notifyOnComplete: Boolean)
+
 class IndexWorker(
   appContext: Context,
   workerParams: WorkerParameters,
@@ -48,6 +50,7 @@ class IndexWorker(
   private val permissionChecker: () -> Boolean = { Environment.isExternalStorageManager() },
   private val clockMillis: () -> Long = { System.currentTimeMillis() },
   private val isAppInForeground: () -> Boolean = { false },
+  private val onScheduleQuotaRetry: (suspend (QuotaRetryRequest) -> Unit)? = null,
 ) : CoroutineWorker(appContext, workerParams) {
 
   override suspend fun doWork(): Result {
@@ -62,6 +65,8 @@ class IndexWorker(
     val shouldRescheduleObserver = inputData.getBoolean(INPUT_RESCHEDULE_OBSERVER, false)
     val shouldEnsureObserver = inputData.getBoolean(INPUT_ENSURE_OBSERVER, false)
     val notifyOnComplete = inputData.getBoolean(INPUT_NOTIFY_ON_COMPLETE, false)
+    val requireChargingIdle = inputData.getBoolean(INPUT_REQUIRE_CHARGING_IDLE, false)
+    val isQuotaRetry = inputData.getBoolean(INPUT_IS_QUOTA_RETRY, false)
     val syncMode = inputData.getString(INPUT_SYNC_MODE)
       ?.let { raw -> IndexSyncMode.entries.firstOrNull { it.name == raw } }
       ?: IndexSyncMode.IMMEDIATE
@@ -131,6 +136,23 @@ class IndexWorker(
       logcat(LogPriority.INFO) { "IndexWorker cancelled: id=$id" }
       throw ce
     } catch (e: EmbeddingQuotaExceededException) {
+      val scheduler = onScheduleQuotaRetry
+      if (!isStopped && !requireChargingIdle && !isQuotaRetry && e.retryDelayMillis > 0L && scheduler != null) {
+        logcat(LogPriority.WARN) {
+          "IndexWorker scheduling delayed quota retry: retryDelayMs=${e.retryDelayMillis}"
+        }
+        scheduler(
+          QuotaRetryRequest(
+            syncMode = syncMode,
+            delayMillis = e.retryDelayMillis,
+            notifyOnComplete = notifyOnComplete,
+          ),
+        )
+        if (shouldRescheduleObserver) {
+          onRescheduleObserver()
+        }
+        return Result.success()
+      }
       logcat(LogPriority.WARN) {
         "IndexWorker retrying after embedding quota exceeded: retryDelayMs=${e.retryDelayMillis}"
       }
@@ -193,6 +215,9 @@ class IndexWorker(
     // Allowed when foreground service start is restricted by OS background launch rules.
     logcat(LogPriority.WARN) { "Foreground service promotion unavailable: ${e.asLog()}" }
     false
+  } catch (e: SecurityException) {
+    logcat(LogPriority.WARN) { "Foreground service promotion denied: ${e.asLog()}" }
+    false
   }
 
   private fun ensureNotificationChannel() {
@@ -240,6 +265,8 @@ class IndexWorker(
     const val INPUT_RESCHEDULE_OBSERVER = "reschedule_observer"
     const val INPUT_ENSURE_OBSERVER = "ensure_observer"
     const val INPUT_NOTIFY_ON_COMPLETE = "notify_on_complete"
+    const val INPUT_REQUIRE_CHARGING_IDLE = "require_charging_idle"
+    const val INPUT_IS_QUOTA_RETRY = "is_quota_retry"
     const val INPUT_SYNC_MODE = "sync_mode"
     const val NOTIFICATION_CHANNEL_ID = "semantic_index_sync"
     private const val NOTIFICATION_ID = 1001

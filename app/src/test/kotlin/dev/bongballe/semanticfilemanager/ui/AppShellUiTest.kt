@@ -36,11 +36,12 @@ import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
 import dev.bongballe.libs.design.SfmNestedScaffold
+import dev.bongballe.libs.design.SfmTopBar
+import dev.bongballe.libs.design.SfmTopBarDefaults
 import dev.bongballe.libs.screenshot.setContentWithTheme
 import dev.bongballe.semanticfilemanager.navigation.TopLevelTab
 import dev.bongballe.semanticfilemanager.navigation.rememberAppNavigationState
 import dev.bongballe.semanticfilemanager.ui.shell.AppShell
-import dev.bongballe.semanticfilemanager.ui.shell.TopLevelHeader
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -66,20 +67,41 @@ class AppShellUiTest {
         nowContent = { onOpenSettings, nowModifier ->
           SfmNestedScaffold(modifier = nowModifier) { innerPadding ->
             Column(modifier = Modifier.padding(innerPadding)) {
-              TopLevelHeader(title = "Now", onOpenSettings = onOpenSettings)
+              SfmTopBar(
+                title = { SfmTopBarDefaults.Title("Now") },
+                actions = {
+                  SfmTopBarDefaults.ActionPill {
+                    SfmTopBarDefaults.SettingsButton(onClick = onOpenSettings)
+                  }
+                },
+              )
               Text("Now Content Stub")
             }
           }
         },
         filesContent = { innerPadding, onOpenSettings, filesModifier ->
           Column(modifier = filesModifier.padding(innerPadding)) {
-            TopLevelHeader(title = "Files", onOpenSettings = onOpenSettings)
+            SfmTopBar(
+              title = { SfmTopBarDefaults.Title("Files") },
+              actions = {
+                SfmTopBarDefaults.ActionPill {
+                  SfmTopBarDefaults.SettingsButton(onClick = onOpenSettings)
+                }
+              },
+            )
             Text("Files Content Stub")
           }
         },
         settingsContent = { onBack, settingsModifier ->
           Column(modifier = settingsModifier) {
-            TopLevelHeader(title = "Settings Stub", onOpenSettings = onBack)
+            SfmTopBar(
+              title = { SfmTopBarDefaults.Title("Settings Stub") },
+              actions = {
+                SfmTopBarDefaults.ActionPill {
+                  SfmTopBarDefaults.SettingsButton(onClick = onBack)
+                }
+              },
+            )
           }
         },
       )

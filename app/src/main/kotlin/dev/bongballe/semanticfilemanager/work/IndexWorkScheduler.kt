@@ -112,6 +112,7 @@ class IndexWorkScheduler(
       Data.Builder()
         .putBoolean(IndexWorker.INPUT_RESCHEDULE_OBSERVER, false)
         .putBoolean(IndexWorker.INPUT_ENSURE_OBSERVER, true)
+        .putBoolean(IndexWorker.INPUT_REQUIRE_CHARGING_IDLE, true)
         .putString(IndexWorker.INPUT_SYNC_MODE, IndexSyncMode.FULL.name)
         .build()
 
@@ -150,6 +151,36 @@ class IndexWorkScheduler(
    */
   internal suspend fun rescheduleMediaStoreObserverNow() = withContext(ioContext) {
     enqueueRescheduleMediaStoreObserver()
+  }
+
+  internal fun buildQuotaRetryInputData(request: QuotaRetryRequest): Data =
+    Data.Builder()
+      .putBoolean(IndexWorker.INPUT_IS_QUOTA_RETRY, true)
+      .putBoolean(IndexWorker.INPUT_NOTIFY_ON_COMPLETE, request.notifyOnComplete)
+      .putString(IndexWorker.INPUT_SYNC_MODE, request.syncMode.name)
+      .build()
+
+  internal suspend fun scheduleQuotaRetryNow(request: QuotaRetryRequest) = withContext(ioContext) {
+    val uniqueName = if (request.syncMode == IndexSyncMode.FULL) {
+      UNIQUE_QUOTA_RETRY_FULL
+    } else {
+      UNIQUE_QUOTA_RETRY
+    }
+    val clampedDelayMillis = request.delayMillis.coerceAtLeast(MIN_QUOTA_RETRY_DELAY_MS)
+    val workRequest =
+      OneTimeWorkRequestBuilder<IndexWorker>()
+        .setInitialDelay(clampedDelayMillis, TimeUnit.MILLISECONDS)
+        .setInputData(buildQuotaRetryInputData(request))
+        .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, BACKOFF_DELAY_MINUTES, TimeUnit.MINUTES)
+        .build()
+
+    logcat(LogPriority.DEBUG) {
+      "Scheduling quota retry sync: unique=$uniqueName, mode=${request.syncMode}, delayMs=$clampedDelayMillis"
+    }
+    WorkManager.getInstance(context)
+      .enqueueUniqueWork(uniqueName, ExistingWorkPolicy.KEEP, workRequest)
+      .result
+      .get()
   }
 
   private fun enqueueEnsureMediaStoreObserver() {
@@ -194,8 +225,11 @@ class IndexWorkScheduler(
     const val UNIQUE_MANUAL_FULL_SYNC = "semantic_index_manual_full_sync"
     const val UNIQUE_PERIODIC_SYNC = "semantic_index_periodic_sync"
     const val UNIQUE_MEDIA_OBSERVER = "semantic_index_media_observer"
+    const val UNIQUE_QUOTA_RETRY = "semantic_index_quota_retry"
+    const val UNIQUE_QUOTA_RETRY_FULL = "semantic_index_quota_retry_full"
     private const val PERIODIC_INTERVAL_HOURS = 12L
     private const val BACKOFF_DELAY_MINUTES = 15L
+    private const val MIN_QUOTA_RETRY_DELAY_MS = 1_000L
     private const val OBSERVER_UPDATE_DELAY_SECONDS = 5L
     private const val OBSERVER_MAX_DELAY_SECONDS = 30L
   }

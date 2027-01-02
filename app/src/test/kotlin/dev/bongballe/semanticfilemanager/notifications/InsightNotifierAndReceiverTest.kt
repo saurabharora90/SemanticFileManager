@@ -6,14 +6,8 @@ import android.content.BroadcastReceiver
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
-import android.os.Looper
 import android.provider.CalendarContract
 import com.google.common.truth.Truth.assertThat
-import dev.bongballe.data.index.DossierLabelContext
-import dev.bongballe.data.index.DossierRepository
-import dev.bongballe.data.index.InsightRepository
-import dev.bongballe.data.index.SearchRepository
-import dev.bongballe.data.preferences.UserPreferencesRepository
 import dev.bongballe.libs.base.buildAddToCalendarIntent
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
@@ -25,8 +19,6 @@ import dev.bongballe.libs.model.Insight
 import dev.bongballe.libs.model.InsightId
 import dev.bongballe.libs.model.InsightStatus
 import dev.bongballe.libs.model.SearchDiscoverySnapshot
-import dev.bongballe.libs.model.SearchHit
-import dev.bongballe.libs.model.UserPreferences
 import dev.bongballe.semanticfilemanager.SemanticFileManagerApp
 import java.time.LocalDate
 import java.time.ZoneId
@@ -38,11 +30,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -55,6 +45,10 @@ import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowBroadcastPendingResult
 import org.robolectric.shadows.ShadowBroadcastReceiver
 import org.robolectric.util.ReflectionHelpers
+import dev.bongballe.data.testing.fakes.FakeDossierRepository as BaseFakeDossierRepository
+import dev.bongballe.data.testing.fakes.FakeInsightRepository as BaseFakeInsightRepository
+import dev.bongballe.data.testing.fakes.FakeSearchRepository as BaseFakeSearchRepository
+import dev.bongballe.data.testing.fakes.FakeUserPreferencesRepository as BaseFakeUserPreferencesRepository
 
 @RunWith(RobolectricTestRunner::class)
 @Config(application = SemanticFileManagerApp::class)
@@ -414,121 +408,86 @@ class InsightNotifierAndReceiverTest {
 
     handler.handleSwipeDismiss(listOf(idA, idB)) { completed = true }
     assertThat(completed).isTrue()
-    assertThat(insightRepo.statusUpdates).containsEntry(idA, InsightStatus.DISMISSED)
-    assertThat(insightRepo.statusUpdates).containsEntry(idB, InsightStatus.DISMISSED)
+    assertThat(insightRepo.statusUpdatesMap).containsEntry(idA, InsightStatus.DISMISSED)
+    assertThat(insightRepo.statusUpdatesMap).containsEntry(idB, InsightStatus.DISMISSED)
 
     handler.markDone(idC)
-    assertThat(insightRepo.statusUpdates).containsEntry(idC, InsightStatus.DONE)
+    assertThat(insightRepo.statusUpdatesMap).containsEntry(idC, InsightStatus.DONE)
 
-    val dismissIntent = InsightDeepLinkCodec.createDismissBroadcastIntent(app, listOf(idA))
-    assertThat(InsightDeepLinkCodec.parseDismissInsightIds(dismissIntent)).containsExactly(idA)
-    assertThat(InsightDeepLinkCodec.parseDismissInsightIds(Intent("other.action"))).isEmpty()
-
-    val receiver = InsightDismissReceiver()
+    val dismissId = InsightId("deadline:rx")
+    val receiverDismissIntent = InsightDeepLinkCodec.createDismissBroadcastIntent(app, listOf(dismissId))
+    val receiver = InsightDismissReceiver { handler }
     receiver.onReceive(app, Intent("other.action"))
     assertThat(Shadow.extract<ShadowBroadcastReceiver>(receiver).wentAsync()).isFalse()
+    assertThat(insightRepo.statusUpdatesMap).doesNotContainKey(dismissId)
 
-    val pendingResult = ReflectionHelpers.callStaticMethod<BroadcastReceiver.PendingResult>(
-      ShadowBroadcastPendingResult::class.java,
-      "create",
-      ReflectionHelpers.ClassParameter.from(Int::class.javaPrimitiveType, 0),
-      ReflectionHelpers.ClassParameter.from(String::class.java, null),
-      ReflectionHelpers.ClassParameter.from(Bundle::class.java, null),
-      ReflectionHelpers.ClassParameter.from(Boolean::class.javaPrimitiveType, false),
-    )
+    val pendingResult = createPendingResult()
     val shadowPendingResult = Shadow.extract<ShadowBroadcastPendingResult>(pendingResult)
+    attachPendingResult(receiver, pendingResult)
+    receiver.onReceive(app, receiverDismissIntent)
+    assertThat(Shadow.extract<ShadowBroadcastReceiver>(receiver).wentAsync()).isTrue()
+    assertThat(shadowPendingResult.future.isDone).isTrue()
+    assertThat(insightRepo.statusUpdatesMap).containsEntry(dismissId, InsightStatus.DISMISSED)
+
+    val nullHandlerReceiver = InsightDismissReceiver { null }
+    val nullPendingResult = createPendingResult()
+    val nullShadowPendingResult = Shadow.extract<ShadowBroadcastPendingResult>(nullPendingResult)
+    attachPendingResult(nullHandlerReceiver, nullPendingResult)
+    nullHandlerReceiver.onReceive(app, receiverDismissIntent)
+    assertThat(Shadow.extract<ShadowBroadcastReceiver>(nullHandlerReceiver).wentAsync()).isTrue()
+    assertThat(nullShadowPendingResult.future.isDone).isTrue()
+  }
+
+  private fun createPendingResult(): BroadcastReceiver.PendingResult = ReflectionHelpers.callStaticMethod(
+    ShadowBroadcastPendingResult::class.java,
+    "create",
+    ReflectionHelpers.ClassParameter.from(Int::class.javaPrimitiveType, 0),
+    ReflectionHelpers.ClassParameter.from(String::class.java, null),
+    ReflectionHelpers.ClassParameter.from(Bundle::class.java, null),
+    ReflectionHelpers.ClassParameter.from(Boolean::class.javaPrimitiveType, false),
+  )
+
+  private fun attachPendingResult(
+    receiver: BroadcastReceiver,
+    pendingResult: BroadcastReceiver.PendingResult,
+  ) {
     ReflectionHelpers.callInstanceMethod<Unit>(
       receiver,
       "setPendingResult",
       ReflectionHelpers.ClassParameter.from(BroadcastReceiver.PendingResult::class.java, pendingResult),
     )
-    receiver.onReceive(app, dismissIntent)
-    assertThat(Shadow.extract<ShadowBroadcastReceiver>(receiver).wentAsync()).isTrue()
-
-    runBlocking {
-      withTimeout(5_000L) {
-        while (!shadowPendingResult.future.isDone) {
-          shadowOf(Looper.getMainLooper()).idle()
-          delay(10L)
-        }
-      }
-    }
-    assertThat(shadowPendingResult.future.isDone).isTrue()
   }
 
-  private class FakeInsightRepository : InsightRepository {
-    val insightsFlow = MutableStateFlow<List<Insight>>(emptyList())
-    val statusUpdates = mutableMapOf<InsightId, InsightStatus>()
+  private class FakeInsightRepository : BaseFakeInsightRepository() {
+    val insightsFlow: MutableStateFlow<List<Insight>>
+      get() = insights
+    val statusUpdatesMap = mutableMapOf<InsightId, InsightStatus>()
     val notifiedTimestamps = mutableMapOf<InsightId, Long>()
 
     override fun observeInsights(includeDismissed: Boolean): Flow<List<Insight>> = insightsFlow
 
     override suspend fun updateStatus(id: InsightId, status: InsightStatus) {
-      statusUpdates[id] = status
+      statusUpdatesMap[id] = status
+      super.updateStatus(id, status)
     }
 
     override suspend fun markNotified(id: InsightId, notifiedAtEpochMillis: Long) {
       notifiedTimestamps[id] = notifiedAtEpochMillis
+      super.markNotified(id, notifiedAtEpochMillis)
     }
   }
 
-  private class FakeDossierRepository : DossierRepository {
-    val dossiersFlow = MutableStateFlow<List<Dossier>>(emptyList())
-    override fun observeDossiers(): Flow<List<Dossier>> = dossiersFlow
-    override suspend fun renameDossier(id: String, newName: String) = Unit
-    override suspend fun setPinned(id: String, pinned: Boolean) = Unit
-    override suspend fun mergeDossiers(sourceIds: List<String>, targetName: String): Dossier = error("Unused")
-    override suspend fun createDossier(name: String, documentIds: List<DocumentId>): Dossier = error("Unused")
-    override suspend fun addDocumentToDossier(dossierId: String, documentId: DocumentId) = Unit
-    override suspend fun removeDocumentFromDossier(dossierId: String, documentId: DocumentId) = Unit
-    override suspend fun getLabelContext(
-      documentIds: List<DocumentId>,
-      maxDocs: Int,
-      maxCharsPerDoc: Int,
-    ): DossierLabelContext = DossierLabelContext(emptyList(), emptyList())
-    override suspend fun applyEnrichedLabel(id: String, suggestedName: String): Boolean = false
-    override suspend fun markEnrichmentAttempted(id: String) = Unit
+  private class FakeDossierRepository : BaseFakeDossierRepository() {
+    val dossiersFlow: MutableStateFlow<List<Dossier>>
+      get() = dossiers
   }
 
-  private class FakeUserPreferencesRepository : UserPreferencesRepository {
-    private val state = MutableStateFlow(UserPreferences())
-    override val preferences: Flow<UserPreferences> = state
-    override suspend fun getPreferences(): UserPreferences = state.value
-    override suspend fun addExcludedDir(relativeDir: String) = Unit
-    override suspend fun removeExcludedDir(relativeDir: String) = Unit
-    override suspend fun setOcrEnabled(enabled: Boolean) = Unit
-    override suspend fun setSmartDossierLabelsEnabled(enabled: Boolean) = Unit
-    override suspend fun setDeadlineRemindersEnabled(enabled: Boolean) = Unit
-    override suspend fun setDuplicateAlertsEnabled(enabled: Boolean) = Unit
-    override suspend fun setWeeklyStorageDigestEnabled(enabled: Boolean) = Unit
-    override suspend fun setOnboardingCompleted(completed: Boolean) = Unit
-    override suspend fun setLastStorageDigestNotifiedEpochMillis(epochMillis: Long) {
-      state.value = state.value.copy(lastStorageDigestNotifiedEpochMillis = epochMillis)
-    }
-    override suspend fun setHasCompletedFirstSearch(completed: Boolean) {
-      state.value = state.value.copy(hasCompletedFirstSearch = completed)
-    }
-    override suspend fun setSearchNudgeDismissed(dismissed: Boolean) {
-      state.value = state.value.copy(searchNudgeDismissed = dismissed)
-    }
-  }
+  private class FakeUserPreferencesRepository : BaseFakeUserPreferencesRepository()
 
-  private class FakeSearchRepository : SearchRepository {
-    val discoveryFlow = MutableStateFlow(SearchDiscoverySnapshot())
+  private class FakeSearchRepository : BaseFakeSearchRepository() {
+    val discoveryFlow: MutableStateFlow<SearchDiscoverySnapshot>
+      get() = discovery
     val observedMaxSuggestions = mutableListOf<Int>()
-
-    override suspend fun instantSearch(
-      query: String,
-      limit: Int,
-      dossierId: String?,
-    ): List<DocumentMetadata> = emptyList()
-
-    override suspend fun search(
-      query: String,
-      limit: Int,
-      minScore: Float,
-      dossierId: String?,
-    ): List<SearchHit> = emptyList()
 
     override fun observeSearchDiscovery(maxSuggestions: Int): Flow<SearchDiscoverySnapshot> {
       observedMaxSuggestions.add(maxSuggestions)

@@ -20,34 +20,28 @@ import com.google.common.util.concurrent.Futures
 import dev.bongballe.data.embedding.EmbedderTransientException
 import dev.bongballe.data.embedding.EmbeddingQuotaExceededException
 import dev.bongballe.data.files.FileStorageRepository
-import dev.bongballe.data.files.ImageFingerprint
 import dev.bongballe.data.index.DocumentIndexer
 import dev.bongballe.data.index.DossierLabelContext
-import dev.bongballe.data.index.DossierRepository
-import dev.bongballe.data.llm.DocumentAskRepository
 import dev.bongballe.data.llm.LlmBackgroundBlockedException
 import dev.bongballe.data.llm.LlmQuotaExceededException
 import dev.bongballe.data.preferences.UserPreferencesRepository
-import dev.bongballe.libs.base.ActivityLifecycleEvent
-import dev.bongballe.libs.base.AppLifecycleMonitor
+import dev.bongballe.data.testing.fakes.FakeAppLifecycleMonitor
+import dev.bongballe.data.testing.fakes.FakeUserPreferencesRepository
 import dev.bongballe.libs.base.AppLifecycleState
-import dev.bongballe.libs.model.AskAnswer
-import dev.bongballe.libs.model.DocumentComparison
 import dev.bongballe.libs.model.DocumentId
-import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.Dossier
 import dev.bongballe.libs.model.IndexProgress
 import dev.bongballe.libs.model.IndexSyncMode
 import dev.bongballe.libs.model.InsightId
 import dev.bongballe.libs.model.LlmAvailability
-import dev.bongballe.libs.model.TrashedDocument
 import dev.bongballe.libs.model.UserPreferences
 import dev.bongballe.semanticfilemanager.notifications.InsightDismissReceiver
 import dev.bongballe.semanticfilemanager.notifications.InsightNotificationPublisher
 import dev.bongballe.semanticfilemanager.notifications.NoOpInsightNotificationPublisher
 import dev.bongballe.semanticfilemanager.work.IndexWorkScheduler
 import dev.bongballe.semanticfilemanager.work.IndexWorker
-import java.io.File
+import dev.bongballe.semanticfilemanager.work.QuotaRetryRequest
+import dev.bongballe.semanticfilemanager.work.SemanticFileManagerWorkerFactory
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
@@ -57,10 +51,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.Before
 import org.junit.Test
@@ -69,6 +59,10 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import dev.bongballe.data.testing.fakes.FakeDocumentAskRepository as BaseFakeDocumentAskRepository
+import dev.bongballe.data.testing.fakes.FakeDocumentIndexer as BaseFakeDocumentIndexer
+import dev.bongballe.data.testing.fakes.FakeDossierRepository as BaseFakeDossierRepository
+import dev.bongballe.data.testing.fakes.FakeFileStorageRepository as BaseFakeFileStorageRepository
 
 @RunWith(RobolectricTestRunner::class)
 @Config(application = SemanticFileManagerApp::class)
@@ -393,7 +387,7 @@ class AppGraphAndWorkTest {
     assertThat(askRepo.labelCalls).isEqualTo(0)
 
     // Foreground app enriches only unlabeled auto dossier.
-    lifecycle.setState(AppLifecycleState.FOREGROUND)
+    lifecycle.mutableState.value = AppLifecycleState.FOREGROUND
     assertThat(enricher.enrichAutoDossiers()).isEqualTo(1)
     assertThat(askRepo.labelCalls).isEqualTo(1)
     assertThat(dossierRepo.dossiersFlow.value.first { it.id == "dos-auto" }.name).isEqualTo("Tax Filing")
@@ -653,6 +647,231 @@ class AppGraphAndWorkTest {
     }
   }
 
+  @Test
+  fun indexWorker_schedulesFirstQuotaRetryAndReturnsRetryOtherwise(): Unit = runBlocking {
+    var scheduledRequest: QuotaRetryRequest? = null
+    var observerRescheduled = false
+    val firstHitWorker = buildWorker(
+      indexer = FakeDocumentIndexer(
+        throwOnSync = EmbeddingQuotaExceededException("Quota hit", retryDelayMillis = 45_000L),
+      ),
+      storage = FakeFileStorageRepository(),
+      hasPermission = true,
+      rescheduleObserver = true,
+      notifyOnComplete = true,
+      requireChargingIdle = false,
+      isQuotaRetry = false,
+      syncMode = IndexSyncMode.FULL,
+      onReschedule = { observerRescheduled = true },
+      onScheduleQuotaRetry = { request -> scheduledRequest = request },
+    )
+
+    assertThat(firstHitWorker.doWork()).isEqualTo(ListenableWorker.Result.success())
+    assertThat(scheduledRequest).isEqualTo(
+      QuotaRetryRequest(
+        syncMode = IndexSyncMode.FULL,
+        delayMillis = 45_000L,
+        notifyOnComplete = true,
+      ),
+    )
+    assertThat(observerRescheduled).isTrue()
+
+    for (
+    case in listOf(
+      Triple(true, false, 45_000L), // Constrained periodic run returns Result.retry().
+      Triple(false, true, 45_000L), // Repeat quota retry returns Result.retry().
+      Triple(false, false, 0L), // Non-positive retry delay returns Result.retry().
+    )
+    ) {
+      val (requireChargingIdle, isQuotaRetry, delayMillis) = case
+      var retryScheduled = false
+      var caseObserverRescheduled = false
+      val storage = FakeFileStorageRepository()
+      val worker = buildWorker(
+        indexer = FakeDocumentIndexer(
+          throwOnSync = EmbeddingQuotaExceededException("Quota hit", retryDelayMillis = delayMillis),
+        ),
+        storage = storage,
+        hasPermission = true,
+        rescheduleObserver = true,
+        requireChargingIdle = requireChargingIdle,
+        isQuotaRetry = isQuotaRetry,
+        onReschedule = { caseObserverRescheduled = true },
+        onScheduleQuotaRetry = { retryScheduled = true },
+      )
+
+      assertThat(worker.doWork()).isEqualTo(ListenableWorker.Result.retry())
+      assertThat(retryScheduled).isFalse()
+      assertThat(caseObserverRescheduled).isFalse()
+      assertThat(storage.purgeCount).isEqualTo(0)
+    }
+  }
+
+  @Test
+  fun workScheduler_scheduleQuotaRetryNowIsolatesQueuesAndUsesKeepPolicy(): Unit = runBlocking {
+    val mainThreadName = Thread.currentThread().name
+    val workerThreadName = AtomicReference<String?>(null)
+    val workerExecutor = Executors.newSingleThreadExecutor { runnable ->
+      Thread {
+        workerThreadName.set(Thread.currentThread().name)
+        runnable.run()
+      }.apply { name = "sfm-quota-retry-io-test" }
+    }
+    val workerDispatcher = workerExecutor.asCoroutineDispatcher()
+    val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+    try {
+      val scheduler = IndexWorkScheduler(app, FakeDocumentIndexer(), testScope, workerDispatcher)
+      val workManager = WorkManager.getInstance(app)
+
+      scheduler.scheduleQuotaRetryNow(
+        QuotaRetryRequest(
+          syncMode = IndexSyncMode.FULL,
+          delayMillis = 30_000L,
+          notifyOnComplete = true,
+        ),
+      )
+      assertThat(workerThreadName.get()).isEqualTo("sfm-quota-retry-io-test")
+      assertThat(workerThreadName.get()).isNotEqualTo(mainThreadName)
+      val fullWorkId = workManager
+        .getWorkInfosForUniqueWork(IndexWorkScheduler.UNIQUE_QUOTA_RETRY_FULL)
+        .get()
+        .single()
+        .id
+
+      // Repeating FULL retry keeps existing queued work (KEEP policy instead of resetting timer).
+      scheduler.scheduleQuotaRetryNow(
+        QuotaRetryRequest(
+          syncMode = IndexSyncMode.FULL,
+          delayMillis = 90_000L,
+          notifyOnComplete = false,
+        ),
+      )
+      assertThat(
+        workManager.getWorkInfosForUniqueWork(IndexWorkScheduler.UNIQUE_QUOTA_RETRY_FULL).get().single().id,
+      ).isEqualTo(fullWorkId)
+
+      // IMMEDIATE retry uses its own queue and does not overwrite the pending FULL retry.
+      scheduler.scheduleQuotaRetryNow(
+        QuotaRetryRequest(
+          syncMode = IndexSyncMode.IMMEDIATE,
+          delayMillis = 30_000L,
+          notifyOnComplete = false,
+        ),
+      )
+      val immediateWorkId = workManager
+        .getWorkInfosForUniqueWork(IndexWorkScheduler.UNIQUE_QUOTA_RETRY)
+        .get()
+        .single()
+        .id
+      assertThat(immediateWorkId).isNotEqualTo(fullWorkId)
+      assertThat(
+        workManager.getWorkInfosForUniqueWork(IndexWorkScheduler.UNIQUE_QUOTA_RETRY_FULL).get().single().id,
+      ).isEqualTo(fullWorkId)
+
+      // Duplicate IMMEDIATE retry keeps existing queued work.
+      scheduler.scheduleQuotaRetryNow(
+        QuotaRetryRequest(
+          syncMode = IndexSyncMode.IMMEDIATE,
+          delayMillis = 120_000L,
+          notifyOnComplete = false,
+        ),
+      )
+      assertThat(
+        workManager.getWorkInfosForUniqueWork(IndexWorkScheduler.UNIQUE_QUOTA_RETRY).get().single().id,
+      ).isEqualTo(immediateWorkId)
+
+      val input = scheduler.buildQuotaRetryInputData(
+        QuotaRetryRequest(
+          syncMode = IndexSyncMode.FULL,
+          delayMillis = 30_000L,
+          notifyOnComplete = true,
+        ),
+      )
+      assertThat(input.getBoolean(IndexWorker.INPUT_IS_QUOTA_RETRY, false)).isTrue()
+      assertThat(input.getBoolean(IndexWorker.INPUT_NOTIFY_ON_COMPLETE, false)).isTrue()
+      assertThat(input.getString(IndexWorker.INPUT_SYNC_MODE)).isEqualTo(IndexSyncMode.FULL.name)
+      assertThat(input.keyValueMap).doesNotContainKey(IndexWorker.INPUT_RESCHEDULE_OBSERVER)
+      assertThat(input.keyValueMap).doesNotContainKey(IndexWorker.INPUT_ENSURE_OBSERVER)
+    } finally {
+      testScope.cancel()
+      workerDispatcher.close()
+      workerExecutor.shutdownNow()
+    }
+  }
+
+  @Test
+  fun indexWorker_catchesSecurityExceptionDuringForegroundPromotionAndSucceeds(): Unit = runBlocking {
+    val clock = AtomicLong(1_000L)
+    val indexer = FakeDocumentIndexer(
+      progressEvents = listOf(
+        1_000L to IndexProgress.Indexing(1, 2, "a.pdf", isFullMediaPass = true),
+        2_500L to IndexProgress.Indexing(2, 2, "b.pdf", isFullMediaPass = true),
+      ),
+      clock = clock,
+    )
+    var foregroundCalls = 0
+    val updater = ForegroundUpdater { _: Context, _: UUID, _: ForegroundInfo ->
+      foregroundCalls += 1
+      Futures.immediateFailedFuture(SecurityException("FGS denied by OS"))
+    }
+    val worker = buildWorker(
+      indexer = indexer,
+      storage = FakeFileStorageRepository(),
+      hasPermission = true,
+      rescheduleObserver = false,
+      syncMode = IndexSyncMode.FULL,
+      onReschedule = {},
+      foregroundUpdater = updater,
+      clockMillis = { clock.get() },
+    )
+
+    assertThat(worker.doWork()).isEqualTo(ListenableWorker.Result.success())
+    assertThat(foregroundCalls).isEqualTo(1)
+  }
+
+  @Test
+  fun workerFactory_createsIndexWorkerAndReturnsNullForUnknownClass() {
+    val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+    try {
+      val indexer = FakeDocumentIndexer()
+      val scheduler = IndexWorkScheduler(app, indexer, testScope, Dispatchers.Unconfined)
+      val factory = SemanticFileManagerWorkerFactory(
+        documentIndexer = indexer,
+        fileStorage = FakeFileStorageRepository(),
+        userPreferences = FakeUserPreferencesRepository(),
+        workScheduler = scheduler,
+        notificationPublisher = NoOpInsightNotificationPublisher,
+        appLifecycleMonitor = FakeAppLifecycleMonitor(AppLifecycleState.FOREGROUND),
+      )
+
+      var capturedParams: WorkerParameters? = null
+      val worker = TestListenableWorkerBuilder<IndexWorker>(app)
+        .setWorkerFactory(
+          object : WorkerFactory() {
+            override fun createWorker(
+              appContext: Context,
+              workerClassName: String,
+              workerParameters: WorkerParameters,
+            ): ListenableWorker? {
+              capturedParams = workerParameters
+              return factory.createWorker(appContext, workerClassName, workerParameters)
+            }
+          },
+        )
+        .build()
+      assertThat(worker).isInstanceOf(IndexWorker::class.java)
+
+      val unknown = factory.createWorker(
+        appContext = app,
+        workerClassName = "dev.bongballe.UnknownWorker",
+        workerParameters = checkNotNull(capturedParams),
+      )
+      assertThat(unknown).isNull()
+    } finally {
+      testScope.cancel()
+    }
+  }
+
   private fun buildWorker(
     indexer: DocumentIndexer,
     storage: FileStorageRepository,
@@ -661,6 +880,8 @@ class AppGraphAndWorkTest {
     rescheduleObserver: Boolean,
     ensureObserver: Boolean = false,
     notifyOnComplete: Boolean = false,
+    requireChargingIdle: Boolean = false,
+    isQuotaRetry: Boolean = false,
     syncMode: IndexSyncMode = IndexSyncMode.IMMEDIATE,
     onReschedule: suspend () -> Unit,
     onEnsure: suspend () -> Unit = {},
@@ -668,6 +889,7 @@ class AppGraphAndWorkTest {
     foregroundUpdater: ForegroundUpdater? = null,
     clockMillis: () -> Long = { 1_750_000_000_000L },
     isAppInForeground: () -> Boolean = { false },
+    onScheduleQuotaRetry: (suspend (QuotaRetryRequest) -> Unit)? = null,
   ): IndexWorker {
     val factory = object : WorkerFactory() {
       override fun createWorker(
@@ -687,6 +909,7 @@ class AppGraphAndWorkTest {
           permissionChecker = { hasPermission },
           clockMillis = clockMillis,
           isAppInForeground = isAppInForeground,
+          onScheduleQuotaRetry = onScheduleQuotaRetry,
         )
     }
 
@@ -696,6 +919,8 @@ class AppGraphAndWorkTest {
           IndexWorker.INPUT_RESCHEDULE_OBSERVER to rescheduleObserver,
           IndexWorker.INPUT_ENSURE_OBSERVER to ensureObserver,
           IndexWorker.INPUT_NOTIFY_ON_COMPLETE to notifyOnComplete,
+          IndexWorker.INPUT_REQUIRE_CHARGING_IDLE to requireChargingIdle,
+          IndexWorker.INPUT_IS_QUOTA_RETRY to isQuotaRetry,
           IndexWorker.INPUT_SYNC_MODE to syncMode.name,
         ),
       )
@@ -706,65 +931,10 @@ class AppGraphAndWorkTest {
     return builder.build()
   }
 
-  private class FakeAppLifecycleMonitor(initial: AppLifecycleState) : AppLifecycleMonitor {
-    private val _state = MutableStateFlow(initial)
-    override val state: StateFlow<AppLifecycleState> = _state
-    override val activityEvents: Flow<ActivityLifecycleEvent> = emptyFlow()
+  private class FakeDossierRepository(initial: List<Dossier>) : BaseFakeDossierRepository(initial) {
+    val dossiersFlow
+      get() = dossiers
 
-    fun setState(next: AppLifecycleState) {
-      _state.value = next
-    }
-  }
-
-  private class FakeUserPreferencesRepository(initial: UserPreferences = UserPreferences()) :
-    UserPreferencesRepository {
-    private val state = MutableStateFlow(initial)
-    override val preferences: Flow<UserPreferences> = state
-    override suspend fun getPreferences(): UserPreferences = state.value
-    override suspend fun addExcludedDir(relativeDir: String) {
-      state.value = state.value.copy(excludedRelativeDirs = state.value.excludedRelativeDirs + relativeDir)
-    }
-    override suspend fun removeExcludedDir(relativeDir: String) {
-      state.value = state.value.copy(excludedRelativeDirs = state.value.excludedRelativeDirs - relativeDir)
-    }
-    override suspend fun setOcrEnabled(enabled: Boolean) {
-      state.value = state.value.copy(ocrEnabled = enabled)
-    }
-    override suspend fun setSmartDossierLabelsEnabled(enabled: Boolean) {
-      state.value = state.value.copy(smartDossierLabelsEnabled = enabled)
-    }
-    override suspend fun setDeadlineRemindersEnabled(enabled: Boolean) {
-      state.value = state.value.copy(deadlineRemindersEnabled = enabled)
-    }
-    override suspend fun setDuplicateAlertsEnabled(enabled: Boolean) {
-      state.value = state.value.copy(duplicateAlertsEnabled = enabled)
-    }
-    override suspend fun setWeeklyStorageDigestEnabled(enabled: Boolean) {
-      state.value = state.value.copy(weeklyStorageDigestEnabled = enabled)
-    }
-    override suspend fun setOnboardingCompleted(completed: Boolean) {
-      state.value = state.value.copy(onboardingCompleted = completed)
-    }
-    override suspend fun setLastStorageDigestNotifiedEpochMillis(epochMillis: Long) {
-      state.value = state.value.copy(lastStorageDigestNotifiedEpochMillis = epochMillis)
-    }
-    override suspend fun setHasCompletedFirstSearch(completed: Boolean) {
-      state.value = state.value.copy(hasCompletedFirstSearch = completed)
-    }
-    override suspend fun setSearchNudgeDismissed(dismissed: Boolean) {
-      state.value = state.value.copy(searchNudgeDismissed = dismissed)
-    }
-  }
-
-  private class FakeDossierRepository(initial: List<Dossier>) : DossierRepository {
-    val dossiersFlow = MutableStateFlow(initial)
-    override fun observeDossiers(): Flow<List<Dossier>> = dossiersFlow
-    override suspend fun renameDossier(id: String, newName: String) = Unit
-    override suspend fun setPinned(id: String, pinned: Boolean) = Unit
-    override suspend fun mergeDossiers(sourceIds: List<String>, targetName: String): Dossier = error("Unused")
-    override suspend fun createDossier(name: String, documentIds: List<DocumentId>): Dossier = error("Unused")
-    override suspend fun addDocumentToDossier(dossierId: String, documentId: DocumentId) = Unit
-    override suspend fun removeDocumentFromDossier(dossierId: String, documentId: DocumentId) = Unit
     override suspend fun getLabelContext(
       documentIds: List<DocumentId>,
       maxDocs: Int,
@@ -773,45 +943,16 @@ class AppGraphAndWorkTest {
       documentTitles = documentIds.map { it.relativePath.substringAfterLast('/') },
       excerpts = listOf("Excerpt"),
     )
-    override suspend fun applyEnrichedLabel(id: String, suggestedName: String): Boolean {
-      var updated = false
-      dossiersFlow.value = dossiersFlow.value.map { dossier ->
-        if (dossier.id == id && !dossier.isUserRenamed) {
-          updated = true
-          dossier.copy(name = suggestedName, isLlmLabeled = true, enrichmentAttempted = true)
-        } else {
-          dossier
-        }
-      }
-      return updated
-    }
-    override suspend fun markEnrichmentAttempted(id: String) {
-      dossiersFlow.value = dossiersFlow.value.map { dossier ->
-        if (dossier.id == id && !dossier.isUserRenamed && !dossier.isLlmLabeled) {
-          dossier.copy(enrichmentAttempted = true)
-        } else {
-          dossier
-        }
-      }
-    }
   }
 
   private class FakeDocumentAskRepository(
-    private val availability: LlmAvailability,
-    private val suggestedLabel: String?,
+    availability: LlmAvailability,
+    suggestedLabel: String?,
     private val labelByTitle: Map<String, String?> = emptyMap(),
     private val onSuggest: (() -> Unit)? = null,
-  ) : DocumentAskRepository {
+  ) : BaseFakeDocumentAskRepository(availability = availability, suggestedLabel = suggestedLabel) {
     var labelCalls: Int = 0
-    override suspend fun checkAvailability(): LlmAvailability = availability
-    override suspend fun prepareModel(): LlmAvailability = availability
-    override suspend fun ask(
-      question: String,
-      dossierId: String?,
-      maxContextChunks: Int,
-    ): AskAnswer = error("Unused")
-    override suspend fun compareVersions(previousId: DocumentId, latestId: DocumentId): DocumentComparison =
-      error("Unused")
+
     override suspend fun suggestDossierLabel(
       documentTitles: List<String>,
       excerpts: List<String>,
@@ -832,7 +973,7 @@ class AppGraphAndWorkTest {
       skippedCount = 0,
       removedCount = 0,
     ),
-  ) : DocumentIndexer {
+  ) : BaseFakeDocumentIndexer() {
     var syncCount: Int = 0
       private set
     var pendingResyncCalls: Int = 0
@@ -843,8 +984,6 @@ class AppGraphAndWorkTest {
       private set
     var lastOcrEnabled: Boolean = true
       private set
-    private val _progress = MutableStateFlow<IndexProgress>(IndexProgress.Idle)
-    override val progress: StateFlow<IndexProgress> = _progress
 
     override fun markPendingResync(mode: IndexSyncMode) {
       pendingResyncCalls += 1
@@ -872,33 +1011,15 @@ class AppGraphAndWorkTest {
       throwOnSync?.let { throw it }
       return completed
     }
-
-    override suspend fun wipeIndex() = Unit
   }
 
-  private class FakeFileStorageRepository : FileStorageRepository {
+  private class FakeFileStorageRepository : BaseFakeFileStorageRepository() {
     var purgeCount: Int = 0
       private set
 
-    override suspend fun scanDocuments(excludedRelativeDirs: Set<String>): List<DocumentMetadata> = emptyList()
-    override fun resolveFile(id: DocumentId): File = File(appDir, id.relativePath)
-    override suspend fun computeSha256(id: DocumentId): String = "0"
-    override suspend fun computeImageFingerprint(id: DocumentId): ImageFingerprint? = null
-    override suspend fun trashDocument(id: DocumentId, nowEpochMillis: Long): TrashedDocument =
-      error("Not used in test")
-    override suspend fun restoreDocument(id: DocumentId): Boolean = false
-    override suspend fun listTrashedDocuments(): List<TrashedDocument> = emptyList()
     override suspend fun purgeExpiredTrash(nowEpochMillis: Long, retentionMillis: Long): Int {
       purgeCount += 1
       return 0
-    }
-    override suspend fun listDirectory(directory: File): List<File> = emptyList()
-    override suspend fun renameFile(file: File, newName: String): File? = file
-    override suspend fun moveFile(file: File, targetDirectory: File): File? = file
-    override suspend fun copyFile(file: File, targetDirectory: File): File? = file
-
-    private companion object {
-      val appDir = File("/tmp")
     }
   }
 }

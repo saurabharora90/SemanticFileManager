@@ -42,7 +42,10 @@ object InsightDeepLinkCodec {
     }
 
   fun fromIntent(intent: Intent?): InsightDeepLink? {
-    val rawTarget = intent?.getStringExtra(EXTRA_TARGET) ?: return null
+    if (intent == null || (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
+      return null
+    }
+    val rawTarget = intent.getStringExtra(EXTRA_TARGET) ?: return null
     val target = InsightDeepLinkTarget.entries.firstOrNull { it.name == rawTarget } ?: return null
     val insightId = intent.getStringExtra(EXTRA_INSIGHT_ID)?.takeIf { it.isNotBlank() }
     val notificationId = if (intent.hasExtra(EXTRA_NOTIFICATION_ID)) {
