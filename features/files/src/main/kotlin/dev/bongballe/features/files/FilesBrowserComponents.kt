@@ -977,18 +977,9 @@ internal fun FolderListRow(
     targetValue = if (isSelected) colors.primaryContainer else colors.surfaceContainerLow,
     animationSpec = motion.fastEffectsSpec(),
   )
-  val contentColor = rememberLazyAnimatedColor(
-    targetValue = if (isSelected) colors.onPrimaryContainer else colors.onSurface,
-    animationSpec = motion.fastEffectsSpec(),
-  )
-  val subtitleColor = rememberLazyAnimatedColor(
-    targetValue = if (isSelected) colors.onPrimaryContainer.copy(alpha = 0.8f) else colors.onSurfaceVariant,
-    animationSpec = motion.fastEffectsSpec(),
-  )
-  val folderTint = rememberLazyAnimatedColor(
-    targetValue = if (isSelected) colors.onPrimaryContainer else colors.tertiary,
-    animationSpec = motion.fastEffectsSpec(),
-  )
+  val contentColor = if (isSelected) colors.onPrimaryContainer else colors.onSurface
+  val subtitleColor = if (isSelected) colors.onPrimaryContainer.copy(alpha = 0.8f) else colors.onSurfaceVariant
+  val folderTint = if (isSelected) colors.onPrimaryContainer else colors.tertiary
   val extraEndPadding = rememberLazyAnimatedDp(
     targetValue = if (isSelectionMode) 12.dp else 0.dp,
     animationSpec = motion.fastSpatialSpec(),
@@ -1002,7 +993,7 @@ internal fun FolderListRow(
       .combinedClickable(onClick = onClick, onLongClick = onLongClick),
     shape = shape,
     color = Color.Transparent,
-    contentColor = contentColor.value,
+    contentColor = contentColor,
   ) {
     Row(
       modifier = Modifier
@@ -1041,7 +1032,7 @@ internal fun FolderListRow(
       Icon(
         painter = painterResource(id = R.drawable.ic_files_folder),
         contentDescription = null,
-        tint = folderTint.value,
+        tint = folderTint,
         modifier = Modifier.size(28.dp),
       )
       Spacer(modifier = Modifier.width(10.dp))
@@ -1055,7 +1046,7 @@ internal fun FolderListRow(
         Text(
           text = subtitle,
           style = typography.bodySmall,
-          color = subtitleColor.value,
+          color = subtitleColor,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
         )
@@ -1263,10 +1254,7 @@ internal fun FileListRow(
   }
   val containerColor = if (isSelected) colors.primaryContainer else colors.surfaceContainerLow
   val contentColor = if (isSelected) colors.onPrimaryContainer else colors.onSurface
-  val subtitleColor = rememberLazyAnimatedColor(
-    targetValue = if (isSelected) colors.onPrimaryContainer.copy(alpha = 0.8f) else colors.onSurfaceVariant,
-    animationSpec = motion.fastEffectsSpec(),
-  )
+  val subtitleColor = if (isSelected) colors.onPrimaryContainer.copy(alpha = 0.8f) else colors.onSurfaceVariant
 
   SfmListItemCard(
     modifier = modifier,
@@ -1317,7 +1305,7 @@ internal fun FileListRow(
         Text(
           text = subtitle,
           style = typography.bodySmall,
-          color = subtitleColor.value,
+          color = subtitleColor,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
         )
@@ -1846,11 +1834,7 @@ private fun TrashRetentionBanner(
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
-  val motion = MaterialTheme.motionScheme
-  val emptyTrashBorderColor = rememberLazyAnimatedColor(
-    targetValue = if (hasItems) colors.error else colors.outlineVariant,
-    animationSpec = motion.fastEffectsSpec(),
-  )
+  val emptyTrashBorderColor = if (hasItems) colors.error else colors.outlineVariant
 
   Surface(
     modifier = modifier.fillMaxWidth(),
@@ -1872,7 +1856,7 @@ private fun TrashRetentionBanner(
         onClick = onEmptyTrashClick,
         enabled = hasItems,
         contentColor = colors.error,
-        borderColor = emptyTrashBorderColor.value,
+        borderColor = emptyTrashBorderColor,
       ) {
         Text(text = "Empty Trash", style = typography.labelLargeEmphasized, maxLines = 1)
       }

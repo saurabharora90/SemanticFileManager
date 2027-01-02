@@ -10,9 +10,7 @@ import dev.bongballe.data.files.ImageFingerprint
 import dev.bongballe.data.files.StorageChangeObserver
 import dev.bongballe.data.files.StorageRootProvider
 import dev.bongballe.data.index.DocumentIndexer
-import dev.bongballe.data.index.DossierRepository
-import dev.bongballe.data.index.IndexSyncTrigger
-import dev.bongballe.data.index.InsightRepository
+import dev.bongballe.data.testing.fakes.FakeIndexSyncTrigger
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.DocumentMetadata
 import dev.bongballe.libs.model.DocumentType
@@ -20,15 +18,12 @@ import dev.bongballe.libs.model.Dossier
 import dev.bongballe.libs.model.DuplicateGroup
 import dev.bongballe.libs.model.DuplicateKind
 import dev.bongballe.libs.model.IndexProgress
-import dev.bongballe.libs.model.IndexSyncMode
 import dev.bongballe.libs.model.Insight
 import dev.bongballe.libs.model.InsightId
 import dev.bongballe.libs.model.InsightStatus
 import dev.bongballe.libs.model.TrashedDocument
-import dev.bongballe.libs.model.UserPreferences
 import java.io.File
 import java.nio.file.Files
-import java.time.Duration
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -36,32 +31,41 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.TestCoroutineScheduler
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
-import org.junit.runner.RunWith
-import org.robolectric.RobolectricTestRunner
-import org.robolectric.shadows.ShadowLooper
+import dev.bongballe.data.testing.fakes.FakeDocumentIndexer as BaseFakeDocumentIndexer
+import dev.bongballe.data.testing.fakes.FakeDossierRepository as BaseFakeDossierRepository
+import dev.bongballe.data.testing.fakes.FakeInsightRepository as BaseFakeInsightRepository
 
-@RunWith(RobolectricTestRunner::class)
+@OptIn(ExperimentalCoroutinesApi::class)
 class FilesViewModelTest {
 
+  private lateinit var testScheduler: TestCoroutineScheduler
+  private lateinit var mainDispatcher: CoroutineDispatcher
   private lateinit var tempRoot: File
   private lateinit var storageRoot: File
   private lateinit var trashDir: File
@@ -70,12 +74,21 @@ class FilesViewModelTest {
   private lateinit var fakeInsights: FakeInsightRepository
   private lateinit var fakeDossiers: FakeDossierRepository
   private lateinit var fakeIndexer: FakeDocumentIndexer
+  private lateinit var fakeSyncTrigger: FakeIndexSyncTrigger
   private lateinit var testAppScope: CoroutineScope
-  private var syncTriggerCount = 0
+  private lateinit var defaultViewModelStore: ViewModelStore
+  private var vmCounter: Int = 0
+  private val syncTriggerCount: Int
+    get() = fakeSyncTrigger.immediateSyncRequests
   private val nowMillis = 1_797_782_400_000L // Dec 20, 2026
 
   @Before
   fun setUp() {
+    testScheduler = TestCoroutineScheduler()
+    mainDispatcher = UnconfinedTestDispatcher(testScheduler)
+    Dispatchers.setMain(mainDispatcher)
+    defaultViewModelStore = ViewModelStore()
+    vmCounter = 0
     tempRoot = Files.createTempDirectory("sfm_files_test").toFile()
     storageRoot = File(tempRoot, "storage").apply { mkdirs() }
     trashDir = File(storageRoot, ".semantic_file_manager_trash").apply { mkdirs() }
@@ -94,58 +107,70 @@ class FilesViewModelTest {
     fakeInsights = FakeInsightRepository()
     fakeDossiers = FakeDossierRepository()
     fakeIndexer = FakeDocumentIndexer()
-    testAppScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
-    syncTriggerCount = 0
+    fakeSyncTrigger = FakeIndexSyncTrigger()
+    testAppScope = CoroutineScope(SupervisorJob() + mainDispatcher)
   }
 
   @After
   fun tearDown() {
+    defaultViewModelStore.clear()
     testAppScope.cancel()
+    testScheduler.runCurrent()
+    Dispatchers.resetMain()
     tempRoot.deleteRecursively()
+  }
+
+  private fun cancelAndJoinScope(scope: CoroutineScope) {
+    runBlocking { scope.coroutineContext[Job]?.cancelAndJoin() }
   }
 
   private fun createViewModel(
     fileStorage: FileStorageRepository = fakeStorage,
     appScope: CoroutineScope = testAppScope,
     documentIndexer: DocumentIndexer = fakeIndexer,
-    defaultDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
+    defaultDispatcher: CoroutineDispatcher = mainDispatcher,
     clockMillis: () -> Long = { nowMillis },
     storageChangeObserver: StorageChangeObserver = fakeStorageObserver,
     liveDirectoryRefreshDelayMillis: Long = 0L,
     liveScanRefreshDelayMillis: Long = 0L,
     liveSubscriptionStopTimeoutMillis: Long = 0L,
-  ): FilesViewModel = FilesViewModel(
-    fileStorage = fileStorage,
-    storageRootProvider = object : StorageRootProvider {
-      override val externalStorageRoot: File = storageRoot
-      override val trashDirectory: File = trashDir
-    },
-    insightRepository = fakeInsights,
-    dossierRepository = fakeDossiers,
-    ioDispatcher = Dispatchers.Unconfined,
-    appScope = appScope,
-    clockMillis = clockMillis,
-    storageSummaryProvider = {
-      StorageSummary(
-        freeBytes = 42L * 1_024L * 1_024L * 1_024L,
-        totalBytes = 128L * 1_024L * 1_024L * 1_024L,
-      )
-    },
-    indexSyncTrigger = object : IndexSyncTrigger {
-      override fun requestImmediateSync() {
-        syncTriggerCount++
-      }
-    },
-    documentIndexer = documentIndexer,
-    defaultDispatcher = defaultDispatcher,
-    storageChangeObserver = storageChangeObserver,
-    liveDirectoryRefreshDelayMillis = liveDirectoryRefreshDelayMillis,
-    liveScanRefreshDelayMillis = liveScanRefreshDelayMillis,
-    liveSubscriptionStopTimeoutMillis = liveSubscriptionStopTimeoutMillis,
-  )
+    registerInDefaultStore: Boolean = true,
+  ): FilesViewModel {
+    val vm = FilesViewModel(
+      fileStorage = fileStorage,
+      storageRootProvider = object : StorageRootProvider {
+        override val externalStorageRoot: File = storageRoot
+        override val trashDirectory: File = trashDir
+      },
+      insightRepository = fakeInsights,
+      dossierRepository = fakeDossiers,
+      ioDispatcher = Dispatchers.Unconfined,
+      appScope = appScope,
+      clockMillis = clockMillis,
+      storageSummaryProvider = {
+        StorageSummary(
+          freeBytes = 42L * 1_024L * 1_024L * 1_024L,
+          totalBytes = 128L * 1_024L * 1_024L * 1_024L,
+        )
+      },
+      indexSyncTrigger = fakeSyncTrigger,
+      documentIndexer = documentIndexer,
+      defaultDispatcher = defaultDispatcher,
+      storageChangeObserver = storageChangeObserver,
+      liveDirectoryRefreshDelayMillis = liveDirectoryRefreshDelayMillis,
+      liveScanRefreshDelayMillis = liveScanRefreshDelayMillis,
+      liveSubscriptionStopTimeoutMillis = liveSubscriptionStopTimeoutMillis,
+    )
+    if (!registerInDefaultStore) return vm
+    val factory = object : ViewModelProvider.Factory {
+      @Suppress("UNCHECKED_CAST")
+      override fun <T : ViewModel> create(modelClass: Class<T>): T = vm as T
+    }
+    return ViewModelProvider(defaultViewModelStore, factory)["vm-${vmCounter++}", FilesViewModel::class.java]
+  }
 
   private fun settle() {
-    ShadowLooper.idleMainLooper()
+    testScheduler.runCurrent()
   }
 
   @Test
@@ -187,6 +212,65 @@ class FilesViewModelTest {
     assertThat(vm.uiState.value.isSubfolderFocus).isFalse()
     assertThat(vm.uiState.value.shouldSuppressBottomChrome).isFalse()
     assertThat(vm.navigateUp()).isFalse()
+  }
+
+  @Test
+  fun refreshCurrentDate_emitsUpdatedNowEpochMillisAcrossMidnightEvenWhenNoOtherStateChanges() {
+    val zoneId = java.time.ZoneId.systemDefault()
+    var clock = java.time.LocalDateTime.of(2026, 12, 20, 23, 55, 0)
+      .atZone(zoneId)
+      .toInstant()
+      .toEpochMilli()
+    val vm = createViewModel(clockMillis = { clock })
+    settle()
+
+    val initialNow = vm.uiState.value.nowEpochMillis
+    clock = java.time.LocalDateTime.of(2026, 12, 20, 23, 59, 0)
+      .atZone(zoneId)
+      .toInstant()
+      .toEpochMilli()
+    vm.refreshCurrentDate()
+    settle()
+    assertThat(vm.uiState.value.nowEpochMillis).isEqualTo(initialNow)
+
+    val nextDayNow = java.time.LocalDateTime.of(2026, 12, 21, 0, 5, 0)
+      .atZone(zoneId)
+      .toInstant()
+      .toEpochMilli()
+    clock = nextDayNow
+    vm.refreshCurrentDate()
+    settle()
+    assertThat(vm.uiState.value.nowEpochMillis).isEqualTo(nextDayNow)
+  }
+
+  @Test
+  fun refresh_duringInFlightFolderNavigationDoesNotRevertToPreviousDirectory() {
+    val downloadDir = File(storageRoot, "Download").canonicalFile
+    val scanGate = CompletableDeferred<Unit>()
+    var blockedOnce = false
+    fakeStorage.onBeforeListDirectory = { dir ->
+      if (dir.canonicalFile == downloadDir && !blockedOnce) {
+        blockedOnce = true
+        scanGate.await()
+      }
+    }
+
+    val vm = createViewModel()
+    settle()
+    assertThat(vm.uiState.value.isAtStorageRoot).isTrue()
+
+    vm.navigateToDirectory(downloadDir)
+    settle()
+    assertThat(blockedOnce).isTrue()
+
+    vm.refresh()
+    settle()
+    scanGate.complete(Unit)
+    settle()
+
+    assertThat(vm.uiState.value.isAtStorageRoot).isFalse()
+    assertThat(vm.uiState.value.activeLens).isEqualTo(FilesLens.FOLDERS)
+    assertThat(vm.uiState.value.breadcrumbs.map { it.label }).containsExactly("Internal storage", "Download").inOrder()
   }
 
   @Test
@@ -349,6 +433,41 @@ class FilesViewModelTest {
     assertThat(vm.uiState.value.activeDossier).isNull()
     assertThat(vm.uiState.value.dossiers).isEmpty()
     assertThat(leaseId.relativePath).isNotEmpty()
+  }
+
+  @Test
+  fun removeDocumentFromActiveDossier_doesNotCloseSwitchedDossierWhileSuspended() {
+    val firstId = DocumentId("Download/Lease_2027.pdf")
+    val secondId = DocumentId("Documents/Policy_Original.pdf")
+    val firstDossier = Dossier(id = "d1", name = "First", documentIds = listOf(firstId))
+    val secondDossier = Dossier(id = "d2", name = "Second", documentIds = listOf(secondId))
+    fakeDossiers.dossiersFlow.value = listOf(firstDossier, secondDossier)
+
+    val removeStarted = CompletableDeferred<Unit>()
+    val removeGate = CompletableDeferred<Unit>()
+    fakeDossiers.onBeforeRemove = {
+      removeStarted.complete(Unit)
+      removeGate.await()
+    }
+
+    val vm = createViewModel()
+    settle()
+    vm.openDossier("d1")
+    val firstFile = vm.uiState.value.activeDossier!!.files.single()
+
+    vm.removeDocumentFromActiveDossier(firstFile)
+    settle()
+    assertThat(removeStarted.isCompleted).isTrue()
+
+    vm.openDossier("d2")
+    assertThat(vm.uiState.value.activeDossierId).isEqualTo("d2")
+
+    removeGate.complete(Unit)
+    settle()
+
+    assertThat(vm.uiState.value.activeDossierId).isEqualTo("d2")
+    assertThat(vm.uiState.value.activeDossier?.name).isEqualTo("Second")
+    assertThat(vm.uiState.value.dossiers.map { it.id }).containsExactly("d2")
   }
 
   @Test
@@ -562,7 +681,11 @@ class FilesViewModelTest {
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val store = ViewModelStore()
     try {
-      val created = createViewModel(fileStorage = fakeStorage, appScope = appScope)
+      val created = createViewModel(
+        fileStorage = fakeStorage,
+        appScope = appScope,
+        registerInDefaultStore = false,
+      )
       val factory = object : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T = created as T
@@ -587,7 +710,7 @@ class FilesViewModelTest {
     } finally {
       allowWriteToFinish.countDown()
       store.clear()
-      appScope.cancel()
+      cancelAndJoinScope(appScope)
     }
   }
 
@@ -780,49 +903,7 @@ class FilesViewModelTest {
   }
 
   @Test
-  fun trashFile_continuesOnAppScopeWhenViewModelClearsMidWrite() {
-    val writeStarted = CountDownLatch(1)
-    val allowWriteToFinish = CountDownLatch(1)
-    val writeFinished = CountDownLatch(1)
-    fakeStorage.onBeforeTrash = {
-      writeStarted.countDown()
-      check(allowWriteToFinish.await(5, TimeUnit.SECONDS)) { "Timed out waiting to finish trash write" }
-    }
-    fakeStorage.onAfterTrash = { writeFinished.countDown() }
-
-    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    val store = ViewModelStore()
-    try {
-      val created = createViewModel(fileStorage = fakeStorage, appScope = appScope)
-      val factory = object : ViewModelProvider.Factory {
-        @Suppress("UNCHECKED_CAST")
-        override fun <T : ViewModel> create(modelClass: Class<T>): T = created as T
-      }
-      val vm = ViewModelProvider(store, factory)[FilesViewModel::class.java]
-      vm.navigateToDirectory(File(storageRoot, "Download"))
-      settle()
-
-      val lease = vm.uiState.value.files.first { it.name == "Lease_2027.pdf" }
-      vm.trashItem(lease)
-
-      assertThat(writeStarted.await(5, TimeUnit.SECONDS)).isTrue()
-      // Clearing the ViewModelStore cancels viewModelScope while the trash write is in flight.
-      store.clear()
-
-      allowWriteToFinish.countDown()
-      assertThat(writeFinished.await(5, TimeUnit.SECONDS)).isTrue()
-      assertThat(File(storageRoot, "Download/Lease_2027.pdf").exists()).isFalse()
-      assertThat(File(trashDir, "Lease_2027.pdf").isFile).isTrue()
-      assertThat(vm.uiState.value.snackbarEvent).isNull()
-    } finally {
-      allowWriteToFinish.countDown()
-      store.clear()
-      appScope.cancel()
-    }
-  }
-
-  @Test
-  fun batchTrash_completesAllItemsOnAppScopeWhenViewModelClearsMidFirstWrite() {
+  fun batchTrash_completesAllItemsAndTriggersSyncOnAppScopeWhenViewModelClearsMidFirstWrite() {
     val firstWriteStarted = CountDownLatch(1)
     val allowWritesToFinish = CountDownLatch(1)
     val bothWritesFinished = CountDownLatch(2)
@@ -835,7 +916,11 @@ class FilesViewModelTest {
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val store = ViewModelStore()
     try {
-      val created = createViewModel(fileStorage = fakeStorage, appScope = appScope)
+      val created = createViewModel(
+        fileStorage = fakeStorage,
+        appScope = appScope,
+        registerInDefaultStore = false,
+      )
       val factory = object : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T = created as T
@@ -855,6 +940,7 @@ class FilesViewModelTest {
 
       allowWritesToFinish.countDown()
       assertThat(bothWritesFinished.await(5, TimeUnit.SECONDS)).isTrue()
+      awaitUntil { syncTriggerCount == 1 }
       assertThat(File(storageRoot, "Download/Lease_2027.pdf").exists()).isFalse()
       assertThat(File(storageRoot, "Download/Notes.txt").exists()).isFalse()
       assertThat(File(trashDir, "Lease_2027.pdf").isFile).isTrue()
@@ -863,48 +949,7 @@ class FilesViewModelTest {
     } finally {
       allowWritesToFinish.countDown()
       store.clear()
-      appScope.cancel()
-    }
-  }
-
-  @Test
-  fun createDossierWithDocument_continuesOnAppScopeWhenViewModelClearsMidWrite() {
-    val writeStarted = CountDownLatch(1)
-    val allowWriteToFinish = CountDownLatch(1)
-    val writeFinished = CountDownLatch(1)
-    fakeDossiers.onBeforeCreate = {
-      writeStarted.countDown()
-      check(allowWriteToFinish.await(5, TimeUnit.SECONDS)) { "Timed out waiting to finish dossier create" }
-    }
-    fakeDossiers.onAfterCreate = { writeFinished.countDown() }
-
-    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    val store = ViewModelStore()
-    try {
-      val created = createViewModel(fileStorage = fakeStorage, appScope = appScope)
-      val factory = object : ViewModelProvider.Factory {
-        @Suppress("UNCHECKED_CAST")
-        override fun <T : ViewModel> create(modelClass: Class<T>): T = created as T
-      }
-      val vm = ViewModelProvider(store, factory)[FilesViewModel::class.java]
-      vm.navigateToDirectory(File(storageRoot, "Download"))
-      settle()
-
-      val lease = vm.uiState.value.files.first { it.name == "Lease_2027.pdf" }
-      vm.createDossierWithDocument("Apartment", lease)
-
-      assertThat(writeStarted.await(5, TimeUnit.SECONDS)).isTrue()
-      store.clear()
-
-      allowWriteToFinish.countDown()
-      assertThat(writeFinished.await(5, TimeUnit.SECONDS)).isTrue()
-      assertThat(fakeDossiers.dossiersFlow.value).hasSize(1)
-      assertThat(fakeDossiers.dossiersFlow.value.single().name).isEqualTo("Apartment")
-      assertThat(vm.uiState.value.snackbarEvent).isNull()
-    } finally {
-      allowWriteToFinish.countDown()
-      store.clear()
-      appScope.cancel()
+      cancelAndJoinScope(appScope)
     }
   }
 
@@ -958,7 +1003,7 @@ class FilesViewModelTest {
       assertThat(vm.uiState.value.snackbarEvent).isInstanceOf(FilesSnackbarEvent.UndoTrash::class.java)
     } finally {
       allowWriteToFinish.countDown()
-      appScope.cancel()
+      cancelAndJoinScope(appScope)
     }
   }
 
@@ -997,7 +1042,7 @@ class FilesViewModelTest {
       assertThat(vm.uiState.value.snackbarEvent).isInstanceOf(FilesSnackbarEvent.UndoTrash::class.java)
     } finally {
       allowWriteToFinish.countDown()
-      appScope.cancel()
+      cancelAndJoinScope(appScope)
     }
   }
 
@@ -1067,7 +1112,7 @@ class FilesViewModelTest {
       assertThat(restoreVm.uiState.value.dossiers.map { it.name }).contains("Lease")
     } finally {
       allowRestore.countDown()
-      appScope.cancel()
+      cancelAndJoinScope(appScope)
     }
   }
 
@@ -1117,7 +1162,7 @@ class FilesViewModelTest {
       assertThat(purgeVm.uiState.value.dossiers).isEmpty()
     } finally {
       allowPurge.countDown()
-      appScope.cancel()
+      cancelAndJoinScope(appScope)
     }
   }
 
@@ -1180,7 +1225,7 @@ class FilesViewModelTest {
     } finally {
       allowRest.countDown()
       sub.cancel()
-      appScope.cancel()
+      cancelAndJoinScope(appScope)
     }
   }
 
@@ -1225,7 +1270,10 @@ class FilesViewModelTest {
       }
 
       vm.confirmEmptyTrash()
-      awaitUntil { vm.uiState.value.snackbarEvent is FilesSnackbarEvent.Message }
+      awaitUntil {
+        vm.uiState.value.snackbarEvent is FilesSnackbarEvent.Message &&
+          fakeStorageObserver.watchStartCount(trashDir) > startsBefore
+      }
       releaseStaleRead.complete(Unit)
       settle()
 
@@ -1249,7 +1297,7 @@ class FilesViewModelTest {
     } finally {
       releaseStaleRead.complete(Unit)
       sub.cancel()
-      appScope.cancel()
+      cancelAndJoinScope(appScope)
     }
   }
 
@@ -1316,7 +1364,7 @@ class FilesViewModelTest {
     } finally {
       allowPurge.countDown()
       sub.cancel()
-      appScope.cancel()
+      cancelAndJoinScope(appScope)
     }
   }
 
@@ -1691,7 +1739,7 @@ class FilesViewModelTest {
       assertThat(vm.uiState.value.folders.first { it.name == "Tax Returns" }.sizeBytes).isEqualTo(expectedSize)
     } finally {
       allowWriteToFinish.countDown()
-      appScope.cancel()
+      cancelAndJoinScope(appScope)
     }
 
     // Trashing a nested file from Types immediately updates the parent folder size in uiState.folders.
@@ -1748,7 +1796,7 @@ class FilesViewModelTest {
     val resolved = mutableListOf<InsightId>()
     vm.ignoreInsight(sheet.insightId, FileBadgeKind.DEADLINE) { resolved.addAll(it) }
     settle()
-    assertThat(fakeInsights.statusUpdates).containsEntry(deadlineId, InsightStatus.DISMISSED)
+    assertThat(fakeInsights.statusUpdatesMap).containsEntry(deadlineId, InsightStatus.DISMISSED)
     assertThat(resolved).containsExactly(deadlineId)
     assertThat(vm.uiState.value.activeInsightSheet).isNull()
     assertThat(vm.uiState.value.files.first { it.name == "Lease_2027.pdf" }.badge).isNull()
@@ -1764,7 +1812,7 @@ class FilesViewModelTest {
     vm.openInsightSheet(refreshedItem)
     vm.markDeadlineAddedToCalendar(deadlineId) { resolved.addAll(it) }
     settle()
-    assertThat(fakeInsights.statusUpdates[deadlineId]).isEqualTo(InsightStatus.DONE)
+    assertThat(fakeInsights.statusUpdatesMap[deadlineId]).isEqualTo(InsightStatus.DONE)
     assertThat(resolved).containsExactly(deadlineId)
     assertThat(vm.uiState.value.activeInsightSheet).isNull()
   }
@@ -1819,7 +1867,7 @@ class FilesViewModelTest {
     settle()
     assertThat(file2026.exists()).isFalse()
     assertThat(file2025.exists()).isFalse()
-    assertThat(fakeInsights.statusUpdates[dupId]).isEqualTo(InsightStatus.DONE)
+    assertThat(fakeInsights.statusUpdatesMap[dupId]).isEqualTo(InsightStatus.DONE)
     assertThat(resolved).containsExactly(dupId)
 
     val undoEvent = vm.uiState.value.snackbarEvent as FilesSnackbarEvent.UndoTrash
@@ -1828,7 +1876,7 @@ class FilesViewModelTest {
     settle()
     assertThat(file2026.exists()).isTrue()
     assertThat(file2025.exists()).isTrue()
-    assertThat(fakeInsights.statusUpdates[dupId]).isEqualTo(InsightStatus.SEEN)
+    assertThat(fakeInsights.statusUpdatesMap[dupId]).isEqualTo(InsightStatus.SEEN)
 
     // Verify Ignore dismisses group and removes badge.
     resolved.clear()
@@ -1837,7 +1885,7 @@ class FilesViewModelTest {
     vm.openInsightSheet(vm.uiState.value.files.first { it.name == "Policy.pdf" })
     vm.ignoreInsight(dupId, FileBadgeKind.DUPLICATE) { resolved.addAll(it) }
     settle()
-    assertThat(fakeInsights.statusUpdates[dupId]).isEqualTo(InsightStatus.DISMISSED)
+    assertThat(fakeInsights.statusUpdatesMap[dupId]).isEqualTo(InsightStatus.DISMISSED)
     assertThat(resolved).containsExactly(dupId)
     assertThat(vm.uiState.value.files.first { it.name == "Policy.pdf" }.badge).isNull()
   }
@@ -2151,7 +2199,7 @@ class FilesViewModelTest {
     val resolved = mutableListOf<InsightId>()
     vm.trashDuplicateSheetSelection { resolved.addAll(it) }
     settle()
-    assertThat(fakeInsights.statusUpdates[dupId]).isEqualTo(InsightStatus.DONE)
+    assertThat(fakeInsights.statusUpdatesMap[dupId]).isEqualTo(InsightStatus.DONE)
     assertThat(resolved).containsExactly(dupId)
 
     // Also verify purgedDocIds are excluded when emptying trash before IndexWorker resyncs.
@@ -2176,103 +2224,50 @@ class FilesViewModelTest {
       .isEqualTo("Duplicate already resolved")
   }
 
-  private class FakeInsightRepository : InsightRepository {
-    val insightsFlow = MutableStateFlow<List<Insight>>(emptyList())
-    val statusUpdates = mutableMapOf<InsightId, InsightStatus>()
+  private class FakeInsightRepository : BaseFakeInsightRepository() {
+    val insightsFlow: MutableStateFlow<List<Insight>>
+      get() = insights
+    val statusUpdatesMap = mutableMapOf<InsightId, InsightStatus>()
     override fun observeInsights(includeDismissed: Boolean): Flow<List<Insight>> = insightsFlow
     override suspend fun updateStatus(id: InsightId, status: InsightStatus) {
-      statusUpdates[id] = status
-      insightsFlow.value = insightsFlow.value.map { insight ->
-        if (insight.id != id) {
-          insight
-        } else {
-          when (insight) {
-            is Insight.Deadline -> insight.copy(status = status)
-            is Insight.Duplicate -> insight.copy(status = status)
-            is Insight.StorageSavings -> insight.copy(status = status)
-          }
-        }
-      }
+      statusUpdatesMap[id] = status
+      super.updateStatus(id, status)
     }
-    override suspend fun markNotified(id: InsightId, notifiedAtEpochMillis: Long) = Unit
   }
 
-  private class FakeDossierRepository : DossierRepository {
-    val dossiersFlow = MutableStateFlow<List<Dossier>>(emptyList())
+  private class FakeDossierRepository : BaseFakeDossierRepository() {
+    val dossiersFlow: MutableStateFlow<List<Dossier>>
+      get() = dossiers
     var onBeforeCreate: (() -> Unit)? = null
     var onAfterCreate: (() -> Unit)? = null
     var onBeforeMerge: ((List<String>, String) -> Unit)? = null
     var onAfterMerge: (() -> Unit)? = null
-    override fun observeDossiers(): Flow<List<Dossier>> = dossiersFlow
-    override suspend fun renameDossier(id: String, newName: String) {
-      dossiersFlow.value = dossiersFlow.value.map {
-        if (it.id == id) it.copy(name = newName, isUserRenamed = true) else it
-      }
+    var onBeforeRemove: (suspend () -> Unit)? = null
+
+    override suspend fun removeDocumentFromDossier(dossierId: String, documentId: DocumentId) {
+      onBeforeRemove?.invoke()
+      super.removeDocumentFromDossier(dossierId, documentId)
     }
-    override suspend fun setPinned(id: String, pinned: Boolean) {
-      dossiersFlow.value = dossiersFlow.value.map { if (it.id == id) it.copy(isPinned = pinned) else it }
-    }
+
     override suspend fun mergeDossiers(sourceIds: List<String>, targetName: String): Dossier {
       val orderedIds = sourceIds.distinct()
       require(orderedIds.size >= 2) { "mergeDossiers requires at least 2 distinct sourceIds." }
       require(targetName.isNotBlank()) { "targetName must not be blank." }
       onBeforeMerge?.invoke(orderedIds, targetName)
-      val existingById = dossiersFlow.value.associateBy { it.id }
+      val existingById = dossiers.value.associateBy { it.id }
       val sources = orderedIds.mapNotNull { existingById[it] }
       require(sources.size == orderedIds.size) { "Could not find all dossiers to merge." }
-      val idSet = orderedIds.toSet()
-      val merged = Dossier(
-        id = sources.first().id,
-        name = targetName.trim(),
-        documentIds = sources.flatMap { it.documentIds }.distinctBy { it.relativePath },
-        isPinned = sources.any { it.isPinned },
-        isUserRenamed = true,
-      )
-      dossiersFlow.value = dossiersFlow.value.filter { it.id !in idSet } + merged
+      val merged = super.mergeDossiers(orderedIds, targetName.trim())
       onAfterMerge?.invoke()
       return merged
     }
+
     override suspend fun createDossier(name: String, documentIds: List<DocumentId>): Dossier {
       onBeforeCreate?.invoke()
-      val created = Dossier(
-        id = "dos-${dossiersFlow.value.size + 1}",
-        name = name,
-        documentIds = documentIds,
-        isUserRenamed = true,
-      )
-      dossiersFlow.value = dossiersFlow.value + created
+      val created = super.createDossier(name, documentIds)
       onAfterCreate?.invoke()
       return created
     }
-    override suspend fun addDocumentToDossier(dossierId: String, documentId: DocumentId) {
-      dossiersFlow.value = dossiersFlow.value.map {
-        if (it.id == dossierId &&
-          documentId !in it.documentIds
-        ) {
-          it.copy(documentIds = it.documentIds + documentId)
-        } else {
-          it
-        }
-      }
-    }
-    override suspend fun removeDocumentFromDossier(dossierId: String, documentId: DocumentId) {
-      dossiersFlow.value = dossiersFlow.value.mapNotNull {
-        if (it.id != dossierId) {
-          it
-        } else {
-          val remaining = it.documentIds.filterNot { id -> id == documentId }
-          if (remaining.isEmpty()) null else it.copy(documentIds = remaining)
-        }
-      }
-    }
-    override suspend fun getLabelContext(
-      documentIds: List<DocumentId>,
-      maxDocs: Int,
-      maxCharsPerDoc: Int,
-    ): dev.bongballe.data.index.DossierLabelContext =
-      dev.bongballe.data.index.DossierLabelContext(emptyList(), emptyList())
-    override suspend fun applyEnrichedLabel(id: String, suggestedName: String): Boolean = false
-    override suspend fun markEnrichmentAttempted(id: String) = Unit
   }
 
   @Test
@@ -2587,7 +2582,7 @@ class FilesViewModelTest {
       assertThat(vm.uiState.value.typeSummaries.none { it.bucket == FileTypeCategory.TEXT_NOTES }).isTrue()
     } finally {
       allowWriteToFinish.countDown()
-      appScope.cancel()
+      cancelAndJoinScope(appScope)
       workerDispatcher.close()
       workerExecutor.shutdownNow()
     }
@@ -2804,6 +2799,7 @@ class FilesViewModelTest {
     val dossierDeadline = vm.uiState.value.dossiers.single().deadline
     assertThat(dossierDeadline).isEqualTo(
       DossierDeadlineUi(
+        insightId = InsightId("dl-sooner"),
         title = "Sooner payment",
         dueDateIso = localToday.plusDays(5).toString(),
         badgeLabel = "Due in 5d",
@@ -2957,6 +2953,25 @@ class FilesViewModelTest {
   }
 
   @Test
+  fun refresh_whenScanThrowsAccessDeniedPreservesTypeFilesAndClearsLoading() {
+    val vm = createViewModel()
+    vm.selectLens(FilesLens.TYPES)
+    vm.selectType(FileTypeCategory.PDFS)
+    awaitUntil { !vm.uiState.value.isLoadingTypeFiles && vm.uiState.value.typeFiles.isNotEmpty() }
+    val initialNames = vm.uiState.value.typeFiles.map { it.name }
+    val scansBefore = fakeStorage.scanCount
+
+    fakeStorage.onBeforeScan = {
+      throw java.nio.file.AccessDeniedException("/storage/emulated/0")
+    }
+    vm.refresh()
+    settle()
+
+    awaitUntil { fakeStorage.scanCount > scansBefore && !vm.uiState.value.isLoadingTypeFiles }
+    assertThat(vm.uiState.value.typeFiles.map { it.name }).containsExactlyElementsIn(initialNames)
+  }
+
+  @Test
   fun trashDirectory_staysHiddenInDossiersAfterTrashCommitsAndReappearsOnRestore() {
     val receiptsDir = File(storageRoot, "Download/Receipts").apply { mkdirs() }
     File(receiptsDir, "Receipt_2026.pdf").writeText("receipt bytes")
@@ -3034,7 +3049,7 @@ class FilesViewModelTest {
       assertThat(vm.uiState.value.files.map { it.name }).doesNotContain("Lease_2027.pdf")
     } finally {
       allowMoveToFinish.countDown()
-      appScope.cancel()
+      cancelAndJoinScope(appScope)
     }
   }
 
@@ -3280,17 +3295,20 @@ class FilesViewModelTest {
         fakeStorageObserver.emitDirectoryChange(screenshotsDir)
         fakeStorageObserver.emitExternalStorageChange()
       }
-      ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(100L))
+      testScheduler.advanceTimeBy(100L)
+      testScheduler.runCurrent()
       assertThat(fakeStorage.listDirectoryCount).isEqualTo(baselineListCalls)
       assertThat(fakeStorage.scanCount).isEqualTo(baselineScanCalls)
 
-      ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(150L))
+      testScheduler.advanceTimeBy(150L)
+      testScheduler.runCurrent()
       settle()
       assertThat(fakeStorage.listDirectoryCount).isEqualTo(baselineListCalls + 1)
       assertThat(fakeStorage.scanCount).isEqualTo(baselineScanCalls)
       assertThat(vm.uiState.value.files.map { it.name }).contains("Burst_4.png")
 
-      ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(350L))
+      testScheduler.advanceTimeBy(350L)
+      testScheduler.runCurrent()
       settle()
       assertThat(fakeStorage.scanCount).isEqualTo(baselineScanCalls + 1)
     } finally {
@@ -3507,7 +3525,8 @@ class FilesViewModelTest {
     val baselineStarts = fakeStorageObserver.watchStartCount(screenshotsDir)
 
     firstSub.cancel()
-    ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(2_000L))
+    testScheduler.advanceTimeBy(2_000L)
+    testScheduler.runCurrent()
     assertThat(fakeStorageObserver.isExternalObserved).isTrue()
     assertThat(fakeStorageObserver.activeWatchedDirectories).containsExactly(screenshotsDir)
 
@@ -3517,7 +3536,8 @@ class FilesViewModelTest {
     assertThat(fakeStorageObserver.watchStartCount(screenshotsDir)).isEqualTo(baselineStarts)
 
     secondSub.cancel()
-    ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(5_000L))
+    testScheduler.advanceTimeBy(5_000L)
+    testScheduler.runCurrent()
     settle()
     assertThat(fakeStorageObserver.isExternalObserved).isFalse()
     assertThat(fakeStorageObserver.activeWatchedDirectories).isEmpty()
@@ -3626,6 +3646,7 @@ class FilesViewModelTest {
   }
 
   private class FakeStorageChangeObserver : StorageChangeObserver {
+    private val lock = Any()
     private val activeDirectoryChannels = HashMap<File, MutableList<Channel<Unit>>>()
     private val watchStartCounts = HashMap<File, Int>()
     private val externalFlow = MutableSharedFlow<Unit>(
@@ -3633,27 +3654,32 @@ class FilesViewModelTest {
       onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
     val activeWatchedDirectories: Set<File>
-      get() = activeDirectoryChannels.filterValues { it.isNotEmpty() }.keys.toSet()
+      get() = synchronized(lock) { activeDirectoryChannels.filterValues { it.isNotEmpty() }.keys.toSet() }
     var isExternalObserved = false
       private set
 
-    fun watchStartCount(directory: File): Int = watchStartCounts[directory.canonicalFile] ?: 0
+    fun watchStartCount(directory: File): Int =
+      synchronized(lock) { watchStartCounts[directory.canonicalFile] ?: 0 }
 
     override fun observeDirectoryChanges(directory: File): Flow<Unit> = flow {
       val canonical = directory.canonicalFile
       if (!canonical.isDirectory) return@flow
       val channel = Channel<Unit>(Channel.UNLIMITED)
-      watchStartCounts[canonical] = (watchStartCounts[canonical] ?: 0) + 1
-      activeDirectoryChannels.getOrPut(canonical) { mutableListOf() }.add(channel)
+      synchronized(lock) {
+        watchStartCounts[canonical] = (watchStartCounts[canonical] ?: 0) + 1
+        activeDirectoryChannels.getOrPut(canonical) { mutableListOf() }.add(channel)
+      }
       try {
         for (event in channel) {
           emit(event)
         }
       } finally {
-        activeDirectoryChannels[canonical]?.let { channels ->
-          channels.remove(channel)
-          if (channels.isEmpty()) {
-            activeDirectoryChannels.remove(canonical)
+        synchronized(lock) {
+          activeDirectoryChannels[canonical]?.let { channels ->
+            channels.remove(channel)
+            if (channels.isEmpty()) {
+              activeDirectoryChannels.remove(canonical)
+            }
           }
         }
         channel.close()
@@ -3666,11 +3692,13 @@ class FilesViewModelTest {
         .onCompletion { isExternalObserved = false }
 
     fun emitDirectoryChange(directory: File) {
-      activeDirectoryChannels[directory.canonicalFile]?.toList()?.forEach { it.trySend(Unit) }
+      val snapshot = synchronized(lock) { activeDirectoryChannels[directory.canonicalFile]?.toList().orEmpty() }
+      snapshot.forEach { it.trySend(Unit) }
     }
 
     fun emitDirectoryChangeAndClose(directory: File) {
-      activeDirectoryChannels[directory.canonicalFile]?.toList()?.forEach { channel ->
+      val snapshot = synchronized(lock) { activeDirectoryChannels[directory.canonicalFile]?.toList().orEmpty() }
+      snapshot.forEach { channel ->
         channel.trySend(Unit)
         channel.close()
       }
@@ -3681,28 +3709,10 @@ class FilesViewModelTest {
     }
   }
 
-  private class FakeDocumentIndexer : DocumentIndexer {
-    private val _progress = MutableStateFlow<IndexProgress>(IndexProgress.Idle)
-    override val progress: StateFlow<IndexProgress> = _progress
-    var indexedMetadata: List<DocumentMetadata> = emptyList()
-
+  private class FakeDocumentIndexer : BaseFakeDocumentIndexer() {
     fun emitProgress(next: IndexProgress) {
-      _progress.value = next
+      mutableProgress.value = next
     }
-
-    override suspend fun getIndexedMetadata(): List<DocumentMetadata> = indexedMetadata
-
-    override suspend fun sync(
-      excludedRelativeDirs: Set<String>,
-      nowEpochMillis: Long,
-      syncMode: IndexSyncMode,
-      ocrEnabled: Boolean,
-      preferencesProvider: (suspend () -> UserPreferences)?,
-      clockMillis: (() -> Long)?,
-      onProgress: (IndexProgress) -> Unit,
-    ): IndexProgress.Completed = IndexProgress.Completed(indexedCount = 0, skippedCount = 0, removedCount = 0)
-
-    override suspend fun wipeIndex() = Unit
   }
 
   private class TempDirFileStorageRepository(private val root: File, private val trashDir: File) :

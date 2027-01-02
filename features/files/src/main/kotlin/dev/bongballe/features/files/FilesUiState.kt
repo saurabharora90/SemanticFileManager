@@ -140,6 +140,7 @@ data class FileEntryItem(
 )
 
 data class DossierDeadlineUi(
+  val insightId: InsightId,
   val title: String,
   val dueDateIso: String,
   val badgeLabel: String,

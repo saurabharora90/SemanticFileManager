@@ -95,7 +95,6 @@ import dev.bongballe.libs.design.rememberSfmBottomSheetState
 import dev.bongballe.libs.model.DocumentId
 import dev.bongballe.libs.model.InsightId
 import dev.zacsweers.metrox.viewmodel.metroViewModel
-import java.io.File
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
@@ -204,225 +203,183 @@ fun FilesScreen(
     state = uiState,
     contentPadding = contentPadding,
     snackbarHostState = snackbarHostState,
-    onOpenSettings = onOpenSettings,
-    onLensSelect = viewModel::selectLens,
-    onToggleViewMode = viewModel::toggleViewMode,
-    onSortSelect = viewModel::setSortOrder,
-    onBreadcrumbClick = viewModel::navigateToDirectory,
-    onNavigateUp = { viewModel.navigateUp() },
-    onFolderClick = { folder ->
-      if (viewModel.uiState.value.isSelectionMode) {
-        viewModel.toggleSelection(folder)
-      } else {
-        viewModel.navigateToDirectory(folder.file)
-      }
-    },
-    onFileClick = { file ->
-      if (viewModel.uiState.value.isSelectionMode) {
-        viewModel.toggleSelection(file)
-      } else {
-        openFileOrImage(file)
-      }
-    },
-    onOpenFile = openFileOrImage,
-    onItemLongClick = { item ->
-      if (viewModel.uiState.value.isSelectionMode) {
-        viewModel.toggleSelection(item)
-      } else {
-        viewModel.startSelection(item)
-      }
-    },
-    onMoreClick = viewModel::openActionSheet,
-    onBadgeClick = viewModel::openInsightSheet,
-    onClearSelection = viewModel::clearSelection,
-    onToggleSelectAll = viewModel::selectAllVisible,
-    onBatchShare = {
-      val files = viewModel.uiState.value.selectedItems.filter { !it.isDirectory }.map { it.file }
-      actionScope.launch {
-        if (!shareFilesNatively(context, files, viewModel.ioContext)) {
-          viewModel.showMessage("Could not share selected files")
-        } else {
-          viewModel.clearSelection()
-        }
-      }
-    },
-    onBatchMove = { viewModel.openBatchFolderPicker(FolderPickerMode.MOVE) },
-    onBatchCopy = { viewModel.openBatchFolderPicker(FolderPickerMode.COPY) },
-    onBatchTrash = viewModel::trashSelectedItems,
-    onTypeSelect = viewModel::selectType,
-    onReviewReclaimable = onReviewReclaimable,
-    onDossierClick = { dossier -> viewModel.openDossier(dossier.id) },
-    onDossierBack = viewModel::closeDossier,
-    onDossierTogglePin = { viewModel.uiState.value.activeDossier?.let { viewModel.togglePinDossier(it.id) } },
-    onDossierRenameClick = { viewModel.uiState.value.activeDossier?.let(viewModel::openRenameDossierDialog) },
-    onDossierDeleteClick = { viewModel.uiState.value.activeDossier?.let(viewModel::openDeleteDossierDialog) },
-    onDossierFilterSelect = viewModel::selectDossierFilter,
-    onDossierAddToCalendar = { deadline ->
-      if (!openAddToCalendar(context, deadline.title, deadline.dueDateIso, description = deadline.contextSnippet)) {
-        viewModel.showMessage("No calendar app available")
-      }
-    },
-    onAskAboutDossier = { viewModel.uiState.value.activeDossier?.let { onAskAboutDossier(it.id, it.name) } },
-    onEmptyTrashRequest = viewModel::requestEmptyTrash,
-    onRestoreTrash = viewModel::restoreTrashedDocument,
-    onDismissActionSheet = viewModel::dismissActionSheet,
-    onSheetShareClean = { item ->
-      viewModel.dismissActionSheet()
-      item.documentId?.takeIf { !item.isDirectory }?.let(onShareClean)
-        ?: viewModel.showMessage("Share Clean supports files inside storage")
-    },
-    onSheetShare = { item ->
-      viewModel.dismissActionSheet()
-      actionScope.launch {
-        if (!shareFileNatively(context, item.file, viewModel.ioContext)) {
-          viewModel.showMessage("Could not share ${item.name}")
-        }
-      }
-    },
-    onSheetRename = viewModel::openRenameDialog,
-    onSheetMove = { item -> viewModel.openFolderPicker(item, FolderPickerMode.MOVE) },
-    onSheetCopy = { item -> viewModel.openFolderPicker(item, FolderPickerMode.COPY) },
-    onSheetAddToDossier = viewModel::openAddToDossierSheet,
-    onSheetRemoveFromDossier = viewModel::removeDocumentFromActiveDossier,
-    onSheetDetails = viewModel::openDetailsDialog,
-    onSheetTrash = viewModel::trashItem,
-    onSheetInsightClick = viewModel::openInsightSheet,
-    onDismissInsightSheet = viewModel::dismissInsightSheet,
-    onInsightOpenDocument = { docId ->
-      if (!viewModel.tryOpenImageViewerForActiveInsight(docId)) {
-        actionScope.launch {
-          val resolved = viewModel.resolveFile(docId)
-          if (!openFileNatively(context, resolved, viewModel.ioContext)) {
-            viewModel.showMessage("No app installed to open ${resolved.name}")
+    actions = FilesActions(
+      browse = FilesBrowseActions(
+        onOpenSettings = onOpenSettings,
+        onLensSelect = viewModel::selectLens,
+        onToggleViewMode = viewModel::toggleViewMode,
+        onSortSelect = viewModel::setSortOrder,
+        onBreadcrumbClick = viewModel::navigateToDirectory,
+        onNavigateUp = { viewModel.navigateUp() },
+        onFolderClick = { folder ->
+          if (viewModel.uiState.value.isSelectionMode) {
+            viewModel.toggleSelection(folder)
+          } else {
+            viewModel.navigateToDirectory(folder.file)
           }
-        }
-      }
-    },
-    onInsightAddToCalendar = { sheet ->
-      val opened = openAddToCalendar(context, sheet.title, sheet.dueDateIso, description = sheet.contextSnippet)
-      if (opened) {
-        viewModel.markDeadlineAddedToCalendar(sheet.insightId, onResolveInsights)
-      } else {
-        viewModel.dismissInsightSheet()
-        viewModel.showMessage("No calendar app available")
-      }
-    },
-    onInsightIgnore = { insightId, kind ->
-      viewModel.ignoreInsight(insightId, kind, onResolveInsights)
-    },
-    onInsightToggleDuplicateMember = viewModel::toggleDuplicateSheetMember,
-    onInsightTrashDuplicateSelection = {
-      viewModel.trashDuplicateSheetSelection(onResolveInsights)
-    },
-    onDismissImageViewer = viewModel::dismissImageViewer,
-    onOpenExternalImage = { file ->
-      actionScope.launch {
-        if (!openFileNatively(context, file, viewModel.ioContext)) {
-          viewModel.showMessage("No app installed to open ${file.name}")
-        }
-      }
-    },
-    onRenameConfirm = viewModel::confirmRename,
-    onRenameDismiss = viewModel::dismissRenameDialog,
-    onDetailsDismiss = viewModel::dismissDetailsDialog,
-    onAddToExistingDossier = { dossierId, item -> viewModel.addDocumentToExistingDossier(dossierId, item) },
-    onCreateDossierWithItem = { name, item -> viewModel.createDossierWithDocument(name, item) },
-    onAddToDossierDismiss = viewModel::dismissAddToDossierSheet,
-    onRenameDossierConfirm = viewModel::confirmRenameDossier,
-    onRenameDossierDismiss = viewModel::dismissRenameDossierDialog,
-    onOpenMergeDossiers = viewModel::openMergeDossiersSheet,
-    onMergeDossierToggle = viewModel::toggleMergeDossierSelection,
-    onMergeDossiersNameChange = viewModel::updateMergeDossiersName,
-    onMergeDossiersConfirm = viewModel::confirmMergeDossiers,
-    onMergeDossiersDismiss = viewModel::dismissMergeDossiersSheet,
-    onDeleteDossierConfirm = viewModel::confirmDeleteDossier,
-    onDeleteDossierDismiss = viewModel::dismissDeleteDossierDialog,
-    onPickerNavigateUp = viewModel::navigateFolderPickerUp,
-    onPickerOpenFolder = viewModel::navigateFolderPicker,
-    onPickerConfirm = viewModel::confirmFolderPicker,
-    onPickerDismiss = viewModel::dismissFolderPicker,
-    onEmptyTrashConfirm = viewModel::confirmEmptyTrash,
-    onEmptyTrashDismiss = viewModel::dismissEmptyTrash,
+        },
+        onFileClick = { file ->
+          if (viewModel.uiState.value.isSelectionMode) {
+            viewModel.toggleSelection(file)
+          } else {
+            openFileOrImage(file)
+          }
+        },
+        onOpenFile = openFileOrImage,
+        onItemLongClick = { item ->
+          if (viewModel.uiState.value.isSelectionMode) {
+            viewModel.toggleSelection(item)
+          } else {
+            viewModel.startSelection(item)
+          }
+        },
+        onMoreClick = viewModel::openActionSheet,
+        onBadgeClick = viewModel::openInsightSheet,
+        onTypeSelect = viewModel::selectType,
+        onReviewReclaimable = onReviewReclaimable,
+      ),
+      selection = FilesSelectionActions(
+        onClearSelection = viewModel::clearSelection,
+        onToggleSelectAll = viewModel::selectAllVisible,
+        onBatchShare = {
+          val files = viewModel.uiState.value.selectedItems.filter { !it.isDirectory }.map { it.file }
+          actionScope.launch {
+            if (!shareFilesNatively(context, files, viewModel.ioContext)) {
+              viewModel.showMessage("Could not share selected files")
+            } else {
+              viewModel.clearSelection()
+            }
+          }
+        },
+        onBatchMove = { viewModel.openBatchFolderPicker(FolderPickerMode.MOVE) },
+        onBatchCopy = { viewModel.openBatchFolderPicker(FolderPickerMode.COPY) },
+        onBatchTrash = viewModel::trashSelectedItems,
+      ),
+      dossier = FilesDossierActions(
+        onDossierClick = { dossier -> viewModel.openDossier(dossier.id) },
+        onDossierBack = viewModel::closeDossier,
+        onDossierTogglePin = { viewModel.uiState.value.activeDossier?.let { viewModel.togglePinDossier(it.id) } },
+        onDossierRenameClick = { viewModel.uiState.value.activeDossier?.let(viewModel::openRenameDossierDialog) },
+        onDossierDeleteClick = { viewModel.uiState.value.activeDossier?.let(viewModel::openDeleteDossierDialog) },
+        onDossierFilterSelect = viewModel::selectDossierFilter,
+        onDossierAddToCalendar = { deadline ->
+          val opened = openAddToCalendar(
+            context,
+            deadline.title,
+            deadline.dueDateIso,
+            description = deadline.contextSnippet,
+          )
+          if (opened) {
+            viewModel.markDeadlineAddedToCalendar(deadline.insightId, onResolveInsights)
+          } else {
+            viewModel.showMessage("No calendar app available")
+          }
+        },
+        onAskAboutDossier = { viewModel.uiState.value.activeDossier?.let { onAskAboutDossier(it.id, it.name) } },
+        onAddToExistingDossier = { dossierId, item -> viewModel.addDocumentToExistingDossier(dossierId, item) },
+        onCreateDossierWithItem = { name, item -> viewModel.createDossierWithDocument(name, item) },
+        onAddToDossierDismiss = viewModel::dismissAddToDossierSheet,
+        onRenameDossierConfirm = viewModel::confirmRenameDossier,
+        onRenameDossierDismiss = viewModel::dismissRenameDossierDialog,
+        onOpenMergeDossiers = viewModel::openMergeDossiersSheet,
+        onMergeDossierToggle = viewModel::toggleMergeDossierSelection,
+        onMergeDossiersNameChange = viewModel::updateMergeDossiersName,
+        onMergeDossiersConfirm = viewModel::confirmMergeDossiers,
+        onMergeDossiersDismiss = viewModel::dismissMergeDossiersSheet,
+        onDeleteDossierConfirm = viewModel::confirmDeleteDossier,
+        onDeleteDossierDismiss = viewModel::dismissDeleteDossierDialog,
+      ),
+      trash = FilesTrashActions(
+        onEmptyTrashRequest = viewModel::requestEmptyTrash,
+        onRestoreTrash = viewModel::restoreTrashedDocument,
+        onEmptyTrashConfirm = viewModel::confirmEmptyTrash,
+        onEmptyTrashDismiss = viewModel::dismissEmptyTrash,
+      ),
+      sheets = FilesSheetActions(
+        onDismissActionSheet = viewModel::dismissActionSheet,
+        onSheetShareClean = { item ->
+          viewModel.dismissActionSheet()
+          item.documentId?.takeIf { !item.isDirectory }?.let(onShareClean)
+            ?: viewModel.showMessage("Share Clean supports files inside storage")
+        },
+        onSheetShare = { item ->
+          viewModel.dismissActionSheet()
+          actionScope.launch {
+            if (!shareFileNatively(context, item.file, viewModel.ioContext)) {
+              viewModel.showMessage("Could not share ${item.name}")
+            }
+          }
+        },
+        onSheetRename = viewModel::openRenameDialog,
+        onSheetMove = { item -> viewModel.openFolderPicker(item, FolderPickerMode.MOVE) },
+        onSheetCopy = { item -> viewModel.openFolderPicker(item, FolderPickerMode.COPY) },
+        onSheetAddToDossier = viewModel::openAddToDossierSheet,
+        onSheetRemoveFromDossier = viewModel::removeDocumentFromActiveDossier,
+        onSheetDetails = viewModel::openDetailsDialog,
+        onSheetTrash = viewModel::trashItem,
+        onSheetInsightClick = viewModel::openInsightSheet,
+        onRenameConfirm = viewModel::confirmRename,
+        onRenameDismiss = viewModel::dismissRenameDialog,
+        onDetailsDismiss = viewModel::dismissDetailsDialog,
+        onPickerNavigateUp = viewModel::navigateFolderPickerUp,
+        onPickerOpenFolder = viewModel::navigateFolderPicker,
+        onPickerConfirm = viewModel::confirmFolderPicker,
+        onPickerDismiss = viewModel::dismissFolderPicker,
+        onDismissInsightSheet = viewModel::dismissInsightSheet,
+        onInsightOpenDocument = { docId ->
+          if (!viewModel.tryOpenImageViewerForActiveInsight(docId)) {
+            actionScope.launch {
+              val resolved = viewModel.resolveFile(docId)
+              if (!openFileNatively(context, resolved, viewModel.ioContext)) {
+                viewModel.showMessage("No app installed to open ${resolved.name}")
+              }
+            }
+          }
+        },
+        onInsightAddToCalendar = { sheet ->
+          val opened = openAddToCalendar(context, sheet.title, sheet.dueDateIso, description = sheet.contextSnippet)
+          if (opened) {
+            viewModel.markDeadlineAddedToCalendar(sheet.insightId, onResolveInsights)
+          } else {
+            viewModel.dismissInsightSheet()
+            viewModel.showMessage("No calendar app available")
+          }
+        },
+        onInsightIgnore = { insightId, kind ->
+          viewModel.ignoreInsight(insightId, kind, onResolveInsights)
+        },
+        onInsightToggleDuplicateMember = viewModel::toggleDuplicateSheetMember,
+        onInsightTrashDuplicateSelection = {
+          viewModel.trashDuplicateSheetSelection(onResolveInsights)
+        },
+        onDismissImageViewer = viewModel::dismissImageViewer,
+        onOpenExternalImage = { file ->
+          actionScope.launch {
+            if (!openFileNatively(context, file, viewModel.ioContext)) {
+              viewModel.showMessage("No app installed to open ${file.name}")
+            }
+          }
+        },
+      ),
+    ),
     modifier = modifier,
   )
 }
+
+private const val MAX_CACHED_FOLDER_SCROLL_STATES = 16
+
+private fun <V> lruScrollStateMap(maxEntries: Int = MAX_CACHED_FOLDER_SCROLL_STATES): LinkedHashMap<String, V> =
+  object : LinkedHashMap<String, V>(maxEntries, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, V>?): Boolean = size > maxEntries
+  }
 
 @Composable
 internal fun FilesContent(
   state: FilesUiState,
   contentPadding: PaddingValues,
   snackbarHostState: SnackbarHostState,
-  onOpenSettings: () -> Unit,
-  onLensSelect: (FilesLens) -> Unit,
-  onToggleViewMode: () -> Unit,
-  onSortSelect: (FilesSortOrder) -> Unit,
-  onBreadcrumbClick: (File) -> Unit,
-  onNavigateUp: () -> Unit,
-  onFolderClick: (FileEntryItem) -> Unit,
-  onFileClick: (FileEntryItem) -> Unit,
-  onItemLongClick: (FileEntryItem) -> Unit,
-  onMoreClick: (FileEntryItem) -> Unit,
-  onClearSelection: () -> Unit,
-  onToggleSelectAll: () -> Unit,
-  onBatchShare: () -> Unit,
-  onBatchMove: () -> Unit,
-  onBatchCopy: () -> Unit,
-  onBatchTrash: () -> Unit,
-  onTypeSelect: (FileTypeCategory?) -> Unit,
-  onReviewReclaimable: (String?) -> Unit,
-  onDossierClick: (DossierCardUiModel) -> Unit,
-  onDossierBack: () -> Unit,
-  onDossierTogglePin: () -> Unit,
-  onDossierRenameClick: () -> Unit,
-  onDossierFilterSelect: (DossierFilter) -> Unit,
-  onDossierAddToCalendar: (DossierDeadlineUi) -> Unit,
-  onAskAboutDossier: () -> Unit,
-  onEmptyTrashRequest: () -> Unit,
-  onRestoreTrash: (TrashedEntryItem) -> Unit,
-  onDismissActionSheet: () -> Unit,
-  onSheetShareClean: (FileEntryItem) -> Unit,
-  onSheetShare: (FileEntryItem) -> Unit,
-  onSheetRename: (FileEntryItem) -> Unit,
-  onSheetMove: (FileEntryItem) -> Unit,
-  onSheetCopy: (FileEntryItem) -> Unit,
-  onSheetAddToDossier: (FileEntryItem) -> Unit,
-  onSheetRemoveFromDossier: (FileEntryItem) -> Unit,
-  onSheetDetails: (FileEntryItem) -> Unit,
-  onSheetTrash: (FileEntryItem) -> Unit,
-  onRenameConfirm: (FileEntryItem, String) -> Unit,
-  onRenameDismiss: () -> Unit,
-  onDetailsDismiss: () -> Unit,
-  onAddToExistingDossier: (String, FileEntryItem) -> Unit,
-  onCreateDossierWithItem: (String, FileEntryItem) -> Unit,
-  onAddToDossierDismiss: () -> Unit,
-  onRenameDossierConfirm: (String, String) -> Unit,
-  onRenameDossierDismiss: () -> Unit,
-  onPickerNavigateUp: () -> Unit,
-  onPickerOpenFolder: (File) -> Unit,
-  onPickerConfirm: () -> Unit,
-  onPickerDismiss: () -> Unit,
-  onEmptyTrashConfirm: () -> Unit,
-  onEmptyTrashDismiss: () -> Unit,
   modifier: Modifier = Modifier,
-  onDossierDeleteClick: () -> Unit = {},
-  onDeleteDossierConfirm: (String) -> Unit = {},
-  onDeleteDossierDismiss: () -> Unit = {},
-  onOpenFile: (FileEntryItem) -> Unit = {},
-  onBadgeClick: (FileEntryItem) -> Unit = {},
-  onSheetInsightClick: (FileEntryItem) -> Unit = {},
-  onDismissInsightSheet: () -> Unit = {},
-  onInsightOpenDocument: (DocumentId) -> Unit = {},
-  onInsightAddToCalendar: (ActiveFileInsightSheet.Deadline) -> Unit = {},
-  onInsightIgnore: (InsightId, FileBadgeKind) -> Unit = { _, _ -> },
-  onInsightToggleDuplicateMember: (DocumentId) -> Unit = {},
-  onInsightTrashDuplicateSelection: () -> Unit = {},
-  onDismissImageViewer: () -> Unit = {},
-  onOpenExternalImage: (File) -> Unit = {},
-  onOpenMergeDossiers: (String?) -> Unit = {},
-  onMergeDossierToggle: (String) -> Unit = {},
-  onMergeDossiersNameChange: (String) -> Unit = {},
-  onMergeDossiersConfirm: () -> Unit = {},
-  onMergeDossiersDismiss: () -> Unit = {},
+  actions: FilesActions = FilesActions(),
 ) {
   val activeDossier = state.activeDossier
   val allVisibleSelected = if (!state.isSelectionMode) {
@@ -448,8 +405,8 @@ internal fun FilesContent(
   val typeFilesListState = rememberLazyListState()
   val typeFilesGridState = rememberLazyGridState()
   val trashListState = rememberLazyListState()
-  val folderListStates = remember { mutableMapOf<String, LazyListState>() }
-  val folderGridStates = remember { mutableMapOf<String, LazyGridState>() }
+  val folderListStates = remember { lruScrollStateMap<LazyListState>() }
+  val folderGridStates = remember { lruScrollStateMap<LazyGridState>() }
 
   Box(modifier = modifier.fillMaxSize()) {
     SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
@@ -478,22 +435,22 @@ internal fun FilesContent(
               allVisibleSelected = allVisibleSelected,
               nowEpochMillis = state.nowEpochMillis,
               contentPadding = contentPadding,
-              onBack = onDossierBack,
-              onTogglePin = onDossierTogglePin,
-              onRenameClick = onDossierRenameClick,
-              onDeleteClick = onDossierDeleteClick,
-              onFilterSelect = onDossierFilterSelect,
-              onAddToCalendar = onDossierAddToCalendar,
-              onFileClick = onFileClick,
-              onOpenFile = onOpenFile,
-              onFileLongClick = onItemLongClick,
-              onMoreClick = onMoreClick,
-              onBadgeClick = onBadgeClick,
-              onClearSelection = onClearSelection,
-              onToggleSelectAll = onToggleSelectAll,
-              onAskAboutDossier = onAskAboutDossier,
+              onBack = actions.dossier.onDossierBack,
+              onTogglePin = actions.dossier.onDossierTogglePin,
+              onRenameClick = actions.dossier.onDossierRenameClick,
+              onDeleteClick = actions.dossier.onDossierDeleteClick,
+              onFilterSelect = actions.dossier.onDossierFilterSelect,
+              onAddToCalendar = actions.dossier.onDossierAddToCalendar,
+              onFileClick = actions.browse.onFileClick,
+              onOpenFile = actions.browse.onOpenFile,
+              onFileLongClick = actions.browse.onItemLongClick,
+              onMoreClick = actions.browse.onMoreClick,
+              onBadgeClick = actions.browse.onBadgeClick,
+              onClearSelection = actions.selection.onClearSelection,
+              onToggleSelectAll = actions.selection.onToggleSelectAll,
+              onAskAboutDossier = actions.dossier.onAskAboutDossier,
               canMerge = state.canMergeDossiers,
-              onMergeClick = { onOpenMergeDossiers(dossier.id) },
+              onMergeClick = { actions.dossier.onOpenMergeDossiers(dossier.id) },
               sharedTransitionScope = this@SharedTransitionLayout,
               animatedVisibilityScope = this@AnimatedContent,
             )
@@ -515,25 +472,7 @@ internal fun FilesContent(
             trashListState = trashListState,
             folderListStateFor = { path -> folderListStates.getOrPut(path) { LazyListState() } },
             folderGridStateFor = { path -> folderGridStates.getOrPut(path) { LazyGridState() } },
-            onOpenSettings = onOpenSettings,
-            onLensSelect = onLensSelect,
-            onToggleViewMode = onToggleViewMode,
-            onSortSelect = onSortSelect,
-            onBreadcrumbClick = onBreadcrumbClick,
-            onNavigateUp = onNavigateUp,
-            onFolderClick = onFolderClick,
-            onFileClick = onFileClick,
-            onOpenFile = onOpenFile,
-            onItemLongClick = onItemLongClick,
-            onMoreClick = onMoreClick,
-            onBadgeClick = onBadgeClick,
-            onClearSelection = onClearSelection,
-            onToggleSelectAll = onToggleSelectAll,
-            onTypeSelect = onTypeSelect,
-            onDossierClick = onDossierClick,
-            onMergeDossiersClick = { onOpenMergeDossiers(null) },
-            onEmptyTrashRequest = onEmptyTrashRequest,
-            onRestoreTrash = onRestoreTrash,
+            actions = actions,
             sharedTransitionScope = this@SharedTransitionLayout,
             animatedVisibilityScope = this@AnimatedContent,
             returningDossierId = returningDossierId,
@@ -558,10 +497,10 @@ internal fun FilesContent(
       MultiSelectFloatingToolbar(
         hasSelectedFiles = state.hasSelectedFiles,
         canTrashSelected = state.hasTrashableSelection,
-        onShareClick = onBatchShare,
-        onMoveClick = onBatchMove,
-        onCopyClick = onBatchCopy,
-        onTrashClick = onBatchTrash,
+        onShareClick = actions.selection.onBatchShare,
+        onMoveClick = actions.selection.onBatchMove,
+        onCopyClick = actions.selection.onBatchCopy,
+        onTrashClick = actions.selection.onBatchTrash,
       )
     }
 
@@ -584,46 +523,7 @@ internal fun FilesContent(
 
   FilesModalHosts(
     state = state,
-    onDismissActionSheet = onDismissActionSheet,
-    onSheetShareClean = onSheetShareClean,
-    onSheetShare = onSheetShare,
-    onSheetRename = onSheetRename,
-    onSheetMove = onSheetMove,
-    onSheetCopy = onSheetCopy,
-    onSheetAddToDossier = onSheetAddToDossier,
-    onSheetRemoveFromDossier = onSheetRemoveFromDossier,
-    onSheetDetails = onSheetDetails,
-    onSheetTrash = onSheetTrash,
-    onSheetInsightClick = onSheetInsightClick,
-    onDismissInsightSheet = onDismissInsightSheet,
-    onInsightOpenDocument = onInsightOpenDocument,
-    onInsightAddToCalendar = onInsightAddToCalendar,
-    onInsightIgnore = onInsightIgnore,
-    onInsightToggleDuplicateMember = onInsightToggleDuplicateMember,
-    onInsightTrashDuplicateSelection = onInsightTrashDuplicateSelection,
-    onDismissImageViewer = onDismissImageViewer,
-    onOpenExternalImage = onOpenExternalImage,
-    onReviewReclaimable = onReviewReclaimable,
-    onRenameConfirm = onRenameConfirm,
-    onRenameDismiss = onRenameDismiss,
-    onDetailsDismiss = onDetailsDismiss,
-    onAddToExistingDossier = onAddToExistingDossier,
-    onCreateDossierWithItem = onCreateDossierWithItem,
-    onAddToDossierDismiss = onAddToDossierDismiss,
-    onRenameDossierConfirm = onRenameDossierConfirm,
-    onRenameDossierDismiss = onRenameDossierDismiss,
-    onMergeDossierToggle = onMergeDossierToggle,
-    onMergeDossiersNameChange = onMergeDossiersNameChange,
-    onMergeDossiersConfirm = onMergeDossiersConfirm,
-    onMergeDossiersDismiss = onMergeDossiersDismiss,
-    onDeleteDossierConfirm = onDeleteDossierConfirm,
-    onDeleteDossierDismiss = onDeleteDossierDismiss,
-    onPickerNavigateUp = onPickerNavigateUp,
-    onPickerOpenFolder = onPickerOpenFolder,
-    onPickerConfirm = onPickerConfirm,
-    onPickerDismiss = onPickerDismiss,
-    onEmptyTrashConfirm = onEmptyTrashConfirm,
-    onEmptyTrashDismiss = onEmptyTrashDismiss,
+    actions = actions,
   )
 }
 
@@ -652,7 +552,7 @@ private enum class FilesTopBarMode {
 @Stable
 private class CollapsibleHeaderState(
   private val canCollapse: () -> Boolean,
-  private val snapSpec: AnimationSpec<Float>,
+  private val snapSpec: () -> AnimationSpec<Float>,
 ) {
   var heightLimitPx: Float = 0f
   var offsetPx by mutableFloatStateOf(0f)
@@ -678,7 +578,7 @@ private class CollapsibleHeaderState(
       animate(
         initialValue = current,
         targetValue = target,
-        animationSpec = snapSpec,
+        animationSpec = snapSpec(),
       ) { value, _ ->
         offsetPx = value.coerceIn(-heightLimitPx, 0f)
       }
@@ -701,7 +601,7 @@ private fun rememberCollapsibleHeaderState(
   return remember {
     CollapsibleHeaderState(
       canCollapse = { latestCanCollapse() },
-      snapSpec = latestSnapSpec,
+      snapSpec = { latestSnapSpec },
     )
   }
 }
@@ -718,25 +618,7 @@ private fun FilesMainColumn(
   trashListState: LazyListState,
   folderListStateFor: (String) -> LazyListState,
   folderGridStateFor: (String) -> LazyGridState,
-  onOpenSettings: () -> Unit,
-  onLensSelect: (FilesLens) -> Unit,
-  onToggleViewMode: () -> Unit,
-  onSortSelect: (FilesSortOrder) -> Unit,
-  onBreadcrumbClick: (File) -> Unit,
-  onNavigateUp: () -> Unit,
-  onFolderClick: (FileEntryItem) -> Unit,
-  onFileClick: (FileEntryItem) -> Unit,
-  onOpenFile: (FileEntryItem) -> Unit,
-  onItemLongClick: (FileEntryItem) -> Unit,
-  onMoreClick: (FileEntryItem) -> Unit,
-  onClearSelection: () -> Unit,
-  onToggleSelectAll: () -> Unit,
-  onTypeSelect: (FileTypeCategory?) -> Unit,
-  onDossierClick: (DossierCardUiModel) -> Unit,
-  onMergeDossiersClick: () -> Unit,
-  onEmptyTrashRequest: () -> Unit,
-  onRestoreTrash: (TrashedEntryItem) -> Unit,
-  onBadgeClick: (FileEntryItem) -> Unit = {},
+  actions: FilesActions,
   sharedTransitionScope: SharedTransitionScope? = null,
   animatedVisibilityScope: AnimatedVisibilityScope? = null,
   returningDossierId: String? = null,
@@ -849,14 +731,14 @@ private fun FilesMainColumn(
               SelectionTopBar(
                 selectedCount = state.selectedPaths.size,
                 allVisibleSelected = allVisibleSelected,
-                onClearSelection = onClearSelection,
-                onToggleSelectAll = onToggleSelectAll,
+                onClearSelection = actions.selection.onClearSelection,
+                onToggleSelectAll = actions.selection.onToggleSelectAll,
                 modifier = Modifier.padding(
                   start = 16.dp,
                   end = 16.dp,
                   top = if (state.isSubfolderFocus) 10.dp else 12.dp,
                 ),
-                onMoreClick = singleSelected?.let { item -> { onMoreClick(item) } },
+                onMoreClick = singleSelected?.let { item -> { actions.browse.onMoreClick(item) } },
                 moreContentDescription = singleSelected?.let { "More actions for ${it.name}" } ?: "More actions",
               )
             }
@@ -865,9 +747,9 @@ private fun FilesMainColumn(
                 title = state.currentDirectory?.name.orEmpty(),
                 viewMode = state.viewMode,
                 sortOrder = state.sortOrder,
-                onBack = onNavigateUp,
-                onToggleViewMode = onToggleViewMode,
-                onSortSelect = onSortSelect,
+                onBack = actions.browse.onNavigateUp,
+                onToggleViewMode = actions.browse.onToggleViewMode,
+                onSortSelect = actions.browse.onSortSelect,
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp),
               )
             }
@@ -875,8 +757,8 @@ private fun FilesMainColumn(
               FilesHeaderRow(
                 viewMode = state.viewMode,
                 showViewToggle = state.supportsViewToggle,
-                onToggleViewMode = onToggleViewMode,
-                onOpenSettings = onOpenSettings,
+                onToggleViewMode = actions.browse.onToggleViewMode,
+                onOpenSettings = actions.browse.onOpenSettings,
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
               )
             }
@@ -890,7 +772,7 @@ private fun FilesMainColumn(
           Spacer(modifier = Modifier.height(10.dp))
           LensChipRow(
             activeLens = state.activeLens,
-            onLensSelect = onLensSelect,
+            onLensSelect = actions.browse.onLensSelect,
             enabled = !state.isSelectionMode,
             modifier = Modifier.graphicsLayer { alpha = lensAlpha.value },
           )
@@ -926,7 +808,7 @@ private fun FilesMainColumn(
           ) {
             BreadcrumbPillBar(
               breadcrumbs = state.breadcrumbs,
-              onBreadcrumbClick = onBreadcrumbClick,
+              onBreadcrumbClick = actions.browse.onBreadcrumbClick,
             )
             AnimatedContent(
               targetState = folderPage,
@@ -980,13 +862,13 @@ private fun FilesMainColumn(
                 bottomContentPadding = listBottomPadding,
                 storageSummary = state.storageSummary.takeIf { page.depth <= 1 },
                 showSortSelector = !state.isSubfolderFocus,
-                onFolderClick = onFolderClick,
-                onFileClick = onFileClick,
-                onOpenFile = onOpenFile,
-                onItemLongClick = onItemLongClick,
-                onMoreClick = onMoreClick,
-                onBadgeClick = onBadgeClick,
-                onSortSelect = onSortSelect,
+                onFolderClick = actions.browse.onFolderClick,
+                onFileClick = actions.browse.onFileClick,
+                onOpenFile = actions.browse.onOpenFile,
+                onItemLongClick = actions.browse.onItemLongClick,
+                onMoreClick = actions.browse.onMoreClick,
+                onBadgeClick = actions.browse.onBadgeClick,
+                onSortSelect = actions.browse.onSortSelect,
                 listState = listState,
                 gridState = gridState,
                 isLoading = state.isLoading,
@@ -999,8 +881,8 @@ private fun FilesMainColumn(
           DossiersLensContent(
             dossiers = state.dossiers,
             bottomContentPadding = listBottomPadding,
-            onDossierClick = onDossierClick,
-            onMergeClick = onMergeDossiersClick,
+            onDossierClick = actions.dossier.onDossierClick,
+            onMergeClick = { actions.dossier.onOpenMergeDossiers(null) },
             listState = dossiersListState,
             indexProgress = state.indexProgress,
             sharedTransitionScope = sharedTransitionScope,
@@ -1016,13 +898,13 @@ private fun FilesMainColumn(
             summaryListState = typesSummaryListState,
             filesListState = typeFilesListState,
             filesGridState = typeFilesGridState,
-            onTypeSelect = onTypeSelect,
-            onFileClick = onFileClick,
-            onOpenFile = onOpenFile,
-            onItemLongClick = onItemLongClick,
-            onMoreClick = onMoreClick,
-            onBadgeClick = onBadgeClick,
-            onSortSelect = onSortSelect,
+            onTypeSelect = actions.browse.onTypeSelect,
+            onFileClick = actions.browse.onFileClick,
+            onOpenFile = actions.browse.onOpenFile,
+            onItemLongClick = actions.browse.onItemLongClick,
+            onMoreClick = actions.browse.onMoreClick,
+            onBadgeClick = actions.browse.onBadgeClick,
+            onSortSelect = actions.browse.onSortSelect,
             modifier = Modifier.fillMaxSize(),
           )
         }
@@ -1031,8 +913,8 @@ private fun FilesMainColumn(
             trashedItems = state.trashedItems,
             nowEpochMillis = state.nowEpochMillis,
             bottomContentPadding = listBottomPadding,
-            onEmptyTrashClick = onEmptyTrashRequest,
-            onRestoreClick = onRestoreTrash,
+            onEmptyTrashClick = actions.trash.onEmptyTrashRequest,
+            onRestoreClick = actions.trash.onRestoreTrash,
             listState = trashListState,
             modifier = Modifier.fillMaxSize(),
           )
@@ -1067,69 +949,35 @@ private fun rememberSheetDismissRunner(
 @Composable
 private fun FilesModalHosts(
   state: FilesUiState,
-  onDismissActionSheet: () -> Unit,
-  onSheetShareClean: (FileEntryItem) -> Unit,
-  onSheetShare: (FileEntryItem) -> Unit,
-  onSheetRename: (FileEntryItem) -> Unit,
-  onSheetMove: (FileEntryItem) -> Unit,
-  onSheetCopy: (FileEntryItem) -> Unit,
-  onSheetAddToDossier: (FileEntryItem) -> Unit,
-  onSheetRemoveFromDossier: (FileEntryItem) -> Unit,
-  onSheetDetails: (FileEntryItem) -> Unit,
-  onSheetTrash: (FileEntryItem) -> Unit,
-  onSheetInsightClick: (FileEntryItem) -> Unit,
-  onDismissInsightSheet: () -> Unit,
-  onInsightOpenDocument: (DocumentId) -> Unit,
-  onInsightAddToCalendar: (ActiveFileInsightSheet.Deadline) -> Unit,
-  onInsightIgnore: (InsightId, FileBadgeKind) -> Unit,
-  onInsightToggleDuplicateMember: (DocumentId) -> Unit,
-  onInsightTrashDuplicateSelection: () -> Unit,
-  onReviewReclaimable: (String?) -> Unit,
-  onRenameConfirm: (FileEntryItem, String) -> Unit,
-  onRenameDismiss: () -> Unit,
-  onDetailsDismiss: () -> Unit,
-  onAddToExistingDossier: (String, FileEntryItem) -> Unit,
-  onCreateDossierWithItem: (String, FileEntryItem) -> Unit,
-  onAddToDossierDismiss: () -> Unit,
-  onRenameDossierConfirm: (String, String) -> Unit,
-  onRenameDossierDismiss: () -> Unit,
-  onMergeDossierToggle: (String) -> Unit,
-  onMergeDossiersNameChange: (String) -> Unit,
-  onMergeDossiersConfirm: () -> Unit,
-  onMergeDossiersDismiss: () -> Unit,
-  onDeleteDossierConfirm: (String) -> Unit,
-  onDeleteDossierDismiss: () -> Unit,
-  onPickerNavigateUp: () -> Unit,
-  onPickerOpenFolder: (File) -> Unit,
-  onPickerConfirm: () -> Unit,
-  onPickerDismiss: () -> Unit,
-  onEmptyTrashConfirm: () -> Unit,
-  onEmptyTrashDismiss: () -> Unit,
-  onDismissImageViewer: () -> Unit = {},
-  onOpenExternalImage: (File) -> Unit = {},
+  actions: FilesActions,
 ) {
+  val sheetActions = actions.sheets
+  val dossierActions = actions.dossier
+  val trashActions = actions.trash
+  val browseActions = actions.browse
+
   state.actionSheetItem?.let { item ->
     val sheetState = rememberSfmBottomSheetState()
     val dismissThen = rememberSheetDismissRunner(item.relativePath, sheetState)
-    SfmModalBottomSheet(onDismissRequest = onDismissActionSheet, sheetState = sheetState) {
+    SfmModalBottomSheet(onDismissRequest = sheetActions.onDismissActionSheet, sheetState = sheetState) {
       FileActionSheetContent(
         item = item,
         nowEpochMillis = state.nowEpochMillis,
-        onShareCleanClick = { dismissThen { onSheetShareClean(item) } },
-        onShareClick = { dismissThen { onSheetShare(item) } },
-        onRenameClick = { dismissThen { onSheetRename(item) } },
-        onMoveClick = { dismissThen { onSheetMove(item) } },
-        onCopyClick = { dismissThen { onSheetCopy(item) } },
-        onAddToDossierClick = { dismissThen { onSheetAddToDossier(item) } },
-        onDetailsClick = { dismissThen { onSheetDetails(item) } },
-        onTrashClick = { dismissThen { onSheetTrash(item) } },
+        onShareCleanClick = { dismissThen { sheetActions.onSheetShareClean(item) } },
+        onShareClick = { dismissThen { sheetActions.onSheetShare(item) } },
+        onRenameClick = { dismissThen { sheetActions.onSheetRename(item) } },
+        onMoveClick = { dismissThen { sheetActions.onSheetMove(item) } },
+        onCopyClick = { dismissThen { sheetActions.onSheetCopy(item) } },
+        onAddToDossierClick = { dismissThen { sheetActions.onSheetAddToDossier(item) } },
+        onDetailsClick = { dismissThen { sheetActions.onSheetDetails(item) } },
+        onTrashClick = { dismissThen { sheetActions.onSheetTrash(item) } },
         onRemoveFromDossierClick = if (state.activeDossier != null) {
-          { dismissThen { onSheetRemoveFromDossier(item) } }
+          { dismissThen { sheetActions.onSheetRemoveFromDossier(item) } }
         } else {
           null
         },
         onBadgeInsightClick = if (item.badge != null) {
-          { dismissThen { onSheetInsightClick(item) } }
+          { dismissThen { sheetActions.onSheetInsightClick(item) } }
         } else {
           null
         },
@@ -1140,24 +988,24 @@ private fun FilesModalHosts(
   state.activeInsightSheet?.let { sheet ->
     val sheetState = rememberSfmBottomSheetState()
     val dismissThen = rememberSheetDismissRunner(sheet.insightId.value, sheetState)
-    SfmModalBottomSheet(onDismissRequest = onDismissInsightSheet, sheetState = sheetState) {
+    SfmModalBottomSheet(onDismissRequest = sheetActions.onDismissInsightSheet, sheetState = sheetState) {
       when (sheet) {
         is ActiveFileInsightSheet.Deadline -> FileDeadlineInsightSheetContent(
           sheet = sheet,
-          onOpenFile = { onInsightOpenDocument(sheet.documentId) },
-          onAddToCalendar = { dismissThen { onInsightAddToCalendar(sheet) } },
-          onIgnore = { dismissThen { onInsightIgnore(sheet.insightId, FileBadgeKind.DEADLINE) } },
+          onOpenFile = { sheetActions.onInsightOpenDocument(sheet.documentId) },
+          onAddToCalendar = { dismissThen { sheetActions.onInsightAddToCalendar(sheet) } },
+          onIgnore = { dismissThen { sheetActions.onInsightIgnore(sheet.insightId, FileBadgeKind.DEADLINE) } },
         )
         is ActiveFileInsightSheet.Duplicate -> FileDuplicateInsightSheetContent(
           sheet = sheet,
-          onToggleMember = onInsightToggleDuplicateMember,
-          onOpenMember = onInsightOpenDocument,
-          onIgnore = { dismissThen { onInsightIgnore(sheet.insightId, FileBadgeKind.DUPLICATE) } },
-          onMoveSelectedToTrash = { dismissThen(onInsightTrashDuplicateSelection) },
+          onToggleMember = sheetActions.onInsightToggleDuplicateMember,
+          onOpenMember = sheetActions.onInsightOpenDocument,
+          onIgnore = { dismissThen { sheetActions.onInsightIgnore(sheet.insightId, FileBadgeKind.DUPLICATE) } },
+          onMoveSelectedToTrash = { dismissThen(sheetActions.onInsightTrashDuplicateSelection) },
           onOpenReviewAndClean = {
             dismissThen {
-              onDismissInsightSheet()
-              onReviewReclaimable(sheet.insightId.value)
+              sheetActions.onDismissInsightSheet()
+              browseActions.onReviewReclaimable(sheet.insightId.value)
             }
           },
         )
@@ -1171,13 +1019,13 @@ private fun FilesModalHosts(
       picker.mode to picker.sources.map { it.relativePath },
       sheetState,
     )
-    SfmModalBottomSheet(onDismissRequest = onPickerDismiss, sheetState = sheetState) {
+    SfmModalBottomSheet(onDismissRequest = sheetActions.onPickerDismiss, sheetState = sheetState) {
       FolderPickerSheetContent(
         picker = picker,
-        onNavigateUp = onPickerNavigateUp,
-        onOpenFolder = onPickerOpenFolder,
-        onConfirm = { dismissThen(onPickerConfirm) },
-        onDismiss = { dismissThen(onPickerDismiss) },
+        onNavigateUp = sheetActions.onPickerNavigateUp,
+        onOpenFolder = sheetActions.onPickerOpenFolder,
+        onConfirm = { dismissThen(sheetActions.onPickerConfirm) },
+        onDismiss = { dismissThen(sheetActions.onPickerDismiss) },
       )
     }
   }
@@ -1185,13 +1033,13 @@ private fun FilesModalHosts(
   state.addToDossierTarget?.let { target ->
     val sheetState = rememberSfmBottomSheetState()
     val dismissThen = rememberSheetDismissRunner(target.relativePath, sheetState)
-    SfmModalBottomSheet(onDismissRequest = onAddToDossierDismiss, sheetState = sheetState) {
+    SfmModalBottomSheet(onDismissRequest = dossierActions.onAddToDossierDismiss, sheetState = sheetState) {
       AddToDossierSheetContent(
         item = target,
         dossiers = state.dossiers,
-        onAddToExisting = { dossierId -> dismissThen { onAddToExistingDossier(dossierId, target) } },
-        onCreateNew = { name -> dismissThen { onCreateDossierWithItem(name, target) } },
-        onDismiss = { dismissThen(onAddToDossierDismiss) },
+        onAddToExisting = { dossierId -> dismissThen { dossierActions.onAddToExistingDossier(dossierId, target) } },
+        onCreateNew = { name -> dismissThen { dossierActions.onCreateDossierWithItem(name, target) } },
+        onDismiss = { dismissThen(dossierActions.onAddToDossierDismiss) },
       )
     }
   }
@@ -1199,44 +1047,48 @@ private fun FilesModalHosts(
   state.mergeDossiers?.let { mergeState ->
     val sheetState = rememberSfmBottomSheetState()
     val dismissThen = rememberSheetDismissRunner(Unit, sheetState)
-    SfmModalBottomSheet(onDismissRequest = onMergeDossiersDismiss, sheetState = sheetState) {
+    SfmModalBottomSheet(onDismissRequest = dossierActions.onMergeDossiersDismiss, sheetState = sheetState) {
       MergeDossiersSheetContent(
         dossiers = state.dossiers,
         mergeState = mergeState,
-        onToggleDossier = onMergeDossierToggle,
-        onTargetNameChange = onMergeDossiersNameChange,
-        onConfirm = { dismissThen(onMergeDossiersConfirm) },
-        onDismiss = { dismissThen(onMergeDossiersDismiss) },
+        onToggleDossier = dossierActions.onMergeDossierToggle,
+        onTargetNameChange = dossierActions.onMergeDossiersNameChange,
+        onConfirm = { dismissThen(dossierActions.onMergeDossiersConfirm) },
+        onDismiss = { dismissThen(dossierActions.onMergeDossiersDismiss) },
       )
     }
   }
 
   state.renameTarget?.let { target ->
-    RenameFileDialog(target = target, onConfirm = { onRenameConfirm(target, it) }, onDismiss = onRenameDismiss)
+    RenameFileDialog(
+      target = target,
+      onConfirm = { sheetActions.onRenameConfirm(target, it) },
+      onDismiss = sheetActions.onRenameDismiss,
+    )
   }
   state.renameDossierTarget?.let { dossier ->
     RenameDossierDialog(
       dossier = dossier,
-      onConfirm = { onRenameDossierConfirm(dossier.id, it) },
-      onDismiss = onRenameDossierDismiss,
+      onConfirm = { dossierActions.onRenameDossierConfirm(dossier.id, it) },
+      onDismiss = dossierActions.onRenameDossierDismiss,
     )
   }
   state.deleteDossierTarget?.let { dossier ->
     DeleteDossierConfirmDialog(
       dossier = dossier,
-      onConfirm = { onDeleteDossierConfirm(dossier.id) },
-      onDismiss = onDeleteDossierDismiss,
+      onConfirm = { dossierActions.onDeleteDossierConfirm(dossier.id) },
+      onDismiss = dossierActions.onDeleteDossierDismiss,
     )
   }
   state.detailsTarget?.let { target ->
-    FileDetailsDialog(target = target, nowEpochMillis = state.nowEpochMillis, onDismiss = onDetailsDismiss)
+    FileDetailsDialog(target = target, nowEpochMillis = state.nowEpochMillis, onDismiss = sheetActions.onDetailsDismiss)
   }
   if (state.showEmptyTrashDialog) {
     EmptyTrashConfirmDialog(
       itemCount = state.trashedItems.size,
       totalBytes = state.totalTrashBytes,
-      onConfirm = onEmptyTrashConfirm,
-      onDismiss = onEmptyTrashDismiss,
+      onConfirm = trashActions.onEmptyTrashConfirm,
+      onDismiss = trashActions.onEmptyTrashDismiss,
     )
   }
 
@@ -1251,16 +1103,16 @@ private fun FilesModalHosts(
     SfmImageViewerDialog(
       items = viewer.items,
       initialKey = viewer.initialKey,
-      onDismissRequest = onDismissImageViewer,
+      onDismissRequest = sheetActions.onDismissImageViewer,
       subtitleFormatter = subtitleFormatter,
       selectedLabel = "Selected for Trash",
       unselectedLabel = "Keep",
       onToggleSelection = if (viewer.isDuplicateSheet) {
-        { item -> onInsightToggleDuplicateMember(DocumentId(item.key)) }
+        { item -> sheetActions.onInsightToggleDuplicateMember(DocumentId(item.key)) }
       } else {
         null
       },
-      onOpenExternal = { item -> item.file?.let(onOpenExternalImage) },
+      onOpenExternal = { item -> item.file?.let(sheetActions.onOpenExternalImage) },
       selectionNotice = if (viewer.allSelectedForTrash) {
         { SfmImageViewerDefaults.NoticePill("All copies will move to Trash") }
       } else {

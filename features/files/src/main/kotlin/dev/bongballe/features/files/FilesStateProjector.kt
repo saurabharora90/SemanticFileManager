@@ -33,7 +33,6 @@ internal data class ScannedCorpusState(
   val hasLoadedFromDisk: Boolean = false,
   val snapshotVersion: Long = -1L,
   val isScanInFlight: Boolean = false,
-  val scanRequestId: Long = 0L,
 )
 
 internal data class SemanticSourceState(
@@ -96,7 +95,6 @@ internal data class FilesSourceState(
   val mutations: MutationOverlayState = MutationOverlayState(),
   val sortOrder: FilesSortOrder = FilesSortOrder.NEWEST,
   val selectedType: FileTypeCategory? = null,
-  val typeSelectionSeq: Long = 0L,
   val nowEpochMillis: Long,
 )
 
@@ -118,6 +116,7 @@ internal data class FilesProjectionResult(
   val totalTrashBytes: Long,
   val dossiers: List<DossierCardUiModel>,
   val nowEpochMillis: Long,
+  val appliedMutations: MutationOverlayState = MutationOverlayState(),
 )
 
 internal data class ProjectionOutput(val result: FilesProjectionResult, val cache: FilesProjectionCache)
@@ -295,6 +294,7 @@ internal object FilesStateProjector {
       totalTrashBytes = trash.totalTrashBytes,
       dossiers = dossiers.cards,
       nowEpochMillis = sources.nowEpochMillis,
+      appliedMutations = sources.mutations,
     )
     return ProjectionOutput(result = result, cache = nextCache)
   }
@@ -569,6 +569,7 @@ internal object FilesStateProjector {
           )
           ?.let { (dl, badge) ->
             DossierDeadlineUi(
+              insightId = dl.id,
               title = dl.title,
               dueDateIso = dl.dueDateIso,
               badgeLabel = badge,

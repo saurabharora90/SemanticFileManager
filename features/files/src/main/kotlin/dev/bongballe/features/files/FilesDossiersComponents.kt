@@ -36,12 +36,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -111,7 +112,7 @@ internal fun DossiersLensContent(
   val motion = MaterialTheme.motionScheme
   val fadeSpec = remember(motion) { motion.defaultEffectsSpec<Float>() }
   val placementSpec = remember(motion) { motion.defaultSpatialSpec<IntOffset>() }
-  val restRows = remember(dossiers) { dossiers.drop(1).chunked(2) }
+  val restDossiers = remember(dossiers) { dossiers.drop(1) }
 
   LazyColumn(
     state = listState,
@@ -184,23 +185,30 @@ internal fun DossiersLensContent(
           returningDossierId = returningDossierId,
         )
       }
-      itemsIndexed(
-        restRows,
-        key = { _, pair -> "row:${pair.joinToString { it.id }}" },
-        contentType = { _, pair -> if (pair.size == 1) "single_dossier_row" else "pair_dossier_row" },
-      ) { rowIndex, pair ->
+      items(
+        count = (restDossiers.size + 1) / 2,
+        key = { rowIndex ->
+          val left = restDossiers[rowIndex * 2]
+          val right = restDossiers.getOrNull(rowIndex * 2 + 1)
+          if (right != null) "row:${left.id}:${right.id}" else "row:${left.id}"
+        },
+        contentType = { rowIndex ->
+          if (restDossiers.getOrNull(rowIndex * 2 + 1) == null) "single_dossier_row" else "pair_dossier_row"
+        },
+      ) { rowIndex ->
+        val left = restDossiers[rowIndex * 2]
+        val right = restDossiers.getOrNull(rowIndex * 2 + 1)
         val itemModifier = Modifier.animateItem(
           fadeInSpec = fadeSpec,
           placementSpec = placementSpec,
           fadeOutSpec = fadeSpec,
         )
-        if (pair.size == 1) {
-          val dossier = pair.single()
+        if (right == null) {
           CompactDossierCard(
-            dossier = dossier,
+            dossier = left,
             containerColor = colors.surfaceContainerLow,
             contentColor = colors.onSurface,
-            onClick = { onDossierClick(dossier) },
+            onClick = { onDossierClick(left) },
             modifier = itemModifier,
             sharedTransitionScope = sharedTransitionScope,
             animatedVisibilityScope = animatedVisibilityScope,
@@ -213,14 +221,16 @@ internal fun DossiersLensContent(
               .height(IntrinsicSize.Max),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
           ) {
-            pair.forEachIndexed { index, dossier ->
-              val dossierIndex = 1 + rowIndex * 2 + index
-              val containerColor = when ((index + dossierIndex) % 3) {
+            for (columnIndex in 0..1) {
+              val dossier = if (columnIndex == 0) left else right
+              val dossierIndex = 1 + rowIndex * 2 + columnIndex
+              val colorIndex = (columnIndex + dossierIndex) % 3
+              val containerColor = when (colorIndex) {
                 0 -> colors.secondaryContainer
                 1 -> colors.tertiaryContainer
                 else -> colors.primaryContainer
               }
-              val contentColor = when ((index + dossierIndex) % 3) {
+              val contentColor = when (colorIndex) {
                 0 -> colors.onSecondaryContainer
                 1 -> colors.onTertiaryContainer
                 else -> colors.onPrimaryContainer
@@ -761,10 +771,7 @@ private fun DossierDetailTopBar(
   val colors = MaterialTheme.colorScheme
   val motion = MaterialTheme.motionScheme
   var menuExpanded by remember { mutableStateOf(false) }
-  val pinTint = rememberLazyAnimatedColor(
-    targetValue = if (isPinned) colors.primary else colors.onSurfaceVariant,
-    animationSpec = motion.fastEffectsSpec(),
-  )
+  val pinTint = if (isPinned) colors.primary else colors.onSurfaceVariant
 
   SfmTopBar(
     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -790,7 +797,7 @@ private fun DossierDetailTopBar(
           Icon(
             painter = painterResource(id = if (pinned) R.drawable.ic_files_pin_filled else R.drawable.ic_files_pin),
             contentDescription = if (pinned) "Unpin collection" else "Pin collection",
-            tint = pinTint.value,
+            tint = pinTint,
             modifier = Modifier.size(22.dp),
           )
         }
@@ -1005,11 +1012,13 @@ internal fun AddToDossierSheetContent(
 ) {
   val colors = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
-  var newName by remember { mutableStateOf("") }
+  var newName by remember(item.relativePath) { mutableStateOf("") }
 
   Column(
     modifier = modifier
       .fillMaxWidth()
+      .imePadding()
+      .verticalScroll(rememberScrollState())
       .padding(horizontal = 20.dp)
       .padding(bottom = 24.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1024,31 +1033,33 @@ internal fun AddToDossierSheetContent(
     )
     if (dossiers.isNotEmpty()) {
       dossiers.forEach { dossier ->
-        Surface(
-          modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onAddToExisting(dossier.id) },
-          shape = MaterialTheme.shapes.large,
-          color = colors.surfaceContainerHigh,
-          contentColor = colors.onSurface,
-        ) {
-          Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        key(dossier.id) {
+          Surface(
+            modifier = Modifier
+              .fillMaxWidth()
+              .clickable { onAddToExisting(dossier.id) },
+            shape = MaterialTheme.shapes.large,
+            color = colors.surfaceContainerHigh,
+            contentColor = colors.onSurface,
           ) {
-            Icon(
-              painter = painterResource(id = R.drawable.ic_files_dossier),
-              contentDescription = null,
-              tint = colors.primary,
-              modifier = Modifier.size(20.dp),
-            )
-            Text(text = dossier.name, style = typography.titleSmallEmphasized, modifier = Modifier.weight(1f))
-            Text(
-              text = if (dossier.fileCount == 1) "1 file" else "${dossier.fileCount} files",
-              style = typography.bodySmall,
-              color = colors.onSurfaceVariant,
-            )
+            Row(
+              modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+              Icon(
+                painter = painterResource(id = R.drawable.ic_files_dossier),
+                contentDescription = null,
+                tint = colors.primary,
+                modifier = Modifier.size(20.dp),
+              )
+              Text(text = dossier.name, style = typography.titleSmallEmphasized, modifier = Modifier.weight(1f))
+              Text(
+                text = if (dossier.fileCount == 1) "1 file" else "${dossier.fileCount} files",
+                style = typography.bodySmall,
+                color = colors.onSurfaceVariant,
+              )
+            }
           }
         }
       }
@@ -1229,14 +1240,8 @@ private fun MergeDossierSelectableRow(
     targetValue = if (isSelected) colors.primaryContainer else colors.surfaceContainerHigh,
     animationSpec = motion.fastEffectsSpec(),
   )
-  val contentColor = rememberLazyAnimatedColor(
-    targetValue = if (isSelected) colors.onPrimaryContainer else colors.onSurface,
-    animationSpec = motion.fastEffectsSpec(),
-  )
-  val subtitleColor = rememberLazyAnimatedColor(
-    targetValue = if (isSelected) colors.onPrimaryContainer.copy(alpha = 0.8f) else colors.onSurfaceVariant,
-    animationSpec = motion.fastEffectsSpec(),
-  )
+  val contentColor = if (isSelected) colors.onPrimaryContainer else colors.onSurface
+  val subtitleColor = if (isSelected) colors.onPrimaryContainer.copy(alpha = 0.8f) else colors.onSurfaceVariant
   val sourceText = remember(dossier.sourceLabels) { dossier.sourceLabels.take(2).joinToString(" · ") }
   val countText = if (dossier.fileCount == 1) "1 file" else "${dossier.fileCount} files"
 
@@ -1247,7 +1252,7 @@ private fun MergeDossierSelectableRow(
     shape = shape,
     border = if (isSelected) BorderStroke(1.dp, colors.primary) else null,
     color = Color.Transparent,
-    contentColor = contentColor.value,
+    contentColor = contentColor,
   ) {
     Row(
       modifier = Modifier
@@ -1280,7 +1285,7 @@ private fun MergeDossierSelectableRow(
           Text(
             text = sourceText,
             style = typography.bodySmall,
-            color = subtitleColor.value,
+            color = subtitleColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
           )
@@ -1300,7 +1305,7 @@ private fun MergeDossierSelectableRow(
         Text(
           text = countText,
           style = typography.bodySmall,
-          color = subtitleColor.value,
+          color = subtitleColor,
           maxLines = 1,
         )
       }
