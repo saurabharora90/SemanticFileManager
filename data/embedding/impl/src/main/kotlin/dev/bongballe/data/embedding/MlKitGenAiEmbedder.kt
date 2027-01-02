@@ -266,7 +266,6 @@ class MlKitGenAiEmbedder internal constructor(
     factory = ::acquireReadyModel,
   )
 
-  @Suppress("TooGenericExceptionCaught")
   private suspend fun acquireReadyModel(
     allowDownload: Boolean,
   ): ManagedClientHolder.FactoryResult<LoadedModel, AcquireFailure> {
@@ -322,9 +321,9 @@ class MlKitGenAiEmbedder internal constructor(
           else -> AcquireFailure.TransientError(translated)
         },
       )
-    } catch (t: Throwable) {
-      logcat(LogPriority.WARN) { "ML Kit GenAI embedding transiently unavailable: ${t.asLog()}" }
-      ManagedClientHolder.FactoryResult.Failed(AcquireFailure.TransientError(t))
+    } catch (e: RemoteException) {
+      logcat(LogPriority.WARN) { "ML Kit GenAI embedding RemoteException: ${e.asLog()}" }
+      ManagedClientHolder.FactoryResult.Failed(AcquireFailure.TransientError(e))
     } finally {
       for (candidate in models) {
         if (!retained || candidate !== selected) {

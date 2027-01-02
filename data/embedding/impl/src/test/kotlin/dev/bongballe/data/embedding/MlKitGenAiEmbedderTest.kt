@@ -108,7 +108,7 @@ class MlKitGenAiEmbedderTest {
     val embedder = MlKitGenAiEmbedder(
       targetDimension = 256,
       modelsProvider = {
-        if (shouldFail) error("AICore temporarily offline")
+        if (shouldFail) throw android.os.RemoteException("AICore temporarily offline")
         listOf(model)
       },
     )
@@ -667,7 +667,7 @@ class MlKitGenAiEmbedderTest {
     val first = FakeEmbeddingModel(
       signature = "embedding_gemma_v2",
       supportedOutputDimensions = listOf(256),
-      onIsDeprecated = { throw IllegalStateException("IPC failed during deprecation check") },
+      onGetModelSignature = { throw android.os.RemoteException("IPC failed during signature read") },
     )
     val second = FakeEmbeddingModel(
       signature = "embedding_gemma_v1",
@@ -682,6 +682,27 @@ class MlKitGenAiEmbedderTest {
     assertThat(result).isInstanceOf(EmbedderResolution.TransientError::class.java)
     assertThat(first.closed).isTrue()
     assertThat(second.closed).isTrue()
+
+    val unexpectedFirst = FakeEmbeddingModel(
+      signature = "embedding_gemma_v2",
+      supportedOutputDimensions = listOf(256),
+      onIsDeprecated = { throw IllegalStateException("Unexpected bug during selection") },
+    )
+    val unexpectedSecond = FakeEmbeddingModel(
+      signature = "embedding_gemma_v1",
+      supportedOutputDimensions = listOf(256),
+    )
+    val unexpectedEmbedder = MlKitGenAiEmbedder(
+      targetDimension = 256,
+      modelsProvider = { listOf(unexpectedFirst, unexpectedSecond) },
+    )
+
+    val thrown = assertThrows(IllegalStateException::class.java) {
+      runBlocking { unexpectedEmbedder.resolveDescriptor(allowDownload = true) }
+    }
+    assertThat(thrown.message).contains("Unexpected bug during selection")
+    assertThat(unexpectedFirst.closed).isTrue()
+    assertThat(unexpectedSecond.closed).isTrue()
   }
 
   @Test
@@ -816,6 +837,7 @@ class MlKitGenAiEmbedderTest {
     private val onGenerateEmbedding: suspend () -> Unit = {},
     private val onGenerateWithRequest: (suspend (EmbeddingRequest) -> EmbeddingResult)? = null,
     private val onIsDeprecated: suspend () -> Unit = {},
+    private val onGetModelSignature: () -> Unit = {},
   ) : EmbeddingModel {
     var warmupCount: Int = 0
       private set
@@ -855,6 +877,7 @@ class MlKitGenAiEmbedderTest {
 
     override suspend fun getModelSignature(): String {
       signatureReadCount.incrementAndGet()
+      onGetModelSignature()
       return signature
     }
 
