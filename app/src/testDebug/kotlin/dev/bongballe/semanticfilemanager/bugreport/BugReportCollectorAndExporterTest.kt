@@ -425,6 +425,7 @@ class BugReportCollectorAndExporterTest {
       files[fileName] = bytes
     }
   }
+
   @Test
   fun installOnAppStartup_registersLoggerWhenDebugToolsEnabledOnly(): Unit = runBlocking {
     val context = RuntimeEnvironment.getApplication()
