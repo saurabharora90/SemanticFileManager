@@ -2,7 +2,9 @@
 
 Principles for reviewing pull requests in this repository. Apply these as a Staff Engineer: focus on
 architectural fit, system design, concurrency, data safety, and real-world failure modes rather
-than surface-level style nits.
+than surface-level style nits. For the mandatory pre-handoff blind review loop on features, bug
+fixes, and refactors, as well as full-codebase audits and root-cause remediation workflows, follow
+the [codebase-audit-and-hardening](../.agents/skills/codebase-audit-and-hardening/SKILL.md) skill.
 
 ---
 
@@ -14,9 +16,11 @@ than surface-level style nits.
   transition in isolation from its call graph. Before raising a race, cancellation flaw, or
   failure mode, trace the real production callers, owning `CoroutineScope`s, UI interaction timing
   (for example, millisecond local operations versus multi-step confirmation dialogs), and any
-  downstream self-healing paths. Skip contrived failure modes or scenarios that require multiple
-  independent faults to coincide, and do not ask for defensive boilerplate that adds complexity
-  without protecting against realistic Android runtime behavior.
+  downstream self-healing paths. Skip non-Android or desktop-only edge cases that cannot happen on
+  real Android storage (such as case-differing sibling filenames on case-insensitive Android
+  external storage), contrived failure modes requiring multiple independent faults to coincide, and
+  defensive boilerplate that adds complexity without protecting against realistic Android runtime
+  behavior.
 - **Calibrate severity to likelihood and impact, not worst-case possibility.** Reserve high or
   blocking severity for defects that can realistically affect users, corrupt or lose data, violate
   privacy constraints, or leave new production code paths untested. If a real but narrow-window
@@ -31,7 +35,13 @@ than surface-level style nits.
   concrete direction instead of punting the decision back without a point of view.
 - **Favor root-cause fixes over bandaids.** Push back on workarounds layered on top of a flawed
   design (such as patching a temporary storage mechanism or working around a broken visibility
-  contract instead of fixing the underlying boundary).
+  contract instead of fixing the underlying boundary). If a component repeatedly generates edge-case
+  findings across two or more review rounds, stop patching symptoms and redesign ownership, state
+  flow, or platform-primitive usage from first principles.
+- **Independent blind review.** For every feature, bug fix, refactor, or codebase audit, run a
+  blind review loop before reporting the task complete: spawn a fresh zero-context reviewer per
+  pass, triage findings against real Android reachability, trigger a first-principles redesign when
+  a component repeatedly surfaces edge-case issues, and repeat until `ALL CLEAR`.
 
 ---
 
@@ -66,6 +76,11 @@ than surface-level style nits.
   error semantics of a producer (for example, how a layer tokenizes output, signals availability,
   or reports transient quota errors), check how downstream consumers and stacked PRs interact with
   that contract.
+- **Prefer platform and coroutine primitives over hand-rolled state machines.** Flag detached
+  background write queues where structured `withContext(...)` suffices inside an already bounded
+  pipeline, custom retry chains that re-implement WorkManager's `Result.retry()` and
+  `ExistingWorkPolicy.KEEP`, redundant `synchronized` wrappers around thread-safe primitives like
+  `LruCache`, and duplicated client acquisition, leasing, or error-eviction code across backends.
 
 ---
 
@@ -103,7 +118,10 @@ than surface-level style nits.
   fast surfaces real bugs and corruption instead of silently masking them.
 - **Enforce a single `StateFlow` per `ViewModel`.** Flag `ViewModel`s that expose multiple
   `StateFlow`s or `Flow`s for Compose to collect independently; upstream flows should be combined
-  inside the `ViewModel` into one immutable `StateFlow<*UiState>`.
+  inside the `ViewModel` into one immutable `StateFlow<*UiState>`. Inside complex `ViewModel`s,
+  also flag split internal mutable flows, `@Volatile` projection shadows, and manual
+  `var *Job: Job?` tracking where one internal state flow, a pure derived `UiState`, and structured
+  `collectLatest` loaders eliminate stale-state races by construction.
 
 ---
 
@@ -135,3 +153,6 @@ than surface-level style nits.
 - **Watch for tests that mask bugs.** Check that tests actually exercise the production data shape
   and code paths (rather than overriding default thresholds, feeding simplified inputs that bypass
   real parsing/mapping, or substituting a fake that skips the branch under test).
+- **Avoid redundant or overly heavy tests.** Flag unit tests that duplicate flows already verified
+  by Roborazzi `*ScreenshotTest`s, misnamed screenshot tests, and Robolectric tests used for pure
+  domain or `ViewModel` logic that can run on the fast JVM runner with shared fakes.
